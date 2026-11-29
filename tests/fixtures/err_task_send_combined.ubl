@@ -1,0 +1,49 @@
+// tests/fixtures/err_task_send_combined.ubl
+// `Task.spawn` against `impl Send`. A generic struct is `Send` through the condition its impl
+// wrote, so `Box<int>` goes into a task and `Box<Shared<int>>` does not, and the error names
+// the whole argument type. An `impl Send` that is refused (`TYPE-145`) is still read as the
+// type's impl, so the spawn that uses `Leaky` is not reported a second time: one mistake, one
+// error. An `unsafe impl Send` is trusted: its type goes into a task here (the run-time boundary
+// is what refuses a `Shared` inside it).
+// Expected: sema FAIL (MarkerImplField TYPE-145 once, TaskNotSend TYPE-147 once).
+
+struct Box<T> { v: T }
+
+impl<T: Send> Send for Box<T> {
+}
+
+struct Leaky { cell: Shared<int> }
+
+impl Send for Leaky {
+}
+
+struct Raw { cell: Shared<int> }
+
+unsafe impl Send for Raw {
+}
+
+async fn open_int(b: Box<int>) Task<int> {
+    return b.v
+}
+
+async fn open_shared(b: Box<Shared<int>>) Task<int> {
+    return 1
+}
+
+async fn leaky(l: Leaky) Task<int> {
+    return 1
+}
+
+async fn raw(r: Raw) Task<int> {
+    return 1
+}
+
+fn go(a: Box<int>, b: Box<Shared<int>>, l: Leaky, r: Raw) void {
+    Task.spawn(open_int(a))
+    Task.spawn(open_shared(b))
+    Task.spawn(leaky(l))
+    Task.spawn(raw(r))
+}
+
+fn main() void {
+}

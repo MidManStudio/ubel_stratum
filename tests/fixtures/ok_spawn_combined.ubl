@@ -2,6 +2,7 @@
 // `Task.spawn` beside the features around it: a `using` block that cleans up after tasks that
 // were joined inside it, a task that fails and a task that spawns another, an `async { }` block
 // that takes the names it uses, an async method, and a struct and a dictionary crossing both ways.
+// The struct that crosses has an `impl Send`, which `Task.spawn` asks for (AS4b).
 // Expected: sema OK, interpret OK.
 
 struct Meter {
@@ -21,6 +22,10 @@ impl Dispose for Lease {
 
 struct Counter {
     n: int,
+}
+
+// The receiver of an async method crosses into the task, so `Counter` says it may (AS4b).
+impl Send for Counter {
 }
 
 extend Counter {

@@ -1,0 +1,55 @@
+// tests/fixtures/err_task_send_isolated.ubl
+// Each way a task that is spawned can take a value that is not `Send` (AS4b), one spawn each:
+// a `Shared` argument, a struct that has no `impl Send`, the receiver of a method on such a struct,
+// a name an `async { }` block takes from outside it, a closure as the result, and a task as an
+// argument. Each error says which value it is. The spawns that are fine in between are not
+// reported, and a task that is only awaited is never asked.
+// Expected: sema FAIL (TaskNotSend TYPE-147 six times).
+
+struct Job { id: int }
+
+struct Counter { n: int }
+
+extend Counter {
+    async fn plus(self, k: int) Task<int> {
+        return self.n + k
+    }
+}
+
+async fn work(n: int) Task<int> {
+    return n * 2
+}
+
+async fn take(s: Shared<int>) Task<int> {
+    return 1
+}
+
+async fn run(j: Job) Task<int> {
+    return j.id
+}
+
+async fn make() Task<fn(int) int> {
+    let k = 2
+    return fn(x: int) x + k
+}
+
+async fn outer(t: Task<int>) Task<int> {
+    return await t
+}
+
+async fn awaited_only(s: Shared<int>) Task<int> {
+    return await take(s)
+}
+
+fn go(s: Shared<int>, j: Job, c: Counter) void {
+    Task.spawn(take(s))
+    Task.spawn(run(j))
+    Task.spawn(c.plus(1))
+    Task.spawn(async { s })
+    Task.spawn(make())
+    Task.spawn(outer(work(1)))
+    Task.spawn(work(2))
+}
+
+fn main() void {
+}

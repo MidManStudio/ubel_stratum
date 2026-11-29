@@ -244,6 +244,11 @@ pub enum SemaType {
         /// referenced in a signature, e.g. only used inside the body,
         /// would otherwise be invisible to that scan).
         generic_arity: usize,
+        /// The value of a function declared in the program, as against a closure or a function held
+        /// in a parameter, a field or a mutable variable. A declared function can be sent to a task
+        /// (`Send`) and the others cannot (AS4b). Unification ignores it, and a variable never takes
+        /// it up (`erase_declared`), so a closure never ends up typed as a declared function.
+        declared: bool,
     },
 
     // ── Inference variables ──────────────────────────────────────

@@ -119,7 +119,7 @@ fn many_more_tasks_than_workers_all_finish() {
 
 #[test]
 fn an_async_method_runs_with_a_copy_of_its_receiver() {
-    let src = "struct Counter { n: int }\n\n\
+    let src = "struct Counter { n: int }\n\nimpl Send for Counter {\n}\n\n\
                extend Counter {\n    async fn plus(self, k: int) Task<int> {\n        self.n += k\n        return self.n\n    }\n}\n\n\
                fn main() void {\n    let c = Counter { n = 10 }\n    println(Task.spawn(c.plus(5)).join())\n    println(c.n)\n}\n";
     assert_eq!(run(src, 2), "15\n10\n");
@@ -208,8 +208,8 @@ fn two_lists_that_were_separate_stay_separate() {
 
 #[test]
 fn structs_enums_tuples_and_collections_cross_both_ways() {
-    let src = "enum Shape { Dot, Sized(int), Box { w: int, h: int } }\n\
-               struct Entry { name: string, tags: List<string>, sizes: Dictionary<string, int>, shape: Shape, pos: (int, double) }\n\n\
+    let src = "enum Shape { Dot, Sized(int), Box { w: int, h: int } }\n\nimpl Send for Shape {\n}\n\n\
+               struct Entry { name: string, tags: List<string>, sizes: Dictionary<string, int>, shape: Shape, pos: (int, double) }\n\nimpl Send for Entry {\n}\n\n\
                async fn grow(e: Entry) Task<Entry> {\n    e.tags.push(\"seen\")\n    e.sizes.set(\"later\", 9)\n    return Entry { name = e.name, tags = e.tags, sizes = e.sizes, shape = Shape.Box { w = 3, h = 4 }, pos = (e.pos[0] + 1, e.pos[1] * 2.0) }\n}\n\n\
                fn main() void {\n    let tags: List<string> = List.new()\n    tags.push(\"a\")\n    let sizes: Dictionary<string, int> = Dictionary.new()\n    sizes.set(\"first\", 1)\n    let e = Entry { name = \"x\", tags = tags, sizes = sizes, shape = Shape.Sized(2), pos = (1, 1.5) }\n    let r = Task.spawn(grow(e)).join()\n    println(r.name)\n    println(r.tags.len())\n    println(r.sizes.len())\n    println(r.pos[0])\n    println(r.pos[1])\n    println(tags.len())\n    println(sizes.len())\n    match r.shape {\n        Shape.Box { w, h } => println(w * h),\n        _ => println(\"other\"),\n    }\n}\n";
     assert_eq!(run(src, 2), "x\n2\n2\n2\n3\n1\n1\n12\n");
@@ -298,19 +298,28 @@ fn a_run_with_no_workers_cannot_spawn() {
     assert!(panic_text(&src, 0).contains("no worker threads"));
 }
 
-// ── What cannot cross yet ────────────────────────────────────────
+// ── What cannot cross ────────────────────────────────────────────
+//
+// `Task.spawn` refuses at compile time a task that takes a value that is not `Send` (`TYPE-147`,
+// `tests/task_send.rs`). What is left for run time is what a trusted `unsafe impl Send` lets
+// through: the boundary still refuses it, naming the kind, and these tests reach it that way.
+
+const CALLBACK: &str = "struct Callback { run: fn(int) int }\n\nunsafe impl Send for Callback {\n}\n\n";
 
 #[test]
-fn a_shared_cannot_be_sent_to_a_task() {
-    let src = "@tier(low)\nfn run() void {\n    let s = Shared.new(5)\n    let t = Task.spawn(async { s })\n    t.join()\n}\n\nfn main() void {\n    run()\n}\n";
+fn a_shared_inside_a_trusted_type_is_still_refused_when_the_task_starts() {
+    let src = "struct Holder { cell: Shared<int> }\n\nunsafe impl Send for Holder {\n}\n\n@tier(low)\nfn build() Holder {\n    return Holder { cell = Shared.new(5) }\n}\n\n\
+               fn main() void {\n    let h = build()\n    let t = Task.spawn(async { h })\n    t.join()\n}\n";
     assert!(panic_text(src, 2).contains("a Shared cannot be sent to another task"));
 }
 
 #[test]
-fn a_closure_cannot_be_sent_to_a_task() {
-    let src = "async fn call(f: fn(int) int) Task<int> {\n    return f(1)\n}\n\n\
-               fn main() void {\n    let k = 3\n    let add = fn(x: int) x + k\n    println(Task.spawn(call(add)).join())\n}\n";
-    assert!(panic_text(src, 2).contains("a closure cannot be sent to another task"));
+fn a_closure_inside_a_trusted_type_is_still_refused_when_the_task_starts() {
+    let src = format!(
+        "{CALLBACK}async fn call(c: Callback) Task<int> {{\n    return 1\n}}\n\n\
+         fn main() void {{\n    let k = 3\n    let c = Callback {{ run = fn(x: int) x + k }}\n    println(Task.spawn(call(c)).join())\n}}\n"
+    );
+    assert!(panic_text(&src, 2).contains("a closure cannot be sent to another task"));
 }
 
 #[test]
@@ -322,19 +331,22 @@ fn a_function_of_the_program_can_be_sent() {
 }
 
 #[test]
-fn a_task_cannot_be_sent_to_a_task() {
+fn a_task_inside_a_trusted_type_is_still_refused_when_the_task_starts() {
     let src = format!(
-        "{WORK}async fn outer(t: Task<int>) Task<int> {{\n    return await t\n}}\n\n\
-         fn main() void {{\n    println(Task.spawn(outer(work(1))).join())\n}}\n"
+        "{WORK}struct Pending {{ t: Task<int> }}\n\nunsafe impl Send for Pending {{\n}}\n\n\
+         async fn outer(p: Pending) Task<int> {{\n    return 1\n}}\n\n\
+         fn main() void {{\n    let p = Pending {{ t = work(1) }}\n    println(Task.spawn(outer(p)).join())\n}}\n"
     );
     assert!(panic_text(&src, 2).contains("a task cannot be sent to another task"));
 }
 
 #[test]
-fn a_task_that_could_not_send_its_result_says_so() {
-    let src = "async fn make() Task<fn(int) int> {\n    let k = 2\n    return fn(x: int) x + k\n}\n\n\
-               fn main() void {\n    let f = Task.spawn(make()).join()\n}\n";
-    assert!(panic_text(src, 2).contains("could not return its result"));
+fn a_trusted_result_that_cannot_come_back_says_so() {
+    let src = format!(
+        "{CALLBACK}async fn make() Task<Callback> {{\n    let k = 2\n    return Callback {{ run = fn(x: int) x + k }}\n}}\n\n\
+         fn main() void {{\n    let f = Task.spawn(make()).join()\n}}\n"
+    );
+    assert!(panic_text(&src, 2).contains("could not return its result"));
 }
 
 // ── What a task sees of the program ──────────────────────────────

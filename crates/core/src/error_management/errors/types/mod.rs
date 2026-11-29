@@ -100,6 +100,13 @@ pub enum TypeError {
         span:  Span,
     },
 
+    /// `Task.spawn(task)` where the task, or a value that goes into it, is not `Send`, or where it is
+    /// not known to be. `reason` finishes the sentence "`Task.spawn` needs a task that is `Send`, but".
+    TaskNotSend {
+        reason: String,
+        span:   Span,
+    },
+
     /// `*`/`deref` used on a non-reference type.
     DerefOnNonReference {
         found: String,
@@ -541,6 +548,7 @@ impl TypeError {
             TypeError::AsyncReturnNotTask         { span, .. } => *span,
             TypeError::MarkerImplField            { span, .. } => *span,
             TypeError::UnsafeImplNotMarker        { span, .. } => *span,
+            TypeError::TaskNotSend                { span, .. } => *span,
             TypeError::DerefOnNonReference        { span, .. } => *span,
             TypeError::InvalidFormatSpec          { span, .. } => *span,
             TypeError::AlternateFormatWithoutBase { span, .. } => *span,
@@ -611,6 +619,9 @@ impl TypeError {
 
             TypeError::UnsafeImplNotMarker { found, .. } =>
                 format!("`unsafe impl` is only for `Send` and `Sync`, found {}", found),
+
+            TypeError::TaskNotSend { reason, .. } =>
+                format!("`Task.spawn` needs a task that is `Send`, but {}", reason),
 
             TypeError::DerefOnNonReference { found, .. } =>
                 format!("`*`/`deref` requires a reference type (`&T`/`ref T`), found `{}`", found),
@@ -799,6 +810,9 @@ impl TypeError {
             TypeError::UnsafeImplNotMarker { .. } =>
                 Some("drop `unsafe`: an impl of any other trait is checked like every impl".to_string()),
 
+            TypeError::TaskNotSend { .. } =>
+                Some("make everything the task takes `Send` (an `impl Send` for a struct or an enum), or build the task where it is spawned: `Task.spawn(work(x))`".to_string()),
+
             TypeError::AlternateFormatWithoutBase { .. } =>
                 Some("add a trailing base, e.g. `{value:#x}`, or drop the `#`".to_string()),
 
@@ -961,6 +975,7 @@ impl crate::error_management::render::Diagnosable for TypeError {
             TypeError::AsyncReturnNotTask { .. }         => "TYPE-144",
             TypeError::MarkerImplField { .. }            => "TYPE-145",
             TypeError::UnsafeImplNotMarker { .. }        => "TYPE-146",
+            TypeError::TaskNotSend { .. }                => "TYPE-147",
             TypeError::CannotInferType { .. }            => "TYPE-107",
             TypeError::GenericArgCountMismatch { .. }    => "TYPE-108",
             TypeError::UnknownVariant { .. }             => "TYPE-109",

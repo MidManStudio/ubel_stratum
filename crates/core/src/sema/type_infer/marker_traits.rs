@@ -16,8 +16,10 @@
 //!   `Dictionary`: the one it is made of, when every part has it.
 //! - `Unique<T>`: what `T` is. `SyncShared<T>`: both, when `T` is `Send` (the lock is what makes
 //!   sharing it safe).
-//! - `Shared<T>`, a reference, a borrowed view, a `Pool`, a `Handle`, a `Linqerizer`, a function
-//!   value and a task: neither.
+//! - A function declared in the program: both. A closure, or a function held in a parameter or a
+//!   mutable variable: neither (the type of a declared function says which it is, AS4b).
+//! - `Shared<T>`, a reference, a borrowed view, a `Pool`, a `Handle`, a `Linqerizer` and a task:
+//!   neither.
 //! - A struct or an enum: what its `impl` says, with the conditions the impl wrote on its
 //!   parameters. The prelude's own plain types (`Ordering`) have both.
 //! - A type parameter: what its bounds say. A `dyn Trait`: what the trait builds on.
@@ -49,6 +51,9 @@ impl<'a> InferCtx<'a> {
             | SemaType::List(t) | SemaType::Set(t) | SemaType::Queue(t) | SemaType::Stack(t)
             | SemaType::InlineList(t) | SemaType::Unique(t) => self.marker_status(name, t),
             SemaType::Dictionary(k, v) => self.marker_all(name, &[k, v]),
+            // A function of the program is code, and any thread can run it. A closure, or a function
+            // held in a parameter or a mutable variable, may hold values of its own.
+            SemaType::Function { declared, .. } => Some(declared),
             // A lock serialises every access, so sharing a `SyncShared<T>` needs only `T: Send`.
             SemaType::SyncShared(t) => self.marker_status("Send", t),
             SemaType::Param(_) => {

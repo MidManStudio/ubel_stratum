@@ -1,0 +1,68 @@
+// tests/fixtures/ok_task_send_combined.ubl
+// `Task.spawn` beside generics, enums, collections and tasks that spawn tasks. A generic async
+// function is checked with the types it is called with; `Pair<T>` is `Send` when `T` is, through
+// the condition its impl wrote; an enum, a list of structs and a tuple cross when every part does;
+// an `async { }` block takes the outer names it mentions and nothing else, also from inside another
+// async block; a name the block declares itself is not taken from outside; an immutable `let` of a
+// task inside an async block keeps its origin like one outside it.
+// Expected: sema OK, interpret OK.
+
+struct Point { x: int, y: int }
+
+impl Send for Point {
+}
+
+enum Shape {
+    Dot,
+    Sized(int),
+}
+
+impl Send for Shape {
+}
+
+struct Pair<T> { a: T, b: T }
+
+impl<T: Send> Send for Pair<T> {
+}
+
+async fn same<T>(x: T) Task<T> {
+    return x
+}
+
+async fn count(points: List<Point>) Task<int> {
+    return points.len()
+}
+
+async fn size(s: Shape) Task<int> {
+    return 1
+}
+
+async fn first_of(pair: Pair<int>) Task<int> {
+    return pair.a
+}
+
+async fn inner(n: int) Task<int> {
+    return n + 1
+}
+
+fn main() void {
+    assert(Task.spawn(same(7)).join() == 7, "a generic async function called with an int")
+    assert(Task.spawn(same("text")).join() == "text", "and with a string")
+
+    let points: List<Point> = List.new()
+    points.push(Point { x = 1, y = 2 })
+    assert(Task.spawn(count(points)).join() == 1, "a list of structs with an impl")
+    assert(Task.spawn(size(Shape.Sized(3))).join() == 1, "an enum with an impl")
+    assert(Task.spawn(first_of(Pair { a = 4, b = 5 })).join() == 4, "a generic struct whose parameter is Send")
+
+    let base = 10
+    let extra = 5
+    let outer = Task.spawn(async {
+        let own = base + 1
+        let nested = Task.spawn(inner(own))
+        let deeper = Task.spawn(async { base + extra })
+        return await nested + await deeper
+    })
+    assert(outer.join() == 27, "an async block that spawns tasks of its own")
+    println("task send combined ok")
+}

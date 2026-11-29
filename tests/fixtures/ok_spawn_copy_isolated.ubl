@@ -9,6 +9,10 @@ struct Point {
     y: int,
 }
 
+// A struct that goes into a task says so, and the compiler checks it against its fields (AS4b).
+impl Send for Point {
+}
+
 async fn grow(xs: List<int>) Task<int> {
     xs.push(99)
     return xs.len()

@@ -1,0 +1,72 @@
+// tests/fixtures/ok_task_send_isolated.ubl
+// What `Task.spawn` accepts (AS4b). A task is spawned only when everything it takes and gives back
+// is `Send`: the arguments of an async call, its receiver, the names an `async { }` block mentions
+// from outside it, and the result. Where a task came from is followed through a `let`, a short
+// declaration and the branches of an `if`. A function of the program goes into a task. A task that
+// is only awaited takes nothing across, so `awaited` and `inline` need no `Send` for their `Shared`.
+// Expected: sema OK, interpret OK.
+
+struct Job { id: int, name: string }
+
+impl Send for Job {
+}
+
+struct Counter { n: int }
+
+impl Send for Counter {
+}
+
+extend Counter {
+    async fn plus(self, k: int) Task<int> {
+        return self.n + k
+    }
+}
+
+fn double(x: int) int {
+    return x * 2
+}
+
+async fn work(n: int) Task<int> {
+    return n * 2
+}
+
+async fn describe(j: Job) Task<string> {
+    return j.name
+}
+
+async fn apply(f: fn(int) int, n: int) Task<int> {
+    return f(n)
+}
+
+async fn awaited(s: Shared<int>) Task<int> {
+    return 1
+}
+
+async fn inline(s: Shared<int>) Task<int> {
+    let t = awaited(s)
+    return await t
+}
+
+fn main() void {
+    let direct = Task.spawn(work(1))
+    let first = work(2)
+    Task.spawn(first)
+    t := work(3)
+    Task.spawn(t)
+    let c = true
+    let pick = if c { work(4) } else { work(5) }
+    Task.spawn(pick)
+
+    let job = Job { id = 1, name = "index" }
+    let counter = Counter { n = 10 }
+    let base = 5
+    assert(direct.join() == 2, "a task built in the call")
+    assert(first.join() == 4, "a task kept in a let")
+    assert(t.join() == 6, "a task kept in a short declaration")
+    assert(pick.join() == 8, "a task chosen by an if")
+    assert(Task.spawn(describe(job)).join() == "index", "a struct with an impl as an argument")
+    assert(Task.spawn(counter.plus(5)).join() == 15, "a receiver with an impl")
+    assert(Task.spawn(apply(double, 21)).join() == 42, "a function of the program as an argument")
+    assert(Task.spawn(async { base + 1 }).join() == 6, "a name taken from outside an async block")
+    println("task send ok")
+}

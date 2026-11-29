@@ -1,0 +1,62 @@
+// tests/fixtures/err_task_send_function_values_isolated.ubl
+// A function of the program is `Send` and a closure is not, and a function value that could be
+// either is not. `double` and `let f = double` go into a task; a closure does not, nor does a
+// function that came through a parameter, a mutable variable, or a place where a closure could
+// have been chosen instead: the branch of an `if`, an arm of a `match` or an element of an array.
+// Expected: sema FAIL (TaskNotSend TYPE-147 six times).
+
+fn double(x: int) int {
+    return x * 2
+}
+
+async fn call(f: fn(int) int) Task<int> {
+    return f(1)
+}
+
+async fn forward(f: fn(int) int) Task<int> {
+    return await Task.spawn(call(f))
+}
+
+fn fine() void {
+    Task.spawn(call(double))
+    let f = double
+    Task.spawn(call(f))
+}
+
+fn closure() void {
+    let k = 3
+    let add = fn(x: int) x + k
+    Task.spawn(call(add))
+}
+
+fn mutable() void {
+    let mut f = double
+    Task.spawn(call(f))
+}
+
+fn branch(c: bool) void {
+    let k = 3
+    let add = fn(x: int) x + k
+    let f = if c { double } else { add }
+    Task.spawn(call(f))
+}
+
+fn arm(n: int) void {
+    let k = 3
+    let add = fn(x: int) x + k
+    let f = match n {
+        1 => add,
+        _ => double,
+    }
+    Task.spawn(call(f))
+}
+
+fn element() void {
+    let k = 3
+    let add = fn(x: int) x + k
+    let fs = [double, add]
+    Task.spawn(call(fs[0]))
+}
+
+fn main() void {
+}

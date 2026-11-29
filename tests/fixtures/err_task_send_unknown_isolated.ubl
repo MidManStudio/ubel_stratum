@@ -1,0 +1,41 @@
+// tests/fixtures/err_task_send_unknown_isolated.ubl
+// A task is `Send` where it is built, and `Task.spawn` follows it only through an immutable `let`,
+// a short declaration, a block and the branches of an `if`. A task that came through a parameter,
+// a mutable variable, a plain function or a collection is not known to be `Send`, even when it was
+// built from nothing but ints: the error says it is not known, and what would make it known.
+// Expected: sema FAIL (TaskNotSend TYPE-147 four times).
+
+async fn work(n: int) Task<int> {
+    return n * 2
+}
+
+fn make() Task<int> {
+    return work(1)
+}
+
+fn from_parameter(t: Task<int>) void {
+    Task.spawn(t)
+}
+
+fn from_mutable() void {
+    let mut t = work(1)
+    Task.spawn(t)
+}
+
+fn from_function() void {
+    Task.spawn(make())
+}
+
+fn from_collection() void {
+    let tasks: List<Task<int>> = List.new()
+    tasks.push(work(1))
+    Task.spawn(tasks[0])
+}
+
+fn fine() void {
+    let t = work(1)
+    Task.spawn(t)
+}
+
+fn main() void {
+}
