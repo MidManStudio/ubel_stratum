@@ -1501,3 +1501,38 @@ fn main() {
 ```
 
 **Fix:** Drop `unsafe`. An impl of any other trait is checked like every impl.
+
+### TYPE-147
+
+**TaskNotSend** — `` `Task.spawn` needs a task that is `Send`, but argument 1 of `take` has type `Shared<int>`, which is not `Send` ``
+
+`Task.spawn(task)` hands a task to a worker thread, so everything that goes into the task and the result it gives back has to be `Send`: the receiver of an async method, every argument of an async call, the names an `async { }` block uses from outside it, and the result type. The error names the first one that is not. A task that is only awaited is never asked.
+
+Where a task came from is followed through a `let`, a short declaration, a block, and the branches of an `if` or the arms of a `match`. A task that came through a parameter, a mutable variable, the return value of a function, a field or a collection is not known to be `Send`, and `Task.spawn` refuses it with that reason. A function of the program is `Send`. A closure is not, and neither is a function held in a parameter, a mutable variable or a collection.
+
+<!-- ubel-test: error TYPE-147 -->
+```ubel
+async fn take(s: Shared<int>) Task<int> {
+    return 1
+}
+
+fn go(s: Shared<int>) {
+    Task.spawn(take(s))
+}
+
+fn main() {
+}
+```
+
+```text
+>>> error[TYPE-147]: `Task.spawn` needs a task that is `Send`, but argument 1 of `take` has type `Shared<int>`, which is not `Send`
+  --> 6:5
+    |
+  6 |     Task.spawn(take(s))
+    |     ^^^^^^^^^^^^^^^^^^^
+  ~> help: make everything the task takes `Send` (an `impl Send` for a struct or an enum), or build the task where it is spawned: `Task.spawn(work(x))`
+  <~
+<<<
+```
+
+**Fix:** Give a struct or an enum an `impl Send`, pass values that are `Send`, or build the task where it is spawned: `Task.spawn(work(x))`.

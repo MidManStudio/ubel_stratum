@@ -219,8 +219,54 @@ every part has it. `Unique<T>` has what `T` has, and `SyncShared<T>` has both wh
 asks for a marker with a bound, `fn run<T: Send>(x: T)`, and a generic type makes its impl
 conditional, `impl<T: Send> Send for Box<T> {}`.
 
-The compiler does not yet refuse a value that is not `Send` at `Task.spawn`: that check is the next
-step. Until then a closure, a `Shared`, a task or a pool is still refused when the task starts.
+### What Task.spawn asks for
+
+`Task.spawn` takes only a task that is `Send`. When the task is spawned, the compiler asks it of
+everything that goes into the task (the arguments of the async call, the receiver of an async
+method, the names an `async { }` block uses from outside it) and of the result the task gives back:
+
+<!-- ubel-test: run -->
+```ubel
+struct Job { id: int }
+
+impl Send for Job {
+}
+
+async fn describe(j: Job) Task<int> {
+    return j.id
+}
+
+fn main() {
+    let job = Job { id = 7 }
+    let t = describe(job)
+    Task.spawn(t)
+    println(t.join())
+}
+```
+
+A value that is not `Send` is an error that names it (`TYPE-147`):
+
+<!-- ubel-test: error TYPE-147 -->
+```ubel
+async fn take(s: Shared<int>) Task<int> {
+    return 1
+}
+
+fn go(s: Shared<int>) {
+    Task.spawn(take(s))
+}
+
+fn main() {
+}
+```
+
+A task that is only awaited takes nothing across, so the same call without `Task.spawn` is fine.
+Where a task came from is followed through a `let`, a short declaration, a block, and the branches
+of an `if` or a `match`. A task that came through a parameter, a mutable variable, the return value
+of a function or a collection is not known to be `Send`, and is refused with that reason. A function
+of the program is `Send`, so `Task.spawn(apply(double, 21))` works; a closure is not, and neither is a
+function held in a parameter, a mutable variable or a collection. The run-time check of what crosses
+is still there for what a trusted `unsafe impl Send` lets through.
 
 ## The decided design (the async core and real threads are built, sharing is not)
 

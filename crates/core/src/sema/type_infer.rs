@@ -129,6 +129,7 @@ mod impl_patterns;
 mod dyn_trait;
 mod builtin_ops;
 mod marker_traits;
+mod task_send;
 use self::impl_patterns::{ImplGuard, ImplPattern};
 use std::rc::Rc;
 
@@ -618,6 +619,17 @@ struct InferCtx<'a> {
     /// they stay out of `prelude_traits`. Present only for one the program did not shadow.
     marker_traits:    HashMap<DefId, &'static str>,
     marker_defs:      HashMap<&'static str, DefId>,
+    /// AS4b: what goes into each task an async call or an `async { }` block builds, by the span of
+    /// the expression that builds it. Read when the task is spawned (`check_spawn_send`).
+    task_parts:       HashMap<Span, task_send::TaskParts>,
+    /// The function types of async functions and methods: a call whose callee has one builds a task.
+    async_fn_types:   HashSet<TypeId>,
+    /// The async methods: a type and the name of the method. A call of one builds a task.
+    async_methods:    HashSet<(DefId, String)>,
+    /// The `async { }` blocks being inferred, the innermost last.
+    capture_frames:   Vec<task_send::CaptureFrame>,
+    /// An immutable local bound to a task: the expressions that built it.
+    task_origins:     HashMap<DefId, Vec<Span>>,
     /// The prelude's operator traits (`Add`, `Neg`, ...) by definition, and
     /// back by name; present only for one the program did not shadow. Like
     /// `Iterator`, ordinary generic traits to bounds and impls.
@@ -785,6 +797,11 @@ impl<'a> InferCtx<'a> {
             iterator_trait:    None,
             marker_traits:     HashMap::new(),
             marker_defs:       HashMap::new(),
+            task_parts:        HashMap::new(),
+            async_fn_types:    HashSet::new(),
+            async_methods:     HashSet::new(),
+            capture_frames:    Vec::new(),
+            task_origins:      HashMap::new(),
             operator_traits:   HashMap::new(),
             operator_defs:     HashMap::new(),
             operator_impls:    HashMap::new(),
@@ -1010,10 +1027,12 @@ impl<'a> InferCtx<'a> {
                 let inner = self.substitute(inner, args);
                 self.ctx.types.insert(SemaType::OwnedRef { mutable, inner })
             }
-            SemaType::Function { params, return_type, is_fallible, generic_arity } => {
+            SemaType::Function { params, return_type, is_fallible, generic_arity, declared } => {
                 let params: Vec<TypeId> = params.iter().map(|p| self.substitute(*p, args)).collect();
                 let return_type = self.substitute(return_type, args);
-                self.ctx.types.insert(SemaType::Function { params, return_type, is_fallible, generic_arity })
+                let made = self.ctx.types.insert(SemaType::Function { params, return_type, is_fallible, generic_arity, declared });
+                if self.async_fn_types.contains(&ty) { self.async_fn_types.insert(made); }
+                made
             }
             SemaType::Named { def, args: inner_args } => {
                 let inner_args: Vec<TypeId> = inner_args.iter().map(|t| self.substitute(*t, args)).collect();
@@ -1610,6 +1629,7 @@ impl<'a> InferCtx<'a> {
                     return_type: ret,
                     is_fallible: ft.is_fallible,
                     generic_arity: 0, // bare `fn(..)`  type annotations are never generic
+                    declared: false,  // a written `fn(..)` could be a closure
                 })
             }
             TypeKind::Infer => self.fresh_var(),
@@ -3870,6 +3890,7 @@ impl<'a> InferCtx<'a> {
                     self.ctx.types.get(fn_ty).clone()
                 {
                     let generics = self.generics_at(m.span);
+                    if m.is_async { self.async_methods.insert((def_id, m.name.to_string())); }
                     self.struct_methods.entry(def_id).or_default().push((
                         m.name.to_string(),
                         MethodShape { has_self, params, return_type, is_fallible, generics, guard: guard.clone(), tier: Some(m.tier) },
@@ -3898,7 +3919,9 @@ impl<'a> InferCtx<'a> {
             return_type: ret_ty,
             is_fallible,
             generic_arity: f.generic_params.len(),
+            declared: true,   // the value of a function of the program (AS4b)
         });
+        if f.is_async { self.async_fn_types.insert(fn_ty); }
         if let Some(def_id) = self.ctx.top_level_def(f.name) {
             self.ctx.set_def_type(def_id, fn_ty);
             self.generic_arity.insert(def_id, f.generic_params.len());
@@ -3936,7 +3959,9 @@ impl<'a> InferCtx<'a> {
             return_type: ret_ty,
             is_fallible,
             generic_arity: m.generic_params.len(),
+            declared: false,
         });
+        if m.is_async { self.async_fn_types.insert(fn_ty); }
         if let Some(def_id) = self.ctx.resolutions.get(m.span) {
             self.ctx.set_def_type(def_id, fn_ty);
             if !generics.own.is_empty() {
@@ -3989,6 +4014,7 @@ impl<'a> InferCtx<'a> {
                     if let SemaType::Function { params, return_type, is_fallible, .. } =
                         self.ctx.types.get(fn_ty).clone()
                     {
+                        if m.is_async { self.async_methods.insert((def_id, m.name.to_string())); }
                         methods.push((m.name.to_string(), MethodShape {
                             has_self, params, return_type, is_fallible, generics, guard: None,
                             tier: Some(m.tier),
@@ -4762,6 +4788,11 @@ impl<'a> InferCtx<'a> {
                     }
                     None => rhs_ty,
                 };
+                let bind_ty = if matches!(binding, BindingTarget::Ident(_)) {
+                    self.note_local_binding(stmt.span, value, bind_ty)
+                } else {
+                    bind_ty
+                };
                 self.record_binding(binding, bind_ty, stmt.span);
                 self.void_ty()
             }
@@ -5110,6 +5141,7 @@ impl<'a> InferCtx<'a> {
     fn infer_expr<'ast>(&mut self, expr: &Expr<'ast>) -> TypeId {
         let ty = self.infer_expr_inner(expr);
         self.ctx.set_expr_type(expr.span, ty);
+        self.note_task_creation(expr, ty);
         ty
     }
 
@@ -5189,18 +5221,25 @@ impl<'a> InferCtx<'a> {
         match &expr.kind {
             ExprKind::Lit(lit) => self.infer_literal(lit, expr.span),
 
-            ExprKind::Ident(_) => {
+            ExprKind::Ident(name) => {
                 if let Some(def_id) = self.ctx.resolutions.get(expr.span) {
-                    self.ctx.def_type(def_id).unwrap_or_else(|| self.fresh_var())
+                    let ty = self.ctx.def_type(def_id).unwrap_or_else(|| self.fresh_var());
+                    self.note_capture(def_id, name, ty);
+                    ty
                 } else {
                     self.unknown()
                 }
             }
 
-            ExprKind::SelfExpr => self.current_struct_type.unwrap_or_else(|| self.unknown()),
+            ExprKind::SelfExpr => {
+                let ty = self.current_struct_type.unwrap_or_else(|| self.unknown());
+                self.note_self_capture(ty);
+                ty
+            }
 
             ExprKind::ShortDecl { value, .. } => {
                 let ty = self.infer_expr(value);
+                let ty = self.note_local_binding(expr.span, value, ty);
                 if let Some(def_id) = self.ctx.resolutions.get(expr.span) {
                     self.ctx.set_def_type(def_id, ty);
                     self.ctx.set_binding_type(expr.span, ty);
@@ -6169,6 +6208,7 @@ impl<'a> InferCtx<'a> {
                     h
                 } else {
                     let first = self.infer_expr(elems[0]);
+                    let first = self.erase_declared(first);
                     for e in &elems[1..] {
                         let ty = self.infer_expr(e);
                         self.unify(first, ty, e.span);
@@ -6180,7 +6220,7 @@ impl<'a> InferCtx<'a> {
             }
 
             ExprKind::Tuple(elems) => {
-                let ids: Vec<TypeId> = elems.iter().map(|e| self.infer_expr(e)).collect();
+                let ids: Vec<TypeId> = elems.iter().map(|e| { let t = self.infer_expr(e); self.erase_declared(t) }).collect();
                 let tuple_ty = self.ctx.types.insert(SemaType::Tuple(ids));
                 self.maybe_arena_ref(tuple_ty)
             }
@@ -6189,7 +6229,8 @@ impl<'a> InferCtx<'a> {
                 let (k0, v0) = if entries.is_empty() {
                     (self.fresh_var(), self.fresh_var())
                 } else {
-                    (self.infer_expr(entries[0].key), self.infer_expr(entries[0].value))
+                    let v = self.infer_expr(entries[0].value);
+                    (self.infer_expr(entries[0].key), self.erase_declared(v))
                 };
                 for entry in entries.iter().skip(1) {
                     let kt = self.infer_expr(entry.key);
@@ -6344,6 +6385,7 @@ impl<'a> InferCtx<'a> {
                 let prev_ret      = self.current_return.replace(ret_var);
                 let prev_fallible = self.current_fallible;
                 self.current_fallible = false;
+                if lambda.is_async_block { self.begin_capture(expr.span); }
                 let prev_async = std::mem::replace(&mut self.in_async, lambda.is_async_block);
                 let body_ty = match &lambda.body {
                     LambdaBody::Block(b) => self.infer_block(b),
@@ -6354,11 +6396,13 @@ impl<'a> InferCtx<'a> {
                 self.current_fallible = prev_fallible;
                 self.in_async         = prev_async;
                 let ret_resolved = self.apply(ret_var);
+                if lambda.is_async_block { self.end_capture(expr.span, ret_resolved); }
                 let fn_ty = self.ctx.types.insert(SemaType::Function {
                     params:      param_tys,
                     return_type: ret_resolved,
                     is_fallible: false,
                     generic_arity: 0, // lambdas are never generic
+                    declared: false,
                 });
                 // `async { ... }` is a cold task for the block's value, not a function.
                 let fn_ty = if lambda.is_async_block {
@@ -6385,17 +6429,18 @@ impl<'a> InferCtx<'a> {
                 let cond    = self.infer_expr(if_node.condition);
                 let bool_ty = self.bool_ty();
                 self.unify(bool_ty, cond, if_node.condition.span);
-                let then_ty = self.infer_if_branch(&if_node.then_body);
+                let mut then_ty = self.infer_if_branch(&if_node.then_body);
                 for elif in if_node.elif_branches {
                     let ct = self.infer_expr(elif.condition);
                     self.unify(bool_ty, ct, elif.condition.span);
-                    self.infer_if_branch(&elif.body);
+                    let elif_ty = self.infer_if_branch(&elif.body);
+                    then_ty = self.fn_join(then_ty, elif_ty);
                 }
                 if let Some(else_b) = &if_node.else_body {
                     let else_ty = self.infer_if_branch(else_b);
                     let void_ty = self.void_ty();
                     if then_ty != void_ty { self.unify(then_ty, else_ty, expr.span); }
-                    then_ty
+                    self.fn_join(then_ty, else_ty)
                 } else {
                     self.void_ty()
                 }
@@ -6413,7 +6458,9 @@ impl<'a> InferCtx<'a> {
                         MatchArmBody::Expr(e)  => self.infer_expr(e),
                         MatchArmBody::Block(b) => self.infer_block(b),
                     };
-                    if arm_ty != void_ty { result = arm_ty; }
+                    if arm_ty != void_ty {
+                        result = if result == void_ty { arm_ty } else { self.fn_join(arm_ty, result) };
+                    }
                     coverage.push((cov, arm.guard.is_some()));
                 }
                 self.check_match_exhaustiveness(scrutinee_ty, &coverage, m.span);
@@ -6622,10 +6669,10 @@ impl<'a> InferCtx<'a> {
                 let inner = self.zonk(inner, d);
                 self.ctx.types.insert(SemaType::OwnedRef { mutable, inner })
             }
-            SemaType::Function { params, return_type, is_fallible, generic_arity } => {
+            SemaType::Function { params, return_type, is_fallible, generic_arity, declared } => {
                 let params: Vec<TypeId> = params.iter().map(|p| self.zonk(*p, d)).collect();
                 let return_type = self.zonk(return_type, d);
-                self.ctx.types.insert(SemaType::Function { params, return_type, is_fallible, generic_arity })
+                self.ctx.types.insert(SemaType::Function { params, return_type, is_fallible, generic_arity, declared })
             }
             SemaType::Named { def, args } => {
                 let args: Vec<TypeId> = args.iter().map(|t| self.zonk(*t, d)).collect();
@@ -7348,12 +7395,15 @@ impl<'a> InferCtx<'a> {
             });
             return self.unknown();
         }
-        let arg_ty = match &args[0].kind {
-            ArgKind::Positional(e)       => self.infer_expr(e),
-            ArgKind::Named { value, .. } => self.infer_expr(value),
+        let arg_expr = match &args[0].kind {
+            ArgKind::Positional(e)       => *e,
+            ArgKind::Named { value, .. } => *value,
         };
+        let arg_ty = self.infer_expr(arg_expr);
         let arg_ty = self.default_if_int_lit(arg_ty);
         let resolved = self.apply(arg_ty);
+        // AS4b: what the task takes, and what it gives back, has to be `Send`.
+        if matches!(self.ctx.types.get(resolved), SemaType::Task(_)) { self.check_spawn_send(arg_expr, span); }
         match self.ctx.types.get(resolved) {
             SemaType::Task(_) => resolved,
             SemaType::Var(_) => {
@@ -7754,12 +7804,14 @@ impl<'a> InferCtx<'a> {
 
         if a_is_var {
             if let &SemaType::Var(v) = self.ctx.types.get(a) {
+                let b = self.erase_declared(b);
                 self.unifier.bind(v, b);
                 return;
             }
         }
         if b_is_var {
             if let &SemaType::Var(v) = self.ctx.types.get(b) {
+                let a = self.erase_declared(a);
                 self.unifier.bind(v, a);
                 return;
             }

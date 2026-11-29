@@ -92,6 +92,46 @@ those choices cost.
   cleaned up at the end, `fail` is accepted in a function that is not fallible (so a `dispose` can
   fail at run time), and the native backend reports `using` as unsupported.
 
+### AS4b decisions (2026-11-27)
+
+- Decided with the user:
+  - A task is marked sendable by provenance, on expressions and on `let`-bound locals, and the type
+    `Task<T>` does not change (as recommended; the AS4 round had worded it as a flag in the task
+    type). The mark follows a `let`, a short declaration, a block, the branches of an `if` and the
+    arms of a `match`. It is lost through a function return, a parameter, a field, a collection or a
+    mutable variable, and such a task is refused with a reason that says it is not known to be `Send`.
+  - A function declared in the program has a type of its own, `SemaType::Function { declared: true,
+    .. }`, and is `Send`. A closure, and a function held in a parameter, a field, a mutable variable
+    or a collection, is not (against the recommendation, which was to treat a named function passed
+    directly as sendable and leave the type alone). The cost is a new field on every function type
+    and the rules below that keep a closure from being typed as a declared function.
+- Settled without a question:
+  - `Task.spawn(task)` checks the task when it is spawned (`TYPE-147`), not when it is built, so a
+    task that is only awaited is never asked and every type is as resolved as it will be. What is
+    checked: the receiver of an async method (a value, not a type name), every argument of an async
+    call, the names an `async { }` block mentions that were declared outside it, and `self`, and the
+    result type. A type that is still unresolved counts as not known. There is one error for each
+    spawn, naming the first value that fails.
+  - An async function is recognised by the type of its callee, and an async method by the type of its
+    receiver (or the type named, for a call with no receiver). Both are recorded where the function
+    or the method is registered.
+  - A mutable local cannot vouch for a task: `let mut t = work(1)` is refused. A `let` with a type
+    annotation keeps the provenance of its value.
+  - The `declared` flag is ignored by unification, and is kept from reaching anything that could be
+    given a closure later. A variable never takes it up (it is dropped when an inference variable is
+    bound, which covers generic arguments), a `let mut` binding drops it, an array, dictionary or
+    tuple literal drops it from what it holds, and where two values meet (the branches of an `if`, the
+    arms of a `match`) a declared function and a closure give the general function type.
+  - The run-time check of AS3a stays as the backstop. A program reaches it only through an `unsafe
+    impl Send`, and the tests of its messages are written that way.
+  - A program that sent a user struct or an enum into a task now needs an `impl Send` for it. Two
+    fixtures and six tests did, and were given one. A program that declares its own trait `Send` is
+    not checked.
+- Known gaps, recorded in `docs/PARKED_IDEAS.md`: a task cannot be followed through a function
+  return, a parameter, a field or a collection, no spelling of a `Send` task exists for a signature,
+  and a place that builds a mutable type from a function value in some way other than those above
+  would let a closure in (none is known).
+
 ### AS4 decisions (2026-11-24)
 
 - Decided with the user:
@@ -102,7 +142,8 @@ those choices cost.
     see. It is written `unsafe impl`, so it can be found by searching.
   - Sema knows that a task is sendable through a send flag on the task type, computed where the
     task is built (an async call or an `async {}` block). `Task.spawn` accepts only a sendable task,
-    and a task that is only awaited needs no `Send` (as recommended). This is AS4b.
+    and a task that is only awaited needs no `Send` (as recommended). This is AS4b, which tracks it as provenance instead of a flag in the type (see
+    "AS4b decisions").
   - A `SyncShared<T>` takes its lock for each access until the AS5 lock types exist, and a compound
     assignment such as `s.n += 1` is one locked step (as recommended). `s.n = s.n + 1` is two locks
     and can lose an update. This is AS4c.
@@ -125,16 +166,15 @@ those choices cost.
     has both when `T` is `Send`.
   - `Shared<T>`, every reference and ownership handle (`GcRef`, `ArenaRef`, `PoolRef`, `OwnedRef`),
     a borrowed view, a pool, a query, a function value and a task have neither. A function value is
-    refused although a declared function can be sent at run time today, because sema cannot tell a
-    declared function from a lambda (parked).
+    `Send` only when it is a function of the program, which has a type of its own ("AS4b
+    decisions").
   - A user enum with no payload needs an impl like any other type, so the row of section 2.3 that
     treated it as copy is rewritten. The prelude's own `Ordering` has both without one.
   - A bound `T: Send` is read before wrappers are peeled, unlike the other prelude traits: a
     `Shared<int>` is not `Send` although its contents are, and the error names the type as written.
   - A program that declares its own trait called `Send` or `Sync` keeps it as an ordinary trait,
     as with every prelude name.
-- Known gaps, recorded in `docs/PARKED_IDEAS.md`: a function value is refused by sema but not by
-  the run-time boundary, `Sync` for a collection follows its elements, and no tool lists the
+- Known gaps, recorded in `docs/PARKED_IDEAS.md`: `Sync` for a collection follows its elements, and no tool lists the
   `unsafe impl`s of a program.
 
 ### AS3b decisions (2026-11-21)
@@ -196,8 +236,9 @@ those choices cost.
   - The copy at the boundary moved from AS4 to AS3a, because nothing can be passed to a task
     without it. It keeps what was shared inside one copy shared and rebuilds a cycle as a cycle. A
     value that is not plain data (`Shared`, `SyncShared`, a task, a `Pool`, a handle, a query, a
-    closure) cannot be sent and is a run-time error that names its kind, until AS4 makes it a
-    compile-time one. A function declared in the program can be sent, a lambda cannot.
+    closure) cannot be sent and is a run-time error that names its kind, until AS4b made it a
+    compile-time one (`TYPE-147`; the run-time error remains for what a trusted `unsafe impl Send`
+    lets through). A function declared in the program can be sent, a lambda cannot.
   - An `async { }` block carries the names it mentions that are bound in the code around it, found
     by name, which can be more than it uses. Constants and functions of the program are not
     copied, because every worker has them.
@@ -221,7 +262,7 @@ those choices cost.
   are removed only when nothing was added after them, a scope or lock that outlives one `await` is
   not there yet (AS5, AS6), and the native backend has no threads.
 
-## 1. Where things stand (probed 2026-11-14 on live master; async updated when AS2 landed, 2026-11-17, `using` when AS1 landed, 2026-11-18, threads when AS3a landed, 2026-11-19, the executor when AS3b landed, 2026-11-21, the marker traits when AS4a landed, 2026-11-24)
+## 1. Where things stand (probed 2026-11-14 on live master; async updated when AS2 landed, 2026-11-17, `using` when AS1 landed, 2026-11-18, threads when AS3a landed, 2026-11-19, the executor when AS3b landed, 2026-11-21, the marker traits when AS4a landed, 2026-11-24, the `Task.spawn` check when AS4b landed, 2026-11-27)
 
 Each line was confirmed by running a program through `ubel check` or `ubel run`, or by reading
 the source named.
@@ -250,8 +291,8 @@ the source named.
 
 - `Task.spawn` and `join` exist (AS3a, 2026-11-19). The pool runs on an `Executor` that a host can
   replace, and the worker count is a setting (AS3b, 2026-11-21). `Send` and `Sync` exist as marker traits
-  that a type takes with a checked impl, and nothing uses them at `Task.spawn` yet (AS4a,
-  2026-11-24). No `Mutex`, `Channel`, `Thread` or `Atomic` does (`NAME-001` for each).
+  that a type takes with a checked impl, and `Task.spawn` takes only a task that is `Send` (AS4a,
+  2026-11-24, and AS4b, 2026-11-27). No `Mutex`, `Channel`, `Thread` or `Atomic` does (`NAME-001` for each).
 - `SyncShared.new` is LOW-only (`TIER-014` in other tiers). `SyncShared` is backed by the same
   `Rc<RefCell<Value>>` as `Shared`; `docs/MEMORY_MODEL.md` already records that it is "not
   actually `Arc<Mutex<_>>` yet".
@@ -346,8 +387,9 @@ type is `Sync`.
 | A lock guard | not sendable, and may not be live across `await` (A15) |
 
 AS4a (2026-11-24) built the rule as two marker traits, `Send` and `Sync`; "AS4 decisions" in
-section 0 says what has each. Enforcing it at `Task.spawn` is AS4b. Until then a closure, a
-`Shared`, a task or a pool is still refused when the task starts, naming its kind.
+section 0 says what has each. AS4b (2026-11-27) enforces it at `Task.spawn` (`TYPE-147`). The boundary at run time still
+refuses a closure, a `Shared`, a task or a pool, naming its kind, for what a trusted `unsafe impl
+Send` lets through.
 
 Copy at the boundary means a task never sees later mutations by its parent and the parent never
 sees the task's. Results come back by the same rule. The copy is cycle-aware.
@@ -632,7 +674,7 @@ for traits.
 | **AS3a** | **Done 2026-11-19.** Threads in the interpreter: a worker interpreter on each thread, the copy at the task boundary (moved here from AS4), the pool, `Task.spawn`, `join`. | AS2 |
 | **AS3b** | **Done 2026-11-21.** The executor interface (`Executor` and `Lend`: the host lends threads or fibers, and every wait and wake of the pool goes through it), a pool that runs on it, the park hook and the worker-count setting (`--workers`, `UBEL_WORKERS`, the API). | AS3a |
 | **AS4a** | **Done 2026-11-24.** `Send` and `Sync` as prelude marker traits, `unsafe impl`, impls checked against the fields (`TYPE-145`, `TYPE-146`), the rules for built-in types. | AS3 |
-| **AS4b** | The send flag on the task type and the `Task.spawn` check, so that a value that is not sendable is a compile error. | AS4a |
+| **AS4b** | **Done 2026-11-27.** The `Task.spawn` check (`TYPE-147`): a task is sendable by where it was built, and a function of the program has a type of its own that is `Send`. | AS4a |
 | **AS4c** | A real `SyncShared`: a lock for each access, `TIER-014` lifted for it. | AS4a |
 | **AS5** | The lock types, `Condvar`, `Semaphore`, `Barrier`, `Atomic`, `Channel`, parking through the executor, the guard rules and the async-aware lock. | AS1, AS3, AS4 |
 | **AS6** | Scopes, cancellation, failure capture. | AS1, AS3, AS5 |

@@ -134,6 +134,7 @@ written. `TIER-002`, `TIER-003` and `TIER-007` are retired and their numbers are
 | [TYPE-144](./type.md#type-144) | AsyncReturnNotTask |
 | [TYPE-145](./type.md#type-145) | MarkerImplField |
 | [TYPE-146](./type.md#type-146) | UnsafeImplNotMarker |
+| [TYPE-147](./type.md#type-147) | TaskNotSend |
 
 ## For contributors
 

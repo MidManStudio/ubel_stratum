@@ -658,7 +658,7 @@ parked because the right behavior is a design choice, not because it is hard.
 - A function value is not `Send` to sema, but a function declared in the program can be sent at run
   time today (a lambda cannot). Sema cannot tell the two apart from the type alone, so AS4b has to
   decide whether a declared function gets a type or a flag of its own, or whether a function value
-  stays refused. No program is affected yet, because nothing enforces `Send`.
+  stays refused. Settled in AS4b: a declared function has a type of its own and is `Send`.
 - `Sync` for a collection follows its elements, which assumes that a shared view of a collection is
   read only. That holds for a borrow at LOW. Whether it holds for a shared handle at HIGH is for AS6
   (scopes), where `Sync` is first used.
@@ -668,6 +668,27 @@ parked because the right behavior is a design choice, not because it is hard.
   `ubel` command or a lint that lists every `unsafe impl` would make them easy to audit.
 - A marker impl is reported at the impl and names the field in the text. The span of the field
   itself is not used.
+
+## Found while building AS4b (parked)
+
+- A task cannot be followed through a function return, a parameter, a field or a collection, so a
+  function that returns a task for its caller to spawn cannot be written, and neither can a helper
+  that takes a `Task<T>` and spawns it. A spelling for a `Send` task in a signature (a bound on the
+  task type) would fix both. It belongs with AS7 (async in traits), where the same question is asked
+  of a trait method that returns a task.
+- The `declared` flag is not visible. A function value is shown as `fn(int) int` whether it is a
+  function of the program or a closure, so a hover or an error cannot say which one it is.
+- A function put in an array, a dictionary or a tuple loses the flag, which also refuses the common
+  case of a table of declared functions. A table whose type cannot change (a tuple, a constant
+  array) could keep it. A mutable collection cannot.
+- A type that is still unresolved when the task is spawned counts as not known, so a value whose
+  type a later statement fixes would be refused.
+- Three guards in the AS4b code are not reached by any test, fixture, doc example or sema test, found by a
+  panic probe: the note that an expression-position short declaration makes of a task (a statement
+  `t := work(1)` is a `let`), the carrying of the async mark through `substitute`, and the branch for a
+  type that is still unresolved at the spawn. They are harmless, and a later slice can remove them or
+  give them a test.
+- The error names the first value that is not `Send`. Fixing it can show the next one.
 
 ## Built
 

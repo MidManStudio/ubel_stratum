@@ -75,6 +75,13 @@ peeled), and `check_marker_impls` checks every `impl Send` and `impl Sync` again
 its type (`TYPE-145`) and every `unsafe impl` against the traits that may be unsafe
 (`TYPE-146`). `crates/rd_parser/tests/send_sync_markers.rs` covers them.
 
+`sema/type_infer/task_send.rs` (AS4b) holds the `Task.spawn` check. `note_task_creation` records what
+an async call takes, `begin_capture` and `end_capture` what an `async { }` block takes from outside
+it, `note_local_binding` the task an immutable local holds, and `check_spawn_send` asks
+`marker_status` of all of it when the task is spawned (`TYPE-147`). `SemaType::Function` carries
+`declared`, which `erase_declared` and `fn_join` keep from reaching anything that could hold a
+closure. `crates/rd_parser/tests/task_send.rs` covers it.
+
 **Tests:** `sema/tests.rs`,
 `test_sema_discard_param_type_is_enforced_at_call_site`.
 
