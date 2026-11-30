@@ -332,6 +332,7 @@ impl<'ast, 'tok> Parser<'ast, 'tok> {
     pub(crate) const DECL_SYNC: &'static [TokenType] = &[
         TokenType::Fn,    TokenType::Struct, TokenType::Enum,
         TokenType::Trait, TokenType::Impl,   TokenType::Extend,
+        TokenType::Extern,
         TokenType::Const, TokenType::Static, TokenType::TypeKw, TokenType::Pub,
         TokenType::At,    TokenType::Edge,   TokenType::Eof,
     ];

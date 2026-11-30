@@ -91,8 +91,16 @@ impl<'ast, 'tok> Parser<'ast, 'tok> {
 
         let vis = self.parse_visibility();
 
+        // `safe extern fn ...`: `safe` is a contextual word, read by its text and only when `extern`
+        // follows it, so it stays a valid identifier everywhere else. docs/FFI_DESIGN.md, D19.
+        let is_safe = matches!(self.cursor.peek(), TokenType::Ident(w) if w == "safe")
+            && matches!(self.cursor.peek_nth(1), TokenType::Extern);
+        if is_safe { self.cursor.advance(); }
+
         let prev = self.enter(ParseContext::TopLevel);
         let result = match self.cursor.peek().clone() {
+            TokenType::Extern =>
+                self.parse_extern_item(attrs, tier_opt, vis, is_safe),
             TokenType::Async | TokenType::Fn =>
                 self.parse_fn_decl(attrs, tier, vis).map(Item::Function),
             TokenType::Edge | TokenType::Struct =>
@@ -137,6 +145,7 @@ impl<'ast, 'tok> Parser<'ast, 'tok> {
                 if !self.cursor.is_eof() && !matches!(self.cursor.peek(),
                     TokenType::Fn | TokenType::Struct | TokenType::Enum |
                     TokenType::Trait | TokenType::Impl | TokenType::Extend |
+                    TokenType::Extern |
                     TokenType::Const | TokenType::Static | TokenType::TypeKw |
                     TokenType::Pub |
                     TokenType::At | TokenType::Edge | TokenType::RightBrace |
@@ -315,6 +324,243 @@ impl<'ast, 'tok> Parser<'ast, 'tok> {
             return_type,
             body,
             span,
+        })
+    }
+
+    // -- Extern declarations (docs/FFI_DESIGN.md, D13 to D24) ------------------------------------
+
+    /// `extern fn` and `extern type`, with the cursor on `extern` (`pub` and `safe` already read).
+    ///
+    /// Both desugar to nodes the AST already has, so nothing downstream needs a new node. They carry an
+    /// attribute named `extern` that user code cannot write (`@extern` does not parse: `extern` is a
+    /// keyword, and an attribute name must be an identifier). An `extern fn` becomes a function with an
+    /// empty body and `@tier(low)`; an `extern type` becomes a struct with no members.
+    pub(crate) fn parse_extern_item(
+        &mut self,
+        attrs:    &'ast [Attribute<'ast>],
+        tier_opt: Option<TierAnnotation>,
+        vis:      Visibility,
+        is_safe:  bool,
+    ) -> Option<Item<'ast>> {
+        let lo = self.span();
+        self.cursor.advance(); // `extern`
+        if self.cursor.is_at(&TokenType::Async) {
+            let span = self.span();
+            self.illegal_in_extern(
+                "`async` on an extern fn".to_string(),
+                "C functions are not tasks: an extern fn is called directly and returns its result",
+                span,
+                Some("remove `async`"),
+            );
+            self.cursor.advance();
+        }
+        match self.cursor.peek().clone() {
+            TokenType::Fn =>
+                self.parse_extern_fn(attrs, tier_opt, vis, is_safe, lo).map(Item::Function),
+            TokenType::TypeKw =>
+                self.parse_extern_type(attrs, vis, is_safe, lo).map(Item::Struct),
+            _ => {
+                self.expected(&["'fn'", "'type'"]);
+                self.recover_to_decl();
+                None
+            }
+        }
+    }
+
+    /// The attribute list of an extern item: the user's own, then a synthesized `@tier(low)` (only for a
+    /// function that wrote no tier, so a `@tier(...) { }` block cannot move it: `has_own_tier` sees it),
+    /// then the `extern` marker, with the argument `safe` for `safe extern fn`.
+    fn extern_attrs(
+        &mut self,
+        attrs:     &'ast [Attribute<'ast>],
+        with_tier: bool,
+        is_safe:   bool,
+        at:        Span,
+    ) -> &'ast [Attribute<'ast>] {
+        use ubel_stratum::ast::common::AttrArg;
+        let mut all: Vec<Attribute<'ast>> = Vec::with_capacity(attrs.len() + 2);
+        all.extend_from_slice(attrs);
+        if with_tier && !has_own_tier(attrs) {
+            let low = self.arena.alloc_slice_clone(&[AttrArg::Ident("low")]);
+            all.push(Attribute { name: "tier", args: low, span: at });
+        }
+        let args: &'ast [AttrArg<'ast>] = if is_safe {
+            self.arena.alloc_slice_clone(&[AttrArg::Ident("safe")])
+        } else {
+            &[]
+        };
+        all.push(Attribute { name: "extern", args, span: at });
+        self.arena.alloc_slice_clone(&all)
+    }
+
+    fn illegal_in_extern(&mut self, what: String, reason: &str, span: Span, suggestion: Option<&str>) {
+        self.emit(ubel_stratum::error_management::errors::ParseError::IllegalInContext {
+            what,
+            reason:     reason.to_string(),
+            span,
+            suggestion: suggestion.map(|s| s.to_string()),
+        });
+    }
+
+    fn parse_extern_fn(
+        &mut self,
+        attrs:    &'ast [Attribute<'ast>],
+        tier_opt: Option<TierAnnotation>,
+        vis:      Visibility,
+        is_safe:  bool,
+        lo:       Span,
+    ) -> Option<FunctionDecl<'ast>> {
+        let prev = self.enter(ParseContext::FunctionDecl);
+        self.cursor.advance(); // `fn`
+        let Some((name, _)) = self.expect_ident() else {
+            self.leave(prev);
+            return None;
+        };
+
+        // An extern fn is always LOW: C code owns its memory, outside the collector and the arenas.
+        if let Some(t) = tier_opt {
+            if t != TierAnnotation::Low {
+                let span = Self::own_tier_attr_span(attrs).unwrap_or(lo);
+                self.illegal_in_extern(
+                    format!("`@tier({})` on an extern fn", if t == TierAnnotation::Mid { "mid" } else { "high" }),
+                    "an extern fn is always LOW tier, because C code owns its memory",
+                    span,
+                    Some("remove the annotation or write `@tier(low)`"),
+                );
+            }
+        }
+
+        if matches!(self.cursor.peek(), TokenType::Less | TokenType::LeftBracket) {
+            let span = self.span();
+            self.illegal_in_extern(
+                "generics on an extern fn".to_string(),
+                "C functions are not generic: an extern fn has one fixed signature",
+                span,
+                None,
+            );
+            let _ = self.parse_lifetime_params();
+            let _ = self.parse_generic_params();
+        }
+
+        let open_span = self.span();
+        if let Err(e) = self.cursor.expect(&TokenType::LeftParen) {
+            self.emit(crate::error::from_cursor(e, ParseContext::FunctionParam));
+            self.leave(prev);
+            return None;
+        }
+        let params = self.parse_param_list();
+        let close_span = self.span();
+        if !self.cursor.eat(&TokenType::RightParen) {
+            let at = self.span();
+            self.emit(crate::error::unclosed('(', open_span, None, at));
+        }
+        for p in params {
+            let bad = match p.kind {
+                ParamKind::Named { ty: Some(_), default: None, .. } => None,
+                ParamKind::Discard { ty: Some(_) } => None,
+                ParamKind::Named { default: Some(_), .. } => Some("a default value"),
+                ParamKind::Named { ty: None, .. } | ParamKind::Discard { ty: None } => Some("a parameter without a type"),
+                _ => Some("a `self` parameter"),
+            };
+            if let Some(what) = bad {
+                self.illegal_in_extern(
+                    format!("{} in an extern fn", what),
+                    "an extern fn describes a C function: each parameter has a name and a type and nothing else",
+                    p.span,
+                    None,
+                );
+            }
+        }
+
+        // The result type has no arrow and `fn(...)` is itself a type, so a declaration without a result
+        // would swallow the `fn` of the next item as its type. A result must start on the line of the `)`.
+        let result_on_this_line = self.cursor.peek_token().span.line == close_span.line;
+        let return_type = if result_on_this_line { self.parse_return_spec() } else { None };
+        if let Some(rt) = &return_type {
+            if rt.is_fallible || matches!(rt.ty.kind, ubel_stratum::ast::types::TypeKind::Fallible(_)) {
+                self.illegal_in_extern(
+                    "a fallible return type on an extern fn".to_string(),
+                    "C has no fallible returns: a function reports failure through its result value",
+                    close_span,
+                    None,
+                );
+            }
+        }
+
+        // A declaration only: the body is the C function.
+        if self.cursor.is_at(&TokenType::LeftBrace) {
+            let span = self.span();
+            self.illegal_in_extern(
+                "a body on an extern fn".to_string(),
+                "an extern fn is declared here and defined in C, so it has no body",
+                span,
+                Some("remove the body"),
+            );
+            self.cursor.skip_balanced(&TokenType::LeftBrace, &TokenType::RightBrace);
+        }
+
+        let attributes = self.extern_attrs(attrs, true, is_safe, lo);
+        self.leave(prev);
+        Some(FunctionDecl {
+            attributes,
+            tier: TierAnnotation::Low,
+            visibility: vis,
+            is_async: false,
+            name,
+            lifetime_params: &[],
+            generic_params: &[],
+            params,
+            return_type,
+            body: ubel_stratum::ast::statements::Block::empty(close_span),
+            span: lo.merge(&close_span),
+        })
+    }
+
+    fn parse_extern_type(
+        &mut self,
+        attrs:   &'ast [Attribute<'ast>],
+        vis:     Visibility,
+        is_safe: bool,
+        lo:      Span,
+    ) -> Option<StructDecl<'ast>> {
+        let prev = self.enter(ParseContext::StructDecl);
+        self.cursor.advance(); // `type`
+        let Some((name, name_span)) = self.expect_ident() else {
+            self.leave(prev);
+            return None;
+        };
+        if is_safe {
+            self.illegal_in_extern(
+                "`safe` on an extern type".to_string(),
+                "`safe` marks a function that is safe to call; a type has no calls",
+                name_span,
+                Some("remove `safe`"),
+            );
+        }
+        if matches!(
+            self.cursor.peek(),
+            TokenType::Equal | TokenType::Less | TokenType::LeftBracket | TokenType::LeftBrace
+        ) {
+            let span = self.span();
+            self.illegal_in_extern(
+                "a definition on an extern type".to_string(),
+                "an extern type is an opaque C handle: it has no fields, no generics and no value to alias",
+                span,
+                Some("write `extern type Name` and nothing after the name"),
+            );
+            self.recover_to_decl();
+        }
+        let attributes = self.extern_attrs(attrs, false, false, lo);
+        self.leave(prev);
+        Some(StructDecl {
+            attributes,
+            visibility: vis,
+            is_edge: false,
+            name,
+            lifetime_params: &[],
+            generic_params: &[],
+            members: &[],
+            span: lo.merge(&name_span),
         })
     }
 

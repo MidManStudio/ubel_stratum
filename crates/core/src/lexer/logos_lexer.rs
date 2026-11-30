@@ -76,6 +76,7 @@ enum LogosToken {
 
     // ── Declaration / statement keywords ─────────────────────────
     #[token("extend")]   Extend,
+    #[token("extern")]   Extern,
     #[token("type")]     TypeKw,
     #[token("extract")]  Extract,
     #[token("using")]    Using,
@@ -528,6 +529,7 @@ impl<'a> LogosLexer<'a> {
             LogosToken::Ref       => TokenType::Ref,
             LogosToken::Deref     => TokenType::Deref,
             LogosToken::Extend    => TokenType::Extend,
+            LogosToken::Extern    => TokenType::Extern,
             LogosToken::TypeKw    => TokenType::TypeKw,
             LogosToken::Extract   => TokenType::Extract,
             LogosToken::Using     => TokenType::Using,

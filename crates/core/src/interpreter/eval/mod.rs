@@ -639,6 +639,19 @@ impl<'ast> Interpreter<'ast> {
     }
 
     pub fn run_program(&mut self, program: &'ast Program<'ast>) -> Result<(), String> {
+        // An extern fn or extern type is for the native backend: the interpreter has no C to call, so it
+        // refuses before it runs anything (docs/FFI_DESIGN.md, D20).
+        let externs: Vec<&str> = program.items.iter().filter_map(|item| match item {
+            Item::Function(f) if f.attributes.iter().any(|a| a.name == "extern") => Some(f.name),
+            Item::Struct(s) if s.attributes.iter().any(|a| a.name == "extern") => Some(s.name),
+            _ => None,
+        }).collect();
+        if !externs.is_empty() {
+            return Err(format!(
+                "this program declares extern items ({}): only `ubel build` can use them, the interpreter has no C to call",
+                externs.join(", "),
+            ));
+        }
         let top_level_fns = self.register_items(program);
         self.declared_functions = self.functions.len();
 

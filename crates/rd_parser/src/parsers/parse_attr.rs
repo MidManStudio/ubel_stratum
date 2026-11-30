@@ -132,6 +132,7 @@ impl<'ast, 'tok> Parser<'ast, 'tok> {
                     TokenType::Trait,
                     TokenType::Impl,
                     TokenType::Extend,
+                    TokenType::Extern,
                     TokenType::Pub,
                     TokenType::Eof,
                 ]);

@@ -6,6 +6,8 @@ measured but was not tried; *decision* means the language owner has to choose. S
 of the kind this backend has had so far (one emitter slice with examples, tests and documentation), not in days:
 the history is the only calibration there is, and it is thin.
 
+**Newer than this document.** Chats 4 to 11 are in the Log of `docs/LLVM_POC.md` and the decisions are in `docs/LLVM_ROADMAP.md` (D1 to D24). The FFI and engine-integration design (calling C from Ubel, the `extern` keyword) is in `docs/FFI_DESIGN.md`; its step 1, the syntax, was built in chat 11, and the native backend still refuses every extern ('not supported yet'). The counts and the "31 of 196" style figures below are as of 2026-11-09.
+
 This document sits on top of `docs/LLVM_ROADMAP.md` (the design decisions D1 to D8 and the tracks) and
 `docs/LLVM_POC.md` (what was built and measured). Its job is the question those two answer badly now: *where does
 the backend stand, and how far is it from compiling real Ubel programs to executables?* The "Where things stand"

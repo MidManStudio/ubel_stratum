@@ -25,6 +25,7 @@ pub enum TokenType {
 
     // ── Contextual / declaration keywords ────────────────────────
     Extend,
+    Extern,
     TypeKw,
     Extract,
     Using,
@@ -166,6 +167,7 @@ impl fmt::Display for TokenType {
             TokenType::Ref       => write!(f, "ref"),
             TokenType::Deref     => write!(f, "deref"),
             TokenType::Extend    => write!(f, "extend"),
+            TokenType::Extern    => write!(f, "extern"),
             TokenType::TypeKw    => write!(f, "type"),
             TokenType::Extract   => write!(f, "extract"),
             TokenType::Using     => write!(f, "using"),

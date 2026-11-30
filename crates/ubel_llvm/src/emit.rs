@@ -1038,6 +1038,9 @@ impl<'a> Emitter<'a> {
                 }
                 // `edge struct Name [lifetime L]`: the lifetime is sema's business, a `&L T`
                 // field is an ordinary pointer here, so edge structs need nothing special.
+                if s.attributes.iter().any(|a| a.name == "extern") {
+                    return unsupported(s.span, "extern types (docs/FFI_DESIGN.md, step 5)");
+                }
                 if !s.attributes.is_empty() {
                     return unsupported(s.span, "attributes on structs");
                 }
@@ -1232,6 +1235,9 @@ impl<'a> Emitter<'a> {
     // ── functions ────────────────────────────────────────────────
 
     fn signature(&self, f: &FunctionDecl) -> R<Sig> {
+        if f.attributes.iter().any(|a| a.name == "extern") {
+            return unsupported(f.span, "extern functions (docs/FFI_DESIGN.md, step 3)");
+        }
         if f.is_async {
             return unsupported(f.span, "async functions");
         }

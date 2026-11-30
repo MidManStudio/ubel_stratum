@@ -56,6 +56,7 @@ pub static KEYWORDS: phf::Map<&'static str, TokenType> = phf_map! {
 
     // ── Declaration / statement keywords ─────────────────────────
     "extend"     => TokenType::Extend,
+    "extern"     => TokenType::Extern,
     "type"       => TokenType::TypeKw,
     "extract"    => TokenType::Extract,
     "using"      => TokenType::Using,

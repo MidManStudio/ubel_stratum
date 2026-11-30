@@ -37,7 +37,7 @@ pub(crate) fn parse_program<'ast, 'tok>(p: &mut Parser<'ast, 'tok>) -> Program<'
             p.cursor.skip_until_any(&[
                 TokenType::Summon, TokenType::From,
                 TokenType::Fn, TokenType::Struct, TokenType::Enum,
-                TokenType::Trait, TokenType::Impl, TokenType::Extend,
+                TokenType::Trait, TokenType::Impl, TokenType::Extend, TokenType::Extern,
                 TokenType::Const, TokenType::Static, TokenType::TypeKw, TokenType::Pub,
                 TokenType::At, TokenType::Edge, TokenType::Package,
                 TokenType::Eof,
