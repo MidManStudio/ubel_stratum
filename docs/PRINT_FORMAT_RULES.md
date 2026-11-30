@@ -201,7 +201,7 @@ the occasion:
    (Debug). Recurses correctly: a `Str` field nested inside a `Struct`,
    `List`, `Dict`, `Tuple`, or `Enum` payload gets quoted too, not just
    a bare top-level string.
-2. **`Shared`/`SyncShared` show their live `Rc::strong_count`** — e.g.
+2. **`Shared` shows its live `Rc::strong_count` and `SyncShared` its `Arc::strong_count`** — e.g.
    `Shared(refs=2, "hello")`. Genuinely useful systems-debugging info
    Display shouldn't clutter. One real subtlety, worth knowing before
    reading a count and being surprised by it: evaluating the interpolation

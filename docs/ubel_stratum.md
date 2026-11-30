@@ -82,6 +82,17 @@ it, `note_local_binding` the task an immutable local holds, and `check_spawn_sen
 `declared`, which `erase_declared` and `fn_join` keep from reaching anything that could hold a
 closure. `crates/rd_parser/tests/task_send.rs` covers it.
 
+`interpreter/sync_cell.rs` (AS4c) is the backing of `SyncShared`. A `SyncCell` holds one value as `Sent`
+behind a `Mutex`, records the thread that holds the lock, and hands out a `SyncGuard` that builds a
+private copy (`load`) and replaces the contents (`put`). `interpreter/eval/sync_ops.rs` is every way
+in: `eval_place` follows a chain of fields and indexes once and turns what comes after the first handle
+into `Step`s, `sync_set_path`, `sync_modify_path` and `sync_method` run a write, a compound assignment
+and a method call under one lock (letting the outer lock go when the copy holds another handle), and
+`sync_namespace_call` is `SyncShared.new`, `load`, `store` and `update`. `get_field` and `index_read`
+look through `Unique`, `Shared` and `SyncShared`. `sema/type_infer/sync_shared.rs` types the three
+functions and checks `Send` (`TYPE-148`). `crates/rd_parser/tests/sync_shared.rs` covers it, and
+`sync_cell.rs` has unit tests of the lock.
+
 **Tests:** `sema/tests.rs`,
 `test_sema_discard_param_type_is_enforced_at_call_site`.
 
@@ -407,7 +418,7 @@ delivery, `partial_cmp`, `compute_hash`, and `deep_clone`.
 - `partial_cmp`: `Unique`/`Shared`/`SyncShared` all delegate to the
   *inner* value's ordering. Confirmed, and a deliberate divergence from
   `equals()` for `Shared`/`SyncShared` specifically, which compare by
-  `Rc::ptr_eq`. Ordering two `Shared<T>` values by raw pointer address
+  `Rc::ptr_eq` (`Arc::ptr_eq` for `SyncShared`, whose `partial_cmp` takes a copy of each side, one lock at a time). Ordering two `Shared<T>` values by raw pointer address
   would be legal Rust but meaningless to whoever wrote `a < b` (and
   non-deterministic run-to-run besides), so content is the only choice
   actually useful for sorting, unlike equality, where "same object" is
@@ -436,7 +447,7 @@ delivery, `partial_cmp`, `compute_hash`, and `deep_clone`.
   an earlier delivery: real behavior, real unit tests, nothing
   user-observable different until something downstream consumes it.
 - `deep_clone`: recurses through everything a struct might hold
-  *except* `Shared`/`SyncShared`, which alias (bump the `Rc`) instead.
+  *except* `Shared`/`SyncShared`, which alias (bump the `Rc`, or the `Arc` for `SyncShared`) instead.
   The whole reason those two wrappers exist is deliberate, explicit
   shared ownership, so recursing through one would silently undo the
   one thing the person wrote `Shared<T>` to ask for; matches

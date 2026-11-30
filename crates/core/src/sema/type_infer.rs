@@ -130,6 +130,7 @@ mod dyn_trait;
 mod builtin_ops;
 mod marker_traits;
 mod task_send;
+mod sync_shared;
 use self::impl_patterns::{ImplGuard, ImplPattern};
 use std::rc::Rc;
 
@@ -5498,7 +5499,9 @@ impl<'a> InferCtx<'a> {
                                     });
                                     return self.unknown();
                                 }
-                                if self.current_tier != TierAnnotation::Low {
+                                // A `SyncShared` can be made in every tier (AS4c): it is the one handle
+                                // that is shared on purpose, and its lock is what makes that safe.
+                                if ns != "SyncShared" && self.current_tier != TierAnnotation::Low {
                                     self.errors.add_tier_error(TierError::OwnershipWrapperOutsideLowTier {
                                         wrapper: ns.to_string(),
                                         actual:  self.current_tier,
@@ -5509,6 +5512,7 @@ impl<'a> InferCtx<'a> {
                                     ArgKind::Positional(e)       => self.infer_expr(e),
                                     ArgKind::Named { value, .. } => self.infer_expr(value),
                                 };
+                                if ns == "SyncShared" { self.check_sync_shared_send("new", arg_ty, expr.span); }
                                 return self.ctx.types.insert(match ns {
                                     "Unique" => SemaType::Unique(arg_ty),
                                     "Shared" => SemaType::Shared(arg_ty),
@@ -5539,6 +5543,18 @@ impl<'a> InferCtx<'a> {
                                     });
                                 }
                                 return self.maybe_arena_ref(ctor_ty);
+                            }
+                        }
+                    }
+                }
+
+                // AS4c, docs/ASYNC_SYNC_DESIGN.md: `SyncShared.load(w)`, `.store(w, v)` and
+                // `.update(w, f)`. Valid in every tier.
+                if let ExprKind::Field { target, field } = callee.kind {
+                    if matches!(field, "load" | "store" | "update") {
+                        if let ExprKind::Ident(ns) = target.kind {
+                            if self.builtin_ns_name(target.span, ns) == "SyncShared" {
+                                return self.infer_sync_shared_op(field, args, expr.span);
                             }
                         }
                     }
@@ -6106,6 +6122,11 @@ impl<'a> InferCtx<'a> {
                 // A receiver that already failed to type has been reported;
                 // the table has no entry to read for it.
                 if receiver_ty == TypeId::ERROR { return TypeId::ERROR; }
+                // A field is reached through `Unique`, `Shared` and `SyncShared` as a method is (AS4c).
+                let mut receiver_ty = receiver_ty;
+                while let SemaType::Unique(t) | SemaType::Shared(t) | SemaType::SyncShared(t) = self.ctx.types.get(receiver_ty).clone() {
+                    receiver_ty = self.apply(t);
+                }
                 if let SemaType::Named { def, args } = self.ctx.types.get(receiver_ty).clone() {
                     if let Some(fields) = self.struct_fields.get(&def).cloned() {
                         if let Some((_, raw_ty)) = fields.iter().find(|(n, _)| n == field) {

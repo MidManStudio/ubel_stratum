@@ -152,7 +152,7 @@ uses from the code around it.
 What goes into a task is **copied**. A change made inside a task is not seen by the code that
 spawned it, what was shared inside the copy stays shared, and the result comes back as a copy. A
 value that cannot be copied is refused, when the program runs, with an error that names it: a
-`Shared`, a `SyncShared`, a task, a `Pool` or a closure. A function declared in the program can be
+`Shared`, a task, a `Pool` or a closure. A `SyncShared` is the exception: it is sent as the cell it is, not copied (see [Sharing with SyncShared](#sharing-with-syncshared)). A function declared in the program can be
 sent. A task sees the constants and statics as they were when the pool started, and it cannot
 write a static.
 
@@ -268,7 +268,73 @@ of the program is `Send`, so `Task.spawn(apply(double, 21))` works; a closure is
 function held in a parameter, a mutable variable or a collection. The run-time check of what crosses
 is still there for what a trusted `unsafe impl Send` lets through.
 
-## The decided design (the async core and real threads are built, sharing is not)
+### Sharing with SyncShared
+
+A `SyncShared<T>` is the one value that is shared between tasks on purpose. It holds a `T` behind a
+lock, a copy of the handle is the same cell, and it can be made in every tier. What goes in has to be
+`Send`, because the cell keeps plain data ([TYPE-148](../errors/type.md#type-148)).
+
+Every way into the contents takes the lock, works on a private copy and puts it back, so a read is
+always a copy:
+
+- `w.n`, `w.n = v`, `w[i]` and `w.n += 1` read and write a field or an element. `w.n += 1` is one
+  locked step. `w.n = w.n + 1` is two, and can lose an update.
+- `w.method(args)` runs a method of the contents under one lock, so a whole method is one step. A
+  path such as `w.items.push(4)` or `w.inner.n = 5` runs under one lock too. What a method changed is
+  kept when it returns, and dropped when it panics.
+- `SyncShared.load(w)` copies the contents out, `SyncShared.store(w, v)` replaces them, and
+  `SyncShared.update(w, f)` gives `f` a copy, keeps what `f` returns and returns it.
+
+<!-- ubel-test: run -->
+```ubel
+struct Counter {
+    n: int,
+}
+
+impl Send for Counter {
+}
+
+async fn add_each(w: SyncShared<Counter>, k: int) Task<int> {
+    for i in 0 .. k {
+        w.n += 1
+    }
+    return k
+}
+
+fn main() void {
+    let w = SyncShared.new(Counter { n = 0 })
+    let a = Task.spawn(add_each(w, 500))
+    let b = Task.spawn(add_each(w, 500))
+    a.join()
+    b.join()
+    println(w.n)
+}
+```
+
+```text
+1000
+```
+
+Code that runs under the lock must not reach the same handle again. A method, an `update` closure or
+an operator that does is stopped with a panic that says so, where waiting would never end:
+
+<!-- ubel-test: ok -->
+```ubel
+fn main() void {
+    let w = SyncShared.new(1)
+    SyncShared.update(w, fn(x) SyncShared.load(w) + 1)
+}
+```
+
+```text
+✗ runtime error: panic: this `SyncShared` is already locked by this task: code that runs under its lock (a method, an `update` closure, an operator) reached the same handle again
+```
+
+A task that waits for a lock waits on the operating system, not on the pool, and the cost of an access
+grows with the size of what the cell holds. Two handles locked in opposite order by two tasks can still
+wait for each other.
+
+## The decided design (the async core, real threads and `SyncShared` are built, the lock types are not)
 
 The record is `docs/ASYNC_SYNC_DESIGN.md`. In brief, the decisions are:
 
@@ -285,9 +351,8 @@ The record is `docs/ASYNC_SYNC_DESIGN.md`. In brief, the decisions are:
 - **A compile-time rule for sharing.** Only values that are safe to send cross
   into a task. Ordinary HIGH data such as a `List` is copied at the boundary;
   sharing goes through `SyncShared`, channels, atomics and the lock types.
-- **`SyncShared<T>` changes.** It becomes shared ownership with a built-in lock
-  in one wrapper, and can be created in every tier (today it is LOW only; see
-  [Ownership](../memory/ownership.md)).
+- **`SyncShared<T>`.** Shared ownership with a built-in lock in one wrapper, created in
+  every tier (built, 2026-11-29; see [Sharing with SyncShared](#sharing-with-syncshared)).
 - **Synchronisation primitives.** A Rust-like set: `Mutex`, `RwLock`,
   `Condvar`, `Semaphore`, `Barrier`, `Atomic` and `Channel`, with lock guards
   written as `using` blocks and forbidden across an `await`.
@@ -296,5 +361,6 @@ The record is `docs/ASYNC_SYNC_DESIGN.md`. In brief, the decisions are:
 
 The async core, the `using` cleanup and tasks on real threads, on a pool an engine can replace, are built (see
 [Generics and traits](./generics-traits.md#cleanup-with-using-and-dispose) for `using`). Delivery
-continues with the sharing rule and the lock types. [Project Status](../project-status.md) tracks it, and this guide
+continues with the lock types, condition variables, atomics and channels. The sharing rule (`Send`, `Sync`, the
+`Task.spawn` check) and `SyncShared` are built. [Project Status](../project-status.md) tracks it, and this guide
 grows as those land.

@@ -135,6 +135,7 @@ written. `TIER-002`, `TIER-003` and `TIER-007` are retired and their numbers are
 | [TYPE-145](./type.md#type-145) | MarkerImplField |
 | [TYPE-146](./type.md#type-146) | UnsafeImplNotMarker |
 | [TYPE-147](./type.md#type-147) | TaskNotSend |
+| [TYPE-148](./type.md#type-148) | SyncSharedNotSend |
 
 ## For contributors
 

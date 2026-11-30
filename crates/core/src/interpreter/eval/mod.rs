@@ -13,6 +13,7 @@ pub mod pattern;
 pub mod user_ops;
 pub mod spawn;
 pub mod display;
+pub mod sync_ops;
 
 #[cfg(test)]
 mod tests;

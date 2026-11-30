@@ -690,6 +690,31 @@ parked because the right behavior is a design choice, not because it is hard.
   give them a test.
 - The error names the first value that is not `Send`. Fixing it can show the next one.
 
+## Found while building AS4c (parked)
+
+- A read through a handle is a copy, so `let c = w.items; c.push(1)` changes the copy and nothing else.
+  That is the rule (a read is a copy), and nothing warns about a change to a copy that is thrown away.
+  A lint for a method that changes its receiver, called on a value that was read out of a handle, would
+  catch the common case.
+- The cost of an access is the size of the contents: the cell is decoded whole on every read, and
+  encoded whole again after every write or method call. Decoding only the part a path reaches is
+  possible, because the node table is a graph with one root, and it is the first thing to do if a
+  `SyncShared` of a large collection is slow.
+- Two different handles locked in opposite order by two tasks can still wait for each other. The
+  same handle twice is reported. A fixed order of locks, or deadlock detection, belongs with AS5.
+- A wait for a lock is an OS wait and does not go through the executor, so on a host that lends fibers
+  it holds a thread. AS5 moves every blocking operation behind the park hook together.
+- A fiber that parks while it holds a lock is reported as a second lock by another fiber on the same
+  thread, because the holder is recorded as a thread, not a task.
+- `TYPE-148` shows an unresolved integer literal inside a type as `?T22`: `SyncShared.new(Shared.new(1))`
+  says `Shared<?T22>` and not `Shared<int>`. `display_type` settles only the outermost literal variable.
+- A value whose type is still unresolved at `SyncShared.new` is let through, so a `List.new()` that a
+  later statement fixes as a list of something that is not `Send` is found when the program runs.
+- Three lines of `sync_ops.rs` are reached only by a handle that holds itself (the nesting limit) or
+  by a path that ends on another handle; they have no test of their own beyond the limit.
+- `SyncShared.update(w, f)` holds the lock while `f` runs, so a closure that waits for another task that
+  needs the cell stops both. There is no timeout and no `try_lock`; AS5 has the lock types that do.
+
 ## Built
 
 **Unsuffixed integer literals: full context-driven typing (Rust style).**

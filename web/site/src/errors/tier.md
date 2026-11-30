@@ -388,9 +388,9 @@ fn main() void {
 
 ### TIER-014
 
-**OwnershipWrapperOutsideLowTier** — `` `{Unique|Shared|SyncShared}.new()` is only valid in `@tier(low)`; this function is `@tier(x)` ``
+**OwnershipWrapperOutsideLowTier** — `` `{Unique|Shared}.new()` is only valid in `@tier(low)`; this function is `@tier(x)` ``
 
-The inverse of [TIER-009](#tier-009): collections are banned inside LOW because LOW has no memory model of its own, and the ownership wrappers are that memory model, so constructing them is banned everywhere except LOW. A HIGH or MID function may still receive one as a parameter.
+The inverse of [TIER-009](#tier-009): collections are banned inside LOW because LOW has no memory model of its own, and the ownership wrappers `Unique` and `Shared` are that memory model, so constructing them is banned everywhere except LOW. A HIGH or MID function may still receive one as a parameter. `SyncShared.new` is not restricted: it is the handle that is shared on purpose, and it can be made in every tier. What goes into it is checked by [TYPE-148](./type.md#type-148).
 
 <!-- ubel-test: error TIER-014 -->
 ```ubel

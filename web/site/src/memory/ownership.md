@@ -8,7 +8,7 @@ built-in wrapper types say *how* a value is owned.
 |------|---------|
 | `Unique<T>` | exactly one owner. Using it by value **moves** it; the old name can no longer be used. |
 | `Shared<T>` | shared ownership: any number of names for the same value. |
-| `SyncShared<T>` | shared ownership meant to be safe across threads. |
+| `SyncShared<T>` | shared ownership with a lock of its own, safe across threads. It can be made in every tier. |
 
 They answer a different question from the tiers. A tier says *where memory
 lives* (collector, arena, ownership); these say *who owns it and how*. They
@@ -93,7 +93,9 @@ iteration), it is rejected. The details and limits are in
 see [References, borrowing and lifetimes](./references-and-lifetimes.md).
 
 `Shared<T>` and `SyncShared<T>` are not moved by use: any number of names
-refer to the same value.
+refer to the same value. A `SyncShared<T>` keeps its value behind a lock, and is reached with a field, an
+index, a method, or `SyncShared.load`, `.store` and `.update`: see
+[Sharing with SyncShared](../guide/async.md#sharing-with-syncshared).
 
 <!-- ubel-test: ok -->
 ```ubel
@@ -138,10 +140,8 @@ method does count as a move of it, and the checker goes by the method's name.
 
 ## What is not finished
 
-- `SyncShared<T>` is a separate type so the compiler can tell it apart, but
-  in the interpreter it is backed by the same single-threaded representation
-  as `Shared<T>`, and it can only be created in LOW tier. The design for
-  making it genuinely thread-safe, and creatable in every tier, is decided but
+- `SyncShared<T>` has a lock of its own and can be created in every tier. The
+  other lock types, condition variables, atomics and channels are designed and
   not built: see [Async](../guide/async.md).
 - Move checking tracks locals bound with `let` inside one function. A value
   that arrives indirectly (returned from another call, taken out of a field)

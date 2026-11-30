@@ -767,17 +767,15 @@ rather than sharing it, the honest behavior for a strict single-owner
 type even before move enforcement exists to make that matter.
 `Shared(Rc<RefCell<Value>>)` — genuine aliasing, same backing
 `List`/`Dict`/`Queue`/`Stack`/`Struct` already use.
-`SyncShared(Rc<RefCell<Value>>)` — **not** actually `Arc<Mutex<_>>` yet;
-`Value` overall isn't `Send` (`List`/`Dict`/etc. use `Rc` internally), so
-an `Arc<Mutex<_>>` wrapper on just this one variant would be
-structurally real but semantically hollow — nothing could actually send
-one across a thread today regardless of this variant's own backing.
-Kept as its own distinct `Value` variant anyway (not unified with
-`Shared`) so diagnostics and any future real thread-safety story have
-something distinct to point at. A genuine `Send`-safe story needs either
-a `Value` representation that's actually `Send`, or waits for native
-codegen, where this tier's semantics can be enforced by the type system
-instead of the tree-walking interpreter.
+`SyncShared(Arc<SyncCell>)` (AS4c): an `Arc` of a lock around plain
+data (`Sent`). `Value` overall isn't `Send` (`List`/`Dict`/etc. use `Rc`
+internally), so the contents cannot be shared as they are: every access
+takes the lock, builds a private copy of the contents, works on it and
+puts it back when it may have changed (`interpreter/eval/sync_ops.rs`),
+which makes a read a copy. Until AS4c this variant was backed by the same
+`Rc<RefCell<Value>>` as `Shared`, a structurally real `Arc<Mutex<_>>`
+being hollow while nothing could send one across a thread. Kept as its
+own distinct `Value` variant, not unified with `Shared`.
 
 Fixing `Value::equals()` for `Unique` surfaced the same "new variant
 needs wiring everywhere" pattern one more time: it has a catch-all
@@ -788,8 +786,8 @@ matching real Rust's own `Box<T>: PartialEq` — `Box::new(5) ==
 Box::new(5)` is `true` — not the "heap types: pointer equality"
 convention the rest of this match uses, since that convention exists
 *because* those types are aliased/shared and `Unique` is deliberately
-the one wrapper here that isn't). `Shared`/`SyncShared` use `Rc::ptr_eq`,
-matching every other `Rc`-backed variant.
+the one wrapper here that isn't). `Shared` uses `Rc::ptr_eq`,
+matching every other `Rc`-backed variant, and `SyncShared` uses `Arc::ptr_eq`.
 
 4 new unit tests, 3 new `.ubl` fixtures
 (`ok_unique_shared_syncshared_construction.ubl`,

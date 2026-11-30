@@ -92,6 +92,61 @@ those choices cost.
   cleaned up at the end, `fail` is accepted in a function that is not fallible (so a `dispose` can
   fail at run time), and the native backend reports `using` as unsupported.
 
+### AS4c decisions (2026-11-29)
+
+- Decided with the user:
+  - A `SyncShared<T>` is reached by a field (`w.n`, `w.n = v`, `w.n += 1`), by an index, by a method
+    of `T`, and by three functions on the namespace: `SyncShared.load(w)` copies the contents out,
+    `SyncShared.store(w, v)` replaces them, and `SyncShared.update(w, f)` hands a copy to `f` under
+    the lock, keeps what it returns and returns it. The closure form was chosen against the
+    recommendation, which was fields, methods, `load` and `store`, because a method of `T` is already
+    one locked step. The cost is that user code runs under the lock: a closure that reaches the same
+    handle is stopped by the third decision below, and a closure that waits for another task holds the
+    lock while it waits.
+  - A field is reached through `Unique<T>`, `Shared<T>` and `SyncShared<T>` alike, as a method
+    already was (as recommended). Before AS4c, `w.n` on any of the three was typed as unknown by sema
+    and panicked when the program ran.
+  - A task that locks a `SyncShared` it already holds, from code that runs under the lock, gets a
+    panic that says so, not a hang (as recommended).
+- Settled without a question:
+  - The backing is an `Arc` of a `Mutex` around plain data in the form a value takes when it crosses
+    to a task (`Sent`), as decided on 2026-11-19. Every access builds a private copy of the contents
+    in the interpreter that asks, works on it, and puts it back when it may have changed. A read is
+    therefore always a copy: `let c = w.items; c.push(1)` does not change the contents. The cost of an
+    access is the size of the contents.
+  - A path through a handle (`w.items.push(4)`, `w.inner.n = 5`, `w[i] += 1`) is followed before it is
+    read, so the whole path runs under the lock. When a copy holds another handle (`outer.inner.n = 5`),
+    the lock of the outer cell is let go and the rest of the path runs under the lock of the inner
+    one: one lock is held at a time.
+  - `w.n += 1` is one locked step, and `w.n = w.n + 1` is two. A method of `T` called through the
+    handle is one locked step on a private copy. What it changed is kept when it returns or fails
+    with `fail`, and discarded when it panics. There is no poisoning.
+  - `SyncShared.load`, `.store` and `.update` are calls on the namespace and not methods of the
+    handle, so that they cannot hide a method of `T`. `update` is a common name for a method in a
+    game, and `world.update(dt)` through a handle has to keep meaning that.
+  - `SyncShared.new(v)` and `SyncShared.store(w, v)` need a `Send` value (`TYPE-148`), because the
+    cell keeps plain data and a value that cannot cross to a task cannot be kept. A type that is not
+    resolved yet at the call is let through, and the run time refuses what cannot be copied. A
+    program that declares its own trait `Send` is not asked.
+  - `TIER-014` stays for `Unique.new` and `Shared.new` and no longer applies to `SyncShared.new`.
+  - A handle sent to a task is the same cell, not a copy. Equality and hashing are by cell, and
+    `partial_cmp` orders the contents, taking one lock at a time. A static that holds a handle is one
+    cell in every worker.
+  - The cell records the thread that holds its lock, which is how a second lock by the same thread is
+    found. A lock taken by another thread waits on an OS mutex. That wait does not go through the
+    executor yet (AS5 moves it there with the other locks), so on a host that lends fibers a long
+    wait can hold a thread, and a fiber that parks while it holds a lock is reported as a second lock
+    by any other fiber on its thread.
+  - Printing a handle takes the lock without waiting for itself: a print under the lock shows
+    `SyncShared(<locked>)`.
+  - Indexing through `Unique`, `Shared` and `SyncShared` (sema already looked through them) works when
+    the program runs, where it used to panic.
+  - A program that put a struct without an `impl Send` into a `SyncShared` now needs one, which
+    existing tests and fixtures were given where they did.
+- Known gaps, recorded in `docs/PARKED_IDEAS.md`: two handles locked in opposite order by two tasks
+  can still wait for each other, the cost of an access grows with the contents, and a change to what
+  was read does not reach the cell.
+
 ### AS4b decisions (2026-11-27)
 
 - Decided with the user:
@@ -146,7 +201,7 @@ those choices cost.
     "AS4b decisions").
   - A `SyncShared<T>` takes its lock for each access until the AS5 lock types exist, and a compound
     assignment such as `s.n += 1` is one locked step (as recommended). `s.n = s.n + 1` is two locks
-    and can lose an update. This is AS4c.
+    and can lose an update. This is AS4c, built 2026-11-29 (see "AS4c decisions").
 - AS4 is delivered in three slices: AS4a the marker traits, `unsafe impl` and the checked impls;
   AS4b the send flag and the `Task.spawn` check; AS4c the real `SyncShared`, with `TIER-014` lifted
   for it.
@@ -235,10 +290,11 @@ those choices cost.
     worker has a 128 MiB stack.
   - The copy at the boundary moved from AS4 to AS3a, because nothing can be passed to a task
     without it. It keeps what was shared inside one copy shared and rebuilds a cycle as a cycle. A
-    value that is not plain data (`Shared`, `SyncShared`, a task, a `Pool`, a handle, a query, a
+    value that is not plain data (`Shared`, a task, a `Pool`, a handle, a query, a
     closure) cannot be sent and is a run-time error that names its kind, until AS4b made it a
     compile-time one (`TYPE-147`; the run-time error remains for what a trusted `unsafe impl Send`
-    lets through). A function declared in the program can be sent, a lambda cannot.
+    lets through). A function declared in the program can be sent, a lambda cannot. A `SyncShared` is the one handle that
+    is not copied: it is sent as the cell it is, and both ends reach the same contents (AS4c).
   - An `async { }` block carries the names it mentions that are bound in the code around it, found
     by name, which can be more than it uses. Constants and functions of the program are not
     copied, because every worker has them.
@@ -293,9 +349,9 @@ the source named.
   replace, and the worker count is a setting (AS3b, 2026-11-21). `Send` and `Sync` exist as marker traits
   that a type takes with a checked impl, and `Task.spawn` takes only a task that is `Send` (AS4a,
   2026-11-24, and AS4b, 2026-11-27). No `Mutex`, `Channel`, `Thread` or `Atomic` does (`NAME-001` for each).
-- `SyncShared.new` is LOW-only (`TIER-014` in other tiers). `SyncShared` is backed by the same
-  `Rc<RefCell<Value>>` as `Shared`; `docs/MEMORY_MODEL.md` already records that it is "not
-  actually `Arc<Mutex<_>>` yet".
+- Until AS4c, `SyncShared.new` was LOW-only (`TIER-014` in other tiers) and `SyncShared` was backed by
+  the same `Rc<RefCell<Value>>` as `Shared`. Since AS4c it can be made in every tier and is an `Arc`
+  of a lock around plain data (see "AS4c decisions").
 - A HIGH `List` is a shared reference: after `let b = a`, `b.push(2)` is visible through `a`.
   That is why a plain value cannot simply be handed to another task.
 - `using` calls the `dispose` of each bound value whose type implements `Dispose` (AS1, 2026-11-18,
@@ -413,7 +469,9 @@ waits for its children before it returns. A scope is never an awaitable value in
 - `Mutex<T>`, `RwLock<T>`: owned lock containers. `lock`, `read` and `write` return a guard bound
   with `using`. A guard may not be live across `await` (A15). `AsyncMutex<T>` (name open) is the
   variant whose `lock` is awaited.
-- `SyncShared<T>`: shared ownership with a built-in lock (A16). Cloning the handle shares it.
+- `SyncShared<T>`: shared ownership with a built-in lock (A16). Cloning the handle shares it. Built in AS4c:
+  an `Arc` of a lock around plain data, reached by a field, an index, a method, `SyncShared.load`,
+  `SyncShared.store` and `SyncShared.update`.
 - `Condvar`, `Semaphore`, `Barrier`: as in Rust's standard library and the usual semaphore.
   `Barrier` together with a scope is the frame lock-step primitive (2.9).
 - `Atomic<T>` for integers and `bool`. Operations take an optional ordering (`Relaxed`,
@@ -540,6 +598,14 @@ types are not built (`TYPE-129`). Decided 2026-11-24: an `impl Send` is checked 
 trusted one lets a struct that holds a `Shared<T>` be declared sendable, which is a data race the
 compiler cannot see; it can be found by searching for `unsafe impl`. A generic library can still write
 `T: Send` as a bound.
+
+**AS4c, `SyncShared.update(w, f)`.** The recommendation was fields, methods, `load` and `store`,
+because a method of `T` called through the handle already is a locked step with several statements.
+As decided, a closure form exists too. The closure runs on the calling thread while the cell is
+locked, so it can do anything a closure does, including waiting for another task, and the lock stays
+held for all of it. The one mistake the compiler cannot see, reaching the same handle from inside,
+is a run-time panic. A long closure makes every other task that needs the cell wait, which is the
+reason to keep it short and the reason a lock type with a guard (AS5) can be better for long work.
 
 ---
 
@@ -675,7 +741,7 @@ for traits.
 | **AS3b** | **Done 2026-11-21.** The executor interface (`Executor` and `Lend`: the host lends threads or fibers, and every wait and wake of the pool goes through it), a pool that runs on it, the park hook and the worker-count setting (`--workers`, `UBEL_WORKERS`, the API). | AS3a |
 | **AS4a** | **Done 2026-11-24.** `Send` and `Sync` as prelude marker traits, `unsafe impl`, impls checked against the fields (`TYPE-145`, `TYPE-146`), the rules for built-in types. | AS3 |
 | **AS4b** | **Done 2026-11-27.** The `Task.spawn` check (`TYPE-147`): a task is sendable by where it was built, and a function of the program has a type of its own that is `Send`. | AS4a |
-| **AS4c** | A real `SyncShared`: a lock for each access, `TIER-014` lifted for it. | AS4a |
+| **AS4c** | **Done 2026-11-29.** A real `SyncShared`: an `Arc` of a lock around plain data, a lock for each access, `TIER-014` lifted for it, `TYPE-148` for what cannot go in, and field access through `Unique`, `Shared` and `SyncShared`. | AS4a |
 | **AS5** | The lock types, `Condvar`, `Semaphore`, `Barrier`, `Atomic`, `Channel`, parking through the executor, the guard rules and the async-aware lock. | AS1, AS3, AS4 |
 | **AS6** | Scopes, cancellation, failure capture. | AS1, AS3, AS5 |
 | **AS7** | `async` methods in traits and boxed `dyn` calls. | AS2 |

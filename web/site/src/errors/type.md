@@ -1536,3 +1536,36 @@ fn main() {
 ```
 
 **Fix:** Give a struct or an enum an `impl Send`, pass values that are `Send`, or build the task where it is spawned: `Task.spawn(work(x))`.
+
+### TYPE-148
+
+**SyncSharedNotSend** — `` `SyncShared.new` needs a value that is `Send`, but the value has type `Plain`, which is not `Send` ``
+
+A `SyncShared<T>` keeps what it holds as plain data behind a lock, so a value that cannot cross to a task cannot be kept in one. `SyncShared.new(v)` and `SyncShared.store(w, v)` need a value that is `Send`: a number, text, a collection of such values, or a struct or an enum with an `impl Send`. A struct without one, a `Shared<T>` and a struct that holds one are refused where they go in. A type that is not settled yet at the call is let through, and a program that declares its own trait `Send` is not asked.
+
+<!-- ubel-test: error TYPE-148 -->
+```ubel
+struct Plain {
+    n: int,
+}
+
+fn go(p: Plain) {
+    let a = SyncShared.new(p)
+}
+
+fn main() {
+}
+```
+
+```text
+>>> error[TYPE-148]: `SyncShared.new` needs a value that is `Send`, but the value has type `Plain`, which is not `Send`
+  --> 6:13
+    |
+  6 |     let a = SyncShared.new(p)
+    |             ^^^^^^^^^^^^^^^^^
+  ~> help: a `SyncShared` holds plain data: put a value in that is `Send` (an `impl Send` for a struct or an enum), or share the value some other way
+  <~
+<<<
+```
+
+**Fix:** Give the struct or the enum an `impl Send`, or put a value in that is `Send`.
