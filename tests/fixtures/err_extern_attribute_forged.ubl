@@ -1,0 +1,9 @@
+// tests/fixtures/err_extern_attribute_forged.ubl
+// The extern marker cannot be written by hand: `extern` is a keyword, not an attribute name.
+// Expected: parse FAIL (PARSE-001 once at the attribute; PARSE-004 once: recovery stops at `extern` and reads it
+// with the `fn` after it as an extern fn, which has a body).
+
+@extern
+fn labs(x: i64) i64 {
+    x
+}

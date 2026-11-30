@@ -1,0 +1,237 @@
+# FFI and engine integration: design (provisional)
+
+Written in chat 11 (2026-11-29). **Everything here is provisional.** Each decision was made by the owner in a
+design discussion held before any code was written, one question at a time with examples and pros and cons,
+unless marked "proposed". The decision rows are also in `docs/LLVM_ROADMAP.md` (D13 to D24) and the history is
+in the Log of `docs/LLVM_POC.md`.
+
+## 1. Goal and scope
+
+Ubel calls C first. That is step 1 of the engine plan in `mid-engine/docs/mid-ecs.md`, section "The Ubel
+Stratum Bridge" (which describes the bridge as a design vision, not a plan). Later: C calls Ubel, an embedded
+interpreter with a public host-function API, pool handles, and a strangler migration of engine code. This
+document covers calling C from natively built programs ("slice 1") and the plan for the slices after it.
+
+Only the **syntax** of slice 1 is built (section 5, step 1). The native backend does not compile an extern
+yet: `ubel build` refuses it with "not supported yet", and `ubel run` refuses it with a message.
+
+## 2. The syntax at a glance
+
+```
+extern fn labs(x: i64) i64                  // calling it needs `unsafe { }`
+safe extern fn cbrt(x: f64) f64             // vouched safe: call it freely
+pub extern fn toupper(c: i32) i32
+@link_name("labs")
+extern fn c_labs(x: i64) i64                // the C symbol is `labs`
+@link("m")
+safe extern fn hypot(a: f64, b: f64) f64    // adds -lm to the link line
+extern fn srand(seed: u32)                  // no result
+
+extern type Counter                         // an opaque C handle
+extern fn counter_new() Counter             // never NULL: a NULL return traps
+extern fn counter_try_new(enable: bool) Counter?   // may be NULL
+extern fn counter_free(c: Counter?)         // NULL is a no-op in C
+```
+
+Grammar as built in step 1:
+
+```
+extern_fn   = attrs [ "pub" ] [ "safe" ] "extern" "fn" name "(" params ")" [ result ]
+extern_type = attrs [ "pub" ] "extern" "type" name
+```
+
+- `extern` is a reserved word (a keyword in the core lexer). No `.ubl` file in the repository used it.
+- `safe` is a contextual word: it counts only when `extern` follows it, so it stays a valid identifier.
+- Parameters are named and typed. No `self`, no defaults, no generics or lifetimes, no `async`, no body, no
+  fallible result. An extern type takes nothing after its name.
+- **The result must start on the line of the closing parenthesis.** The result type has no arrow and `fn(...)`
+  is itself a type, so a declaration without a result would swallow the `fn` of the next item. (Found by the
+  first run of the fixtures; `crates/rd_parser/tests/extern_decls.rs` pins it.)
+
+## 3. Decisions
+
+| # | Decision | Built in |
+|---|---|---|
+| D13 | `extern fn` per function now; an `extern { }` block later as sugar for a list of them | step 1 (the per-function form) |
+| D14 | The C symbol is the Ubel name; `@link_name("sym")` renames; `ubel_` and `llvm.` prefixes refused; two externs for one symbol must agree on the signature | step 3 |
+| D15 | Extern signatures use width-explicit type names only | step 3 |
+| D16 | `usize` and `isize` become pointer-width everywhere | step 4 |
+| D17 | The driver asks clang for the pointer width; `ubel-llvm emit --ptr-bits` | step 4 |
+| D18 | An extern fn is implicitly LOW (proposed, not objected to) | step 1 |
+| D19 | Rust's safety rule: a call needs `unsafe` unless the declaration is `safe` | parser step 1, sema step 2 |
+| D20 | `ubel run` refuses an extern program before running anything | step 1 |
+| D21 | Opaque handles are declared with `extern type` | parser step 1, lowering step 5 |
+| D22 | `T?` may be NULL; a plain `T` traps on a NULL return | step 5 |
+| D23 | `--` arguments move after the sources; `@link("name")` becomes `-l<name>` | step 3 |
+| D24 | Tests and demo: Rust tests, an `ffi_` example category, a real-engine demo workflow | steps 3 to 6 |
+
+### D13. The form of the keyword
+Alternatives: a block `extern { fn ... }` (Rust and Go style, could later take a library name), or both.
+Chosen: the per-function form now. It is the smallest parser change, each declaration carries its own
+attributes, and a generated list works for the engine's 1601 exports. The block form can follow as sugar that
+desugars to a list of per-function declarations, so nothing is lost by waiting. When it arrives it should copy
+Rust 2024: `unsafe extern { safe fn ... }`, with the library name as `extern("m") { ... }` (the string slot is
+deliberately left free for that).
+
+### D14. Symbol naming
+Ubel functions are emitted as `@ubel_<name>`, so a Ubel `fn abs` can never clash with libc's `abs`; an
+extern's IR name is the C symbol itself. Alternatives: no rename at all, or a string after the keyword
+(`extern("sym") fn ...`, rejected because that slot is reserved for the block form's library name). A name
+that is a Ubel keyword (`match`, `type`, `fail`...) can be declared under another name and renamed.
+
+### D15. Type spellings
+Chosen: `i8`..`i64`, `u8`..`u64`, `f32`, `f64`, `bool`, `void` only. `int`, `long`, `uint`, `ulong`, `byte`,
+`float`, `double` are refused with a message naming the spelling to write. Reason: Ubel's `int` is 64-bit and
+a C `int` is 32-bit, so `extern fn abs(x: int) int` would compile and be wrong on the ABI (small values appear
+to work on x86-64, a negative result comes back with garbage in the upper half). The other rules considered:
+accept every spelling as it is, or accept only the aliases that match C on every target (`byte`, `uint`,
+`float`, `double`).
+
+**Open question found in step 1 (not decided).** A float literal is a `double`, and `f32` and `f64` are
+separate types in sema: `let x: f64 = 1.5` and `f(1.5)` for an `f32` parameter are both rejected (TYPE-101),
+and there is no float literal suffix (`1.5f64` lexes as two tokens). Integer literals adapt to the expected
+width; float literals do not. Under D15 every float argument to C therefore needs a cast: `cbrt(27.0 as f64)`.
+Options: keep D15 and accept the casts; accept `float` and `double` in extern signatures too (they match C on
+every target); or teach sema to type float literals from context, as it does for integers (a core change).
+
+### D16 and D17. Pointer width
+Ubel's `usize` and `isize` are 64-bit on every target today (`ty_of_type` maps them to `U64` and `I64`; the
+interpreter backs `usize` with `u64`; example 35 documents `usize` as a `u64` alias). On the 32-bit targets
+(the `-m32` suite, the armv7 build) a C `size_t` or a pointer held as an integer is 32-bit, so a 64-bit
+`usize` in a signature silently mismatches. The owner chose to make them pointer-width everywhere.
+Reasoned, not tried: sema and the interpreter can keep modelling 64 bits (the host's width) and only a 32-bit
+native build narrows it, the way `size_t` does in any 32-bit C or Rust build; a literal above `u32::MAX` in a
+32-bit build would have to be refused by the emitter.
+
+The emitter is target-neutral on purpose today (the comment at the size trick in `emit.rs` says one `.ll`
+is right for both widths), so it must learn the width. Chosen: the driver runs clang once with the same flags
+(`-dM -E`, reading `__SIZEOF_POINTER__`) and passes the answer to the emitter, so the two cannot disagree;
+`ubel-llvm emit` takes an explicit `--ptr-bits` (default 64). The cost is that a `.ll` stops being valid for
+both widths. Alternatives: keep the IR neutral and normalise `usize` after every operation (riskiest), or an
+explicit flag only (a silent wrong build when `-m32` is given without it).
+
+### D18. Tier of an extern fn
+The call rule is "a callee must be at the caller's tier or lower", so only LOW is callable from HIGH, MID and
+LOW. An extern fn is LOW; writing another `@tier` on one is a parse error. The parser gives it a synthesized
+`@tier(low)`, which also stops a `@tier(...) { }` block from retiering it (`has_own_tier` sees it).
+
+### D19. Call safety
+The owner's answer was "whatever Rust does". Rust: a function declared in an extern block is unsafe to call
+unless it carries the `safe` qualifier; since Rust 2024 the block itself must be written `unsafe extern`, and
+items inside may be marked `safe`. Mapped to Ubel's per-function form (**the spelling is the assistant's
+reading and needs confirming**): `extern fn` needs an `unsafe` context to call, `safe extern fn` does not. No
+`unsafe extern` ceremony on a single function; the block form should have it. Sema work for step 2: a flag on
+`DefKind::Function` (6 construction and match sites) and an unsafe-depth counter in the call check. Until then
+`unsafe { }` carries no meaning in sema and nothing is enforced; the `ok_extern_*` fixtures already write the
+calls the way they will have to be written.
+
+### D20. The interpreter
+`ubel run` (and every other entry through `Interpreter::run_program`) refuses a program that declares an
+extern, before running anything: "this program declares extern items (...): only `ubel build` can use them".
+`ubel check` still accepts it. Alternatives: refuse at the call (late, after output), or a host-function
+registry (a public API that belongs to engine step 3). The refusal is also what keeps a body-less function from
+running as an empty function and printing blanks, the hazard found in chat 10.
+
+### D21 and D22. Opaque handles and NULL
+Chosen: `extern type Name`, not plain `usize` (all handle kinds interchangeable) and not newtype structs
+(boilerplate, and each handle an object). It desugars to an empty struct with the marker, so sema already
+treats it as a distinct named type; the emitter will lower values of it as pointer-width integers
+(step 5). Checked in step 1: sema accepts an empty struct, `T?` on a handle, and a LOW function taking and
+returning one.
+
+NULL: a plain `Counter` is non-null and a NULL return from C traps at the boundary; `Counter?` may be NULL,
+represented as the pointer itself with 0 meaning none, so it costs nothing. The engine's contracts need both
+(`mid_ecs_world_new` never returns NULL; `mid_ecs_world_free(NULL)` is a documented no-op;
+`mid_net_player_event_new` returns NULL on a null pointer or invalid UTF-8). The emitter's optionals are
+limited today (pointers and boxes, only `==` and `!=`), so `T?` on a handle is a new niche case there.
+
+### D23. Linking
+The driver puts `--` arguments before `program.ll` and the runtime sources. **Verified with GNU ld 2.42 through
+gcc (not through `ubel build`):** a library placed before the source it serves gives "undefined reference";
+lld and ld64 accept that order, which is why Termux and macOS would hide it. So the driver moves all `--`
+arguments after the sources (flags such as `-m32` apply to the whole command wherever they sit; only
+libraries are order-sensitive) and turns each `@link("name")` into `-l<name>`, after the sources, in
+declaration order, deduplicated. `@link` is valid only on an extern declaration. No static or dynamic kind
+(the linker decides); `-L` stays on the command line. Library names move into the block form later.
+
+### D24. Tests and demo
+All three: Rust integration tests (`crates/ubel_llvm/tests/build.rs` with a tiny C library), a new
+`ffi_NN_name.ubl` example category in `run_equiv.sh` (a sibling `.c` file and the expected output in
+comments, so FFI runs under `-m32`, ASan and GC stress), and a manual-dispatch GitHub Actions workflow that
+builds the real `mid-ecs` staticlib and runs a Ubel world-lifecycle demo. The real engine crates cannot be
+built in the development sandbox (the `FfiSpan` source needs Rust 1.87 and the sandbox has 1.85).
+
+## 4. How an extern is represented (the contract for later steps)
+
+There is no extern node in the AST. The parser desugars, and marks the result with an attribute named
+`extern`, which user code cannot write (`@extern` does not parse: `extern` is a keyword and an attribute name
+must be an identifier; `tests/fixtures/err_extern_attribute_forged.ubl` and a parser test pin this).
+
+| Source | AST |
+|---|---|
+| `extern fn f(...) T` | `FunctionDecl`: empty body, `tier = Low`, attributes = the user's, then a synthesized `tier(low)` (only if none was written), then `extern` |
+| `safe extern fn f(...) T` | the same, with the marker attribute `extern(safe)` |
+| `extern type X` | `StructDecl`: no members, no generics, attributes = the user's, then `extern` |
+
+Later steps find an extern by `attributes.iter().any(|a| a.name == "extern")` and a safe one by the argument
+`safe`. `@link_name` and `@link` are ordinary attributes read by the driver and emitter.
+
+Consumers in step 1: the interpreter refuses (`eval/mod.rs`, top of `run_program`); the emitter refuses
+(`signature()` for a function, the struct pass for a type); sema sees an ordinary LOW function with an empty
+body and an ordinary struct (it has no missing-return check for empty bodies, which is also why the
+interpreter had to be guarded).
+
+## 5. Build order and status
+
+Each step is applied before the next is started, and each is verified on a fresh clone with the real applier.
+
+| Step | What | Status |
+|---|---|---|
+| 1 | The `extern` token (core lexer), the parser (`extern fn`, `safe extern fn`, `extern type`), the markers, the `ubel run` refusal, the emitter refusals, fixtures, tests, this document | **delivered in chat 11** |
+| 2 | Sema: the unsafe rule (flag plus depth counter) and its `err_` fixtures | not started |
+| 3 | Emitter and driver: scalar externs end to end (`declare`, sign and zero extension, `@link_name`, `@link`, `--` ordering, the D14 rules, the D15 spellings), the Rust tests, the `ffi_` category | not started |
+| 4 | Pointer width: the clang query, `--ptr-bits`, `usize` and `isize` in the emitter, `-m32` tests, the example 35 text | not started |
+| 5 | Handles: `extern type` lowering, `T?` NULL | not started |
+| 6 | The demo workflow: the real `mid-ecs` world lifecycle | not started |
+
+## 6. The slices after the first (proposed, not decided)
+
+1. Scalars and handles (steps 1 to 6 above). Demo: create a world, spawn and despawn entities, count, free.
+2. Raw buffers (pointer plus length, in and out) and C strings. Needs a LOW allocation story first.
+3. Pointers to `repr(C)` structs, including reading `FfiSpan` data.
+4. By-value structs for mid-math, through clang-compiled C shims generated from headers (hand-written IR
+   cannot get the per-target ABI classification right). The engine has hand-written headers for ecs, net, log,
+   editor and platform, none for mid-math, and no cbindgen, so this slice needs a generator.
+5. Callbacks, then C calling Ubel.
+
+## 7. Findings that shaped the design (2026-11-29)
+
+Counts are rough regex counts over a shallow clone of `Mid-D-Man/mid-engine` at its head that day.
+
+- **mid-math is mostly not scalars.** Only 117 of 1601 exports (7%) have an all-primitive signature (95 of
+  mid-math's 1339). Most of mid-math passes small vector structs by value (`CI32x4 { v: [i32; 4] }`, `Cf32x4`,
+  `BVec3 { x, y, z: bool }`); my two struct counts disagree (531 and 1112 for mid-math), so read it as "most".
+  This corrects the chat 10 handover's "parameter types are overwhelmingly scalars".
+- **What slice 1 reaches:** 39 of mid-ecs's 69 exports take only scalars and opaque handles (`world_new`,
+  `free`, `spawn`, `despawn`, `is_alive`, `entity_count`, ...), 21 of mid-net's 58, and 14 of mid-log's 21 are
+  all-primitive. Enough for the world-lifecycle demo.
+- **The `FfiSpan`** (`crates/mid-collections/src/ffi_span.rs`): `#[repr(C)] { ptr, stride, count }`, three
+  pointer-width words, with a mutable twin. A mid-net buffer has stride 1, a mid-ecs component column has
+  stride `size_of::<T>()`. It is handed out through an out-pointer (`out_span: *mut FfiSpan`) with an `i32`
+  status, not returned by value. It has no lifetime: it is valid only until the next call that can reallocate
+  or reorder that storage (spawn, despawn, insert, remove, applying a command queue); the mutable one stamps
+  the whole column as changed when it is handed out. That is a borrow with an invalidation rule, a natural fit
+  for Ubel's LOW borrow rules later (a note, not a proposal).
+- **The lexer is in `crates/core`**, so a keyword is not an rd_parser-only change: three core lexer files plus
+  four recovery lists in rd_parser. The chat 10 handover said "rd_parser only". There is still no AST change.
+- **The link-line order problem** (D23) and **the 64-bit `usize`** (D16) were not in the handover.
+- **Float literals** (D15's open question).
+- `fail` is a keyword (`try`, `catch`, `fail`), so a C parameter named `fail` cannot be declared under that name.
+
+## 8. Verification of step 1
+
+See the Log entry in `docs/LLVM_POC.md` for the numbers. What was **not** verified: a 32-bit or ARM run of
+anything new (step 1 touches no code generation), the GC stress and the langbench chain (the runtime and the
+generated code are untouched), a Rust other than 1.85, the crates that need a newer Rust (`lsp`,
+`wasm_playground`), and the syntax-highlighting and keyword lists outside the parser (the LSP and any editor
+grammar do not know `extern` yet; `docs` EBNF is not updated).

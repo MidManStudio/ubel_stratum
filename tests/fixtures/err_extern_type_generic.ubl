@@ -1,0 +1,5 @@
+// tests/fixtures/err_extern_type_generic.ubl
+// An extern type has no generics. One report.
+// Expected: parse FAIL (PARSE-004 once).
+
+extern type Handle<T>

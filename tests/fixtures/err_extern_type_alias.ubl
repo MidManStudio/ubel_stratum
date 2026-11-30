@@ -1,0 +1,5 @@
+// tests/fixtures/err_extern_type_alias.ubl
+// An extern type has no value to alias. One report.
+// Expected: parse FAIL (PARSE-004 once).
+
+extern type Handle = i64

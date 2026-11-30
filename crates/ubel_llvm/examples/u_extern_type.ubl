@@ -1,0 +1,8 @@
+// Not supported yet: extern types (docs/FFI_DESIGN.md, step 5). The declaration parses and passes sema; the
+// native backend refuses it until handles are lowered to pointer-width integers.
+// expect-refusal: extern types
+extern type Counter
+
+fn main() void {
+    println("never built")
+}

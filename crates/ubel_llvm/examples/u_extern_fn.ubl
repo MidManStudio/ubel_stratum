@@ -1,0 +1,9 @@
+// Not supported yet: extern functions (docs/FFI_DESIGN.md, step 3). The declaration parses and passes sema; the
+// native backend refuses it until it can emit the `declare` and the call.
+// expect-refusal: extern functions
+extern fn labs(x: i64) i64
+
+fn main() void {
+    let v = unsafe { labs(-3) }
+    println(v)
+}

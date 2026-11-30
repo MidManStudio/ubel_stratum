@@ -1,0 +1,6 @@
+// tests/fixtures/err_extern_tier_high.ubl
+// An extern fn is always LOW. `@tier(high)` on one is reported once.
+// Expected: parse FAIL (PARSE-004 once).
+
+@tier(high)
+extern fn labs(x: i64) i64

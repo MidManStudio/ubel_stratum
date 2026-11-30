@@ -1,0 +1,7 @@
+// tests/fixtures/err_safe_without_extern.ubl
+// `safe` only means something before `extern`; on an ordinary function it is not a modifier.
+// Expected: parse FAIL (PARSE-001 once).
+
+safe fn labs(x: i64) i64 {
+    x
+}

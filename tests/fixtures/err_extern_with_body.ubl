@@ -1,0 +1,7 @@
+// tests/fixtures/err_extern_with_body.ubl
+// An extern fn has no body: C defines it. One report, at the body.
+// Expected: parse FAIL (PARSE-004 once).
+
+extern fn labs(x: i64) i64 {
+    x
+}

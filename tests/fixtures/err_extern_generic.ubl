@@ -1,0 +1,5 @@
+// tests/fixtures/err_extern_generic.ubl
+// An extern fn cannot be generic.
+// Expected: parse FAIL (PARSE-004 once).
+
+extern fn identity<T>(x: T) T

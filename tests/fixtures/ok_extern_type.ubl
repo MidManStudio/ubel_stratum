@@ -1,0 +1,19 @@
+// tests/fixtures/ok_extern_type.ubl
+// `extern type`: an opaque C handle. A plain `Counter` is never NULL (a NULL return from C would trap), a
+// `Counter?` may be (a constructor that can fail, a free that accepts NULL). `ubel run` refuses this program
+// and `ubel build` does not compile it yet.
+// Expected: sema OK.
+
+extern type Counter
+
+extern fn counter_new() Counter
+extern fn counter_try_new(enable: bool) Counter?
+extern fn counter_add(c: Counter, n: i64) i64
+extern fn counter_free(c: Counter?)
+
+fn main() void {
+    let c = unsafe { counter_new() }
+    let total = unsafe { counter_add(c, 5) }
+    println(total)
+    unsafe { counter_free(c) }
+}

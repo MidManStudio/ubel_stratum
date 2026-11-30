@@ -1,0 +1,25 @@
+// tests/fixtures/ok_extern_fn.ubl
+// `extern fn`: declarations of C functions (docs/FFI_DESIGN.md). Every form the syntax has: the plain
+// declaration (a call needs `unsafe`), `safe` (a call does not), `pub`, a renamed symbol (`@link_name`), a
+// library (`@link`), a function that returns nothing, and calls from HIGH code (an extern fn is LOW, and HIGH
+// may call LOW). A float literal is a `double` and `f64` is a separate type, so a float argument is cast with
+// `as f64` (docs/FFI_DESIGN.md, D15 and its open question). `ubel run` refuses this program and `ubel build` does not compile it yet.
+// Expected: sema OK.
+
+extern fn labs(x: i64) i64
+safe extern fn cbrt(x: f64) f64
+pub extern fn toupper(c: i32) i32
+@link_name("labs")
+extern fn c_labs(x: i64) i64
+@link("m")
+safe extern fn hypot(a: f64, b: f64) f64
+extern fn srand(seed: u32)
+
+fn main() void {
+    let a = unsafe { labs(-3) }
+    let b = cbrt(27.0 as f64)
+    let c = unsafe { c_labs(-4) }
+    let d = hypot(3.0 as f64, 4.0 as f64)
+    println(a + c)
+    println(b + d)
+}

@@ -1,0 +1,5 @@
+// tests/fixtures/err_extern_async.ubl
+// An extern fn cannot be async.
+// Expected: parse FAIL (PARSE-004 once).
+
+extern async fn labs(x: i64) i64
