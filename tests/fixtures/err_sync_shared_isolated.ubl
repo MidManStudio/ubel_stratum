@@ -1,0 +1,55 @@
+// tests/fixtures/err_sync_shared_isolated.ubl
+// A `SyncShared` keeps what it holds as plain data behind a lock, so what goes in has to be
+// `Send`: a struct or an enum without an `impl Send`, a `Shared`, and a struct that holds one are
+// each refused where they go in, by `SyncShared.new` and by `SyncShared.store`. What is `Send`
+// goes in without a word.
+// Expected: sema FAIL (SyncSharedNotSend TYPE-148 five times).
+
+struct Plain {
+    n: int,
+}
+
+struct Holder {
+    s: Shared<int>,
+}
+
+enum Mode {
+    On,
+    Off,
+}
+
+struct Fine {
+    n: int,
+}
+
+impl Send for Fine {
+}
+
+fn from_struct(p: Plain) void {
+    let a = SyncShared.new(p)
+}
+
+fn from_shared(s: Shared<int>) void {
+    let b = SyncShared.new(s)
+}
+
+fn from_holder(h: Holder) void {
+    let c = SyncShared.new(h)
+}
+
+fn from_enum(m: Mode) void {
+    let d = SyncShared.new(m)
+}
+
+fn store_plain(w: SyncShared<Plain>, p: Plain) void {
+    SyncShared.store(w, p)
+}
+
+fn fine(f: Fine, n: int, text: string) void {
+    let e = SyncShared.new(f)
+    let g = SyncShared.new(n)
+    let h = SyncShared.new(text)
+}
+
+fn main() void {
+}

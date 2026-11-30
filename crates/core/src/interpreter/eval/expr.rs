@@ -10,6 +10,7 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
+use std::sync::Arc;
 
 use crate::ast::common::{AssignOp, BinOp, UnaryOp};
 use crate::ast::expressions::{
@@ -18,6 +19,7 @@ use crate::ast::expressions::{
 use crate::ast::literals::{Align, FormatSpec, InterpolationPart, IntSuffix, Literal, NumericBase};
 use crate::ast::types::{Type, TypeKind};
 use crate::error_management::errors::operator_method_of;
+use crate::interpreter::eval::sync_ops::{eval_place, handle_of, Place, Step};
 use crate::interpreter::eval::{stmt, pattern, FunctionBody, FunctionDef, Interpreter};
 use crate::interpreter::value::{EvalResult, Signal, Value};
 
@@ -208,16 +210,7 @@ pub fn eval_expr<'ast>(interp: &mut Interpreter<'ast>, expr: &Expr<'ast>) -> Eva
         ExprKind::Index { target, index } => {
             let coll = eval_expr(interp, target)?;
             let idx  = eval_expr(interp, index)?;
-            if let Some(v) = interp.user_index(&coll, &idx)? { return Ok(v); }
-            if let Value::Dict(rc) = &coll {
-                if interp.may_have_user_ops(&idx) {
-                    return match interp.dict_position(rc, &idx)? {
-                        Some(i) => Ok(rc.borrow()[i].1.clone()),
-                        None    => Err(Signal::Panic("key not found in dictionary".into())),
-                    };
-                }
-            }
-            eval_index(coll, idx)
+            index_read(interp, coll, idx)
         }
 
         // ── Optional chain: obj?.field or obj?.method() ───────────
@@ -933,16 +926,62 @@ fn eval_assign<'ast>(
         return write_lvalue(interp, target, rhs);
     }
 
-    // Compound assignment: read → binop → write.
-    let current = read_lvalue(interp, target)?;
-    let binop   = assign_op_to_binop(op);
+    let binop = assign_op_to_binop(op);
     // `a += b` is `a = a + b`: through the operator impl when the operands
     // have one.
-    let user = if interp.operator_impls.is_empty() { None } else { interp.user_binary(binop, &current, &rhs)? };
-    let new_val = match user {
-        Some(v) => v,
-        None    => eval_binop(binop, current, rhs)?,
+    let combine = |interp: &mut Interpreter<'ast>, current: Value| -> EvalResult {
+        let user = if interp.operator_impls.is_empty() { None } else { interp.user_binary(binop, &current, &rhs)? };
+        match user {
+            Some(v) => Ok(v),
+            None    => eval_binop(binop, current, rhs.clone()),
+        }
     };
+
+    // Compound assignment on a field or an element: the target is followed once, and a path
+    // through a `SyncShared` does the read, the combine and the write under one lock (AS4c).
+    match &target.kind {
+        ExprKind::Field { target: obj_expr, field } => {
+            let mut combine = combine;
+            return match eval_place(interp, obj_expr)? {
+                Place::Handle { cell, mut steps } => {
+                    steps.push(Step::Field(field.to_string()));
+                    interp.sync_modify_path(&cell, steps, &mut combine)
+                }
+                Place::Plain(obj) => match handle_of(&obj) {
+                    Some(cell) => interp.sync_modify_path(&cell, vec![Step::Field(field.to_string())], &mut combine),
+                    None => {
+                        let current = get_field(obj.clone(), field)?;
+                        let new_val = combine(interp, current)?;
+                        set_field(obj, field, new_val)
+                    }
+                },
+            };
+        }
+        ExprKind::Index { target: coll_expr, index: idx_expr } => {
+            let mut combine = combine;
+            let place = eval_place(interp, coll_expr)?;
+            let idx   = eval_expr(interp, idx_expr)?;
+            return match place {
+                Place::Handle { cell, mut steps } => {
+                    steps.push(Step::Index(idx));
+                    interp.sync_modify_path(&cell, steps, &mut combine)
+                }
+                Place::Plain(coll) => match handle_of(&coll) {
+                    Some(cell) => interp.sync_modify_path(&cell, vec![Step::Index(idx)], &mut combine),
+                    None => {
+                        let current = index_read(interp, coll.clone(), idx.clone())?;
+                        let new_val = combine(interp, current)?;
+                        index_write(interp, coll, idx, new_val)
+                    }
+                },
+            };
+        }
+        _ => {}
+    }
+
+    // Compound assignment: read → binop → write.
+    let current = read_lvalue(interp, target)?;
+    let new_val = combine(interp, current)?;
     write_lvalue(interp, target, new_val)
 }
 
@@ -996,62 +1035,28 @@ fn write_lvalue<'ast>(
             Ok(Value::Void)
         }
         ExprKind::Field { target: obj_expr, field } => {
-            let obj = eval_expr(interp, obj_expr)?;
-            match obj {
-                Value::Struct { fields, .. } => {
-                    fields.borrow_mut().insert(field.to_string(), value);
-                    Ok(Value::Void)
+            // A path that goes through a `SyncShared` (`w.n = v`, `w.inner.n = v`) is one locked
+            // write (AS4c); anything else sets the field of the struct it reaches.
+            match eval_place(interp, obj_expr)? {
+                Place::Handle { cell, mut steps } => {
+                    steps.push(Step::Field(field.to_string()));
+                    interp.sync_set_path(&cell, steps, value)
                 }
-                other => Err(Signal::Panic(format!(
-                    "cannot assign to field '{}' on {}", field, other.type_name()
-                ))),
+                Place::Plain(obj) => match handle_of(&obj) {
+                    Some(cell) => interp.sync_set_path(&cell, vec![Step::Field(field.to_string())], value),
+                    None       => set_field(obj, field, value),
+                },
             }
         }
         ExprKind::Index { target: coll_expr, index: idx_expr } => {
-            let coll = eval_expr(interp, coll_expr)?;
-            let idx  = eval_expr(interp, idx_expr)?;
-            if interp.user_index_set(&coll, &idx, &value)? { return Ok(Value::Void); }
-            match (coll, idx) {
-                (Value::List(rc), Value::Int(i)) => {
-                    let mut list = rc.borrow_mut();
-                    let len = list.len() as i64;
-                    // A negative index counts from the end, as a read does.
-                    let at = if i < 0 { len + i } else { i };
-                    if at >= 0 && at < len {
-                        list[at as usize] = value;
-                        Ok(Value::Void)
-                    } else {
-                        Err(Signal::Panic(format!(
-                            "index {} out of bounds (len {})", i, len
-                        )))
-                    }
+            let place = eval_place(interp, coll_expr)?;
+            let idx   = eval_expr(interp, idx_expr)?;
+            match place {
+                Place::Handle { cell, mut steps } => {
+                    steps.push(Step::Index(idx));
+                    interp.sync_set_path(&cell, steps, value)
                 }
-                (Value::InlineList(rc), Value::Int(i)) => {
-                    let mut data = rc.borrow_mut();
-                    match slot_of(i, data.items.len()) {
-                        Some(at) => { data.items[at] = value; Ok(Value::Void) }
-                        None     => Err(Signal::Panic(format!(
-                            "index {} out of bounds (len {})", i, data.items.len()
-                        ))),
-                    }
-                }
-                (Value::Dict(rc), key) if interp.may_have_user_ops(&key) => {
-                    match interp.dict_position(&rc, &key)? {
-                        Some(i) => rc.borrow_mut()[i].1 = value,
-                        None    => rc.borrow_mut().push((key, value)),
-                    }
-                    Ok(Value::Void)
-                }
-                (Value::Dict(rc), key) => {
-                    let mut dict = rc.borrow_mut();
-                    if let Some(entry) = dict.iter_mut().find(|(k, _)| k.equals(&key)) {
-                        entry.1 = value;
-                    } else {
-                        dict.push((key, value));
-                    }
-                    Ok(Value::Void)
-                }
-                _ => Err(Signal::Panic("invalid index assignment target".into())),
+                Place::Plain(coll) => index_write(interp, coll, idx, value),
             }
         }
         // Assignment THROUGH a dereferenced reference (`*p = v` /
@@ -1073,7 +1078,7 @@ fn write_lvalue<'ast>(
 
 // ── Field access ──────────────────────────────────────────────────
 
-fn get_field(obj: Value, field: &str) -> EvalResult {
+pub(crate) fn get_field(obj: Value, field: &str) -> EvalResult {
     match obj {
         Value::Struct { ref fields, .. } => {
             fields.borrow().get(field)
@@ -1090,9 +1095,124 @@ fn get_field(obj: Value, field: &str) -> EvalResult {
                 _ => Err(Signal::Panic(format!("no field '{}' on enum", field))),
             }
         }
+        // A field is reached through `Unique`, `Shared` and `SyncShared` as a method is (AS4c).
+        Value::Unique(inner) => get_field(*inner, field),
+        Value::Shared(rc) => {
+            let inner = rc.borrow().clone();
+            get_field(inner, field)
+        }
+        // A read through a `SyncShared` is a copy of that part, taken under its lock.
+        Value::SyncShared(cell) => {
+            let root = cell.lock().map_err(Signal::Panic)?.load();
+            get_field(root, field)
+        }
         other => Err(Signal::Panic(format!(
             "cannot access field '{}' on {}", field, other.type_name()
         ))),
+    }
+}
+
+/// `obj.field = value` on a struct, reached through `Unique` and `Shared` as well. A `SyncShared`
+/// is written under its lock by `sync_ops`, before this is called.
+pub(crate) fn set_field(obj: Value, field: &str, value: Value) -> EvalResult {
+    match obj {
+        Value::Struct { fields, .. } => {
+            fields.borrow_mut().insert(field.to_string(), value);
+            Ok(Value::Void)
+        }
+        Value::Unique(inner) => set_field(*inner, field, value),
+        Value::Shared(rc) => {
+            let inner = rc.borrow().clone();
+            set_field(inner, field, value)
+        }
+        other => Err(Signal::Panic(format!(
+            "cannot assign to field '{}' on {}", field, other.type_name()
+        ))),
+    }
+}
+
+/// `coll[idx]`, through `Unique`, `Shared` and `SyncShared` as well.
+pub(crate) fn index_read<'ast>(interp: &mut Interpreter<'ast>, coll: Value, idx: Value) -> EvalResult {
+    if let Some(cell) = handle_of(&coll) {
+        let root = cell.lock().map_err(Signal::Panic)?.load();
+        return index_read(interp, root, idx);
+    }
+    match coll {
+        Value::Unique(inner) => return index_read(interp, *inner, idx),
+        Value::Shared(rc) => {
+            let inner = rc.borrow().clone();
+            return index_read(interp, inner, idx);
+        }
+        _ => {}
+    }
+    if let Some(v) = interp.user_index(&coll, &idx)? { return Ok(v); }
+    if let Value::Dict(rc) = &coll {
+        if interp.may_have_user_ops(&idx) {
+            return match interp.dict_position(rc, &idx)? {
+                Some(i) => Ok(rc.borrow()[i].1.clone()),
+                None    => Err(Signal::Panic("key not found in dictionary".into())),
+            };
+        }
+    }
+    eval_index(coll, idx)
+}
+
+/// `coll[idx] = value`, through `Unique`, `Shared` and `SyncShared` as well (a `SyncShared` is one
+/// locked write).
+pub(crate) fn index_write<'ast>(interp: &mut Interpreter<'ast>, coll: Value, idx: Value, value: Value) -> EvalResult {
+    if let Some(cell) = handle_of(&coll) {
+        return interp.sync_set_path(&cell, vec![Step::Index(idx)], value);
+    }
+    match coll {
+        Value::Unique(inner) => return index_write(interp, *inner, idx, value),
+        Value::Shared(rc) => {
+            let inner = rc.borrow().clone();
+            return index_write(interp, inner, idx, value);
+        }
+        _ => {}
+    }
+    if interp.user_index_set(&coll, &idx, &value)? { return Ok(Value::Void); }
+    match (coll, idx) {
+        (Value::List(rc), Value::Int(i)) => {
+            let mut list = rc.borrow_mut();
+            let len = list.len() as i64;
+            // A negative index counts from the end, as a read does.
+            let at = if i < 0 { len + i } else { i };
+            if at >= 0 && at < len {
+                list[at as usize] = value;
+                Ok(Value::Void)
+            } else {
+                Err(Signal::Panic(format!(
+                    "index {} out of bounds (len {})", i, len
+                )))
+            }
+        }
+        (Value::InlineList(rc), Value::Int(i)) => {
+            let mut data = rc.borrow_mut();
+            match slot_of(i, data.items.len()) {
+                Some(at) => { data.items[at] = value; Ok(Value::Void) }
+                None     => Err(Signal::Panic(format!(
+                    "index {} out of bounds (len {})", i, data.items.len()
+                ))),
+            }
+        }
+        (Value::Dict(rc), key) if interp.may_have_user_ops(&key) => {
+            match interp.dict_position(&rc, &key)? {
+                Some(i) => rc.borrow_mut()[i].1 = value,
+                None    => rc.borrow_mut().push((key, value)),
+            }
+            Ok(Value::Void)
+        }
+        (Value::Dict(rc), key) => {
+            let mut dict = rc.borrow_mut();
+            if let Some(entry) = dict.iter_mut().find(|(k, _)| k.equals(&key)) {
+                entry.1 = value;
+            } else {
+                dict.push((key, value));
+            }
+            Ok(Value::Void)
+        }
+        _ => Err(Signal::Panic("invalid index assignment target".into())),
     }
 }
 
@@ -1179,6 +1299,12 @@ fn eval_call_with_receiver<'ast>(
                 Err(_)     => Err(Signal::Panic("`Task.spawn` takes one task".into())),
             };
         }
+        // `SyncShared.new/load/store/update` copy values into and out of a thread-safe cell, which
+        // needs the interpreter (AS4c).
+        if canon_name == "SyncShared" {
+            let args = eval_args(interp, raw_args)?;
+            return interp.sync_namespace_call(method_name, args);
+        }
         if canon_name == "Pool" && method_name == "new" {
             let cap = interp.pool_capacity_stack.last().copied().ok_or_else(|| {
                 Signal::Panic(
@@ -1229,9 +1355,34 @@ fn eval_call_with_receiver<'ast>(
     }
 
     // Case 2 & 3: evaluate the receiver, then dispatch.
-    let receiver = eval_expr(interp, recv_expr)?;
-    let args     = eval_args(interp, raw_args)?;
+    //
+    // A receiver that is a field or an index (`w.items.push(4)`) is followed as a place, so that a
+    // path through a `SyncShared` runs under its lock (AS4c).
+    let place = if matches!(recv_expr.kind, ExprKind::Field { .. } | ExprKind::Index { .. }) {
+        eval_place(interp, recv_expr)?
+    } else {
+        Place::Plain(eval_expr(interp, recv_expr)?)
+    };
+    let args = eval_args(interp, raw_args)?;
+    let receiver = match place {
+        Place::Handle { cell, steps } => return interp.sync_method(&cell, steps, method_name, args, callee_span),
+        Place::Plain(receiver) => match handle_of(&receiver) {
+            Some(cell) => return interp.sync_method(&cell, Vec::new(), method_name, args, callee_span),
+            None       => receiver,
+        },
+    };
+    dispatch_method(interp, receiver, &args, method_name, callee_span)
+}
 
+/// A method call whose receiver is evaluated and whose arguments are: `join`, a call resolved through
+/// a trait, or the receiver's own methods.
+pub(crate) fn dispatch_method<'ast>(
+    interp:      &mut Interpreter<'ast>,
+    receiver:    Value,
+    args:        &[Value],
+    method_name: &str,
+    callee_span: crate::ast::common::Span,
+) -> EvalResult {
     // `task.join()`: await from code that is not async. A task that has not been taken by a worker
     // runs here, one that has is waited for.
     if method_name == "join" && args.is_empty() && matches!(receiver, Value::Task(_)) {
@@ -1247,13 +1398,13 @@ fn eval_call_with_receiver<'ast>(
         if let Some(op_trait) = interp.operator_traits.get(trait_name.as_str()).copied() {
             if method_name == operator_method_of(op_trait) {
                 if op_trait == "IndexSet" {
-                    if let [idx, value] = args.as_slice() {
+                    if let [idx, value] = args {
                         if interp.user_index_set(&receiver, idx, value)? { return Ok(Value::Void); }
                     }
                 } else if let Some(v) = interp.user_operator(op_trait, &receiver, args.first())? {
                     return Ok(v);
                 }
-                return native_operator_call(op_trait, receiver, &args);
+                return native_operator_call(op_trait, receiver, args);
             }
         }
         if let Some(type_name) = dispatch_key(&receiver) {
@@ -1262,16 +1413,16 @@ fn eval_call_with_receiver<'ast>(
                 .and_then(|m| m.get(method_name))
                 .copied();
             if let Some(fn_id) = fn_id {
-                return interp.call_method(fn_id, receiver, &args);
+                return interp.call_method(fn_id, receiver, args);
             }
         }
         // A prelude trait has no impl block to find: what a built-in or
         // derived type does for `eq`, `cmp`, `clone` and the rest is native.
         if is_prelude_trait(trait_name) {
-            return native_prelude_method(interp, receiver, method_name, &args);
+            return native_prelude_method(interp, receiver, method_name, args);
         }
     }
-    eval_method_call(interp, receiver, method_name, &args)
+    eval_method_call(interp, receiver, method_name, args)
 }
 
 /// `a.add(b)` and the other operator methods on values the run time does
@@ -1400,7 +1551,12 @@ pub(crate) fn is_prelude_trait(name: &str) -> bool {
 pub(crate) fn unwrap_ownership(value: Value) -> Value {
     match value {
         Value::Unique(inner)                      => unwrap_ownership((*inner).clone()),
-        Value::Shared(rc) | Value::SyncShared(rc) => unwrap_ownership(rc.borrow().clone()),
+        Value::Shared(rc)                         => unwrap_ownership(rc.borrow().clone()),
+        Value::SyncShared(cell) => match cell.snapshot() {
+            Some(inner) => unwrap_ownership(inner),
+            // This thread holds its lock: it is taken as the handle it is.
+            None        => Value::SyncShared(cell),
+        },
         other                                     => other,
     }
 }
@@ -1520,7 +1676,14 @@ fn eval_method_call(
             let inner_val = (**inner).clone();
             return eval_method_call(interp, inner_val, method_name, args);
         }
-        Value::Shared(rc) | Value::SyncShared(rc) => {
+        Value::SyncShared(cell) => {
+            // A call that did not come through `eval_call_with_receiver` (an optional chain, a
+            // trait call): still one locked step.
+            let cell = Arc::clone(cell);
+            let no_span = crate::ast::common::Span { start: 0, end: 0, line: 0, column: 0 };
+            return interp.sync_method(&cell, Vec::new(), method_name, args.to_vec(), no_span);
+        }
+        Value::Shared(rc) => {
             let inner_val = rc.borrow().clone();
             return eval_method_call(interp, inner_val, method_name, args);
         }

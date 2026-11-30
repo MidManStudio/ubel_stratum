@@ -12,6 +12,10 @@ struct Counter {
     value: int,
 }
 
+// A `SyncShared` keeps plain data, so what goes in has to be `Send` (AS4c).
+impl Send for Counter {
+}
+
 // The methods are LOW: a LOW function may only call LOW methods.
 @tier(low)
 extend Counter {

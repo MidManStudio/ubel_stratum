@@ -11,15 +11,21 @@
 //! dictionary, a queue, a stack, a struct, an inline list) becomes one node of a table, and a
 //! reference to it becomes the index of the node.
 //!
-//! A value that is not plain data cannot be copied: a `Shared`, a `SyncShared`, a task, a pool, a
-//! handle, a query pipeline, and a function that exists only in the interpreter that made it (a
-//! lambda). `encode` reports these with a message that names the kind. Until the sendable rule of
-//! AS4 exists at compile time, this is where a program that sends one finds out.
+//! A value that is not plain data cannot be copied: a `Shared`, a task, a pool, a handle, a query
+//! pipeline, and a function that exists only in the interpreter that made it (a lambda). `encode`
+//! reports these with a message that names the kind. The sendable rule (`Send`, AS4) catches most
+//! of them at compile time; this is where a program that gets past it finds out.
+//!
+//! A `SyncShared` is the one handle that is not copied: it is meant to be shared, so the copy holds
+//! the same cell (an `Arc`), and every copy of the handle reaches the same contents (AS4c).
 
 use std::cell::RefCell;
 use std::collections::{HashMap, VecDeque};
 use std::rc::Rc;
 
+use std::sync::Arc;
+
+use super::sync_cell::SyncCell;
 use super::value::{EnumPayload, FunctionId, InlineListData, Value};
 
 /// One value in a `Sent`. Plain data, no `Rc`, so it is `Send`.
@@ -46,6 +52,8 @@ pub enum SendValue {
     /// A function declared in the program. The same program registers its functions in the same
     /// order in every interpreter, so the id means the same function everywhere.
     Function(FunctionId),
+    /// A `SyncShared` handle. The cell is shared, not copied: both ends reach the same contents.
+    SyncShared(Arc<SyncCell>),
     /// A heap value: an index into the node table of the `Sent`.
     Node(usize),
 }
@@ -106,6 +114,12 @@ impl Sent {
             fill(shell, node, &shells);
         }
         roots.into_iter().map(|r| build(r, &shells)).collect()
+    }
+
+    /// Build the values again and keep the group, for a reader that takes a copy each time (the
+    /// contents of a `SyncShared`).
+    pub fn decode_cloned(&self) -> Vec<Value> {
+        self.clone().decode()
     }
 
     /// The number of values in the group.
@@ -220,6 +234,7 @@ impl Encoder {
                 SendValue::Node(i)
             }
 
+            Value::SyncShared(cell) => SendValue::SyncShared(Arc::clone(cell)),
             Value::Shared(_)     => return Err(cannot("Shared")),
             Value::Task(_)       => return Err(cannot("task")),
             Value::Pool(_)       => return Err(cannot("Pool")),
@@ -342,6 +357,7 @@ fn build(v: SendValue, shells: &[Value]) -> Value {
         },
         SendValue::Unique(inner) => Value::Unique(Box::new(build(*inner, shells))),
         SendValue::Function(id)  => Value::Function(id),
+        SendValue::SyncShared(cell) => Value::SyncShared(cell),
         SendValue::Node(i)       => shells[i].clone(),
     }
 }

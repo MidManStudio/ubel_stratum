@@ -718,6 +718,7 @@ fn shared_and_syncshared_values_may_be_dyn_in_low() {
 trait Body { fn mass(self) int }
 @tier(low) {
     struct Rock { m: int }
+    impl Send for Rock {}
     impl Body for Rock { fn mass(self) int { return self.m } }
 }
 @tier(low)

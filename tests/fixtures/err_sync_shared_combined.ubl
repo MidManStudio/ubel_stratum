@@ -1,0 +1,48 @@
+// tests/fixtures/err_sync_shared_combined.ubl
+// `SyncShared.new` beside the other `Send` checks. An `impl Send` that is refused (`TYPE-145`) is
+// still read as the type's impl, so the `SyncShared.new` that uses `Leaky` is not reported a
+// second time: one mistake, one error. A `Shared` handed to a task is `TYPE-147`, a struct without
+// an `impl Send` put in a `SyncShared` is `TYPE-148`, and what is `Send` is let through.
+// Expected: sema FAIL (MarkerImplField TYPE-145 once, TaskNotSend TYPE-147 once,
+// SyncSharedNotSend TYPE-148 once).
+
+struct Leaky {
+    cell: Shared<int>,
+}
+
+impl Send for Leaky {
+}
+
+struct Good {
+    n: int,
+}
+
+impl Send for Good {
+}
+
+struct Plain {
+    n: int,
+}
+
+async fn take(s: Shared<int>) Task<int> {
+    return 1
+}
+
+fn keep_leaky(l: Leaky) void {
+    let a = SyncShared.new(l)
+}
+
+fn keep_good(g: Good) void {
+    let b = SyncShared.new(g)
+}
+
+fn keep_plain(p: Plain) void {
+    let c = SyncShared.new(p)
+}
+
+fn spawn_it(s: Shared<int>) void {
+    let t = Task.spawn(take(s))
+}
+
+fn main() void {
+}

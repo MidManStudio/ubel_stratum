@@ -208,7 +208,7 @@ fn the_value_the_binding_started_with_is_the_one_cleaned_up() {
 #[test]
 fn a_unique_is_looked_through_and_a_shared_is_not() {
     let src = with_guards(
-        "@tier(low)\nfn run() void {\n    using let u = Unique.new(Guard { name = \"unique\" }) {\n        println(\"body u\")\n    }\n    using let s = Shared.new(Guard { name = \"shared\" }) {\n        println(\"body s\")\n    }\n    using let ss = SyncShared.new(Guard { name = \"sync\" }) {\n        println(\"body ss\")\n    }\n    println(\"end\")\n}\n\
+        "impl Send for Guard {}\n@tier(low)\nfn run() void {\n    using let u = Unique.new(Guard { name = \"unique\" }) {\n        println(\"body u\")\n    }\n    using let s = Shared.new(Guard { name = \"shared\" }) {\n        println(\"body s\")\n    }\n    using let ss = SyncShared.new(Guard { name = \"sync\" }) {\n        println(\"body ss\")\n    }\n    println(\"end\")\n}\n\
          fn main() void {\n    run()\n}\n",
     );
     assert_eq!(run(&src), "body u\ndispose unique\nbody s\nbody ss\nend\n");

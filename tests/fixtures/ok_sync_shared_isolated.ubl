@@ -1,0 +1,122 @@
+// tests/fixtures/ok_sync_shared_isolated.ubl
+// `SyncShared<T>` with a lock of its own (AS4c), on its own. A handle can be made in any tier. What
+// is inside is reached through the handle: a field is read, written and combined (`w.n += 1` is
+// one locked step), a method of the contents runs on a private copy under the lock, an element is
+// read and written, and a path that goes through a field or a handle inside the handle is followed
+// first, so the whole path runs under the lock. `SyncShared.load` copies the contents out,
+// `SyncShared.store` replaces them, `SyncShared.update` hands a copy to a function and keeps what
+// it returns. A field is reached through `Unique` and `Shared` the same way.
+// Expected: sema OK, interpret OK.
+
+struct Inner {
+    k: int,
+}
+
+impl Send for Inner {
+}
+
+struct Counter {
+    n: int,
+    items: List<int>,
+    inner: Inner,
+}
+
+impl Send for Counter {
+}
+
+extend Counter {
+    fn bump(self) int {
+        self.n += 1
+        return self.n
+    }
+}
+
+struct Outer {
+    h: SyncShared<Counter>,
+    tag: int,
+}
+
+impl Send for Outer {
+}
+
+fn double(x: int) int {
+    return x * 2
+}
+
+fn fresh() SyncShared<Counter> {
+    return SyncShared.new(Counter { n = 0, items = List.new(), inner = Inner { k = 1 } })
+}
+
+@tier(low)
+fn through_unique_and_shared() void {
+    let u = Unique.new(Inner { k = 3 })
+    u.k = 4
+    assert(u.k == 4, "a field is written through Unique")
+    let s = Shared.new(Inner { k = 5 })
+    s.k += 1
+    assert(s.k == 6, "a field is combined through Shared")
+}
+
+fn main() void {
+    let w = fresh()
+
+    // Fields.
+    w.n = 5
+    w.n += 1
+    w.n *= 2
+    assert(w.n == 12, "a field is read, written and combined")
+
+    // Methods, and methods of a field.
+    assert(w.bump() == 13, "a method runs under the lock and keeps its change")
+    assert(w.n == 13, "the change is in the contents")
+    w.items.push(4)
+    w.items.push(5)
+    assert(w.items.len() == 2, "a method of a field runs on the contents")
+
+    // Elements and nested paths.
+    w.items[0] = 7
+    w.items[1] += 5
+    assert(w.items[0] == 7, "an element is written")
+    assert(w.items[1] == 10, "an element is combined")
+    w.inner.k = 9
+    w.inner.k += 1
+    assert(w.inner.k == 10, "a nested field is written and combined")
+
+    // A read is a copy.
+    let copy = w.items
+    copy.push(99)
+    assert(w.items.len() == 2, "changing what was read does not change the contents")
+
+    // load, store, update.
+    let c = SyncShared.load(w)
+    c.n = 100
+    assert(w.n == 13, "load gives a copy")
+    SyncShared.store(w, Counter { n = 1, items = List.new(), inner = Inner { k = 2 } })
+    assert(w.n == 1, "store replaces the contents")
+    let r = SyncShared.update(w, fn(x) Counter { n = x.n + 10, items = x.items, inner = x.inner })
+    assert(r.n == 11, "update returns what the function gave")
+    assert(w.n == 11, "update keeps it")
+
+    // A handle of a plain value, and a function of the program as the updater.
+    let k = SyncShared.new(4)
+    SyncShared.store(k, 6)
+    assert(SyncShared.update(k, double) == 12, "update takes a function of the program")
+    assert(SyncShared.load(k) == 12, "and keeps its result")
+
+    // A handle inside a handle: the path goes on under the lock of the inner one.
+    let inner_handle = SyncShared.new(Counter { n = 1, items = List.new(), inner = Inner { k = 1 } })
+    let o = SyncShared.new(Outer { h = inner_handle, tag = 0 })
+    o.h.n = 50
+    o.h.n += 1
+    assert(inner_handle.n == 51, "a path through a handle that holds a handle reaches the inner cell")
+    assert(o.h.bump() == 52, "and so does a method")
+
+    // Two names for one handle are one cell.
+    let same = w
+    same.n = 77
+    assert(w.n == 77, "a copy of the handle shares the contents")
+    assert(w == same, "and compares equal")
+
+    through_unique_and_shared()
+    println("sync shared ok")
+}

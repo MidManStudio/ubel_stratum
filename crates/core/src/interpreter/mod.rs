@@ -36,6 +36,7 @@
 
 pub mod value;
 pub mod send;
+pub mod sync_cell;
 pub mod pool;
 pub mod executor;
 pub mod env;

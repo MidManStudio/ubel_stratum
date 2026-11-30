@@ -1,0 +1,28 @@
+// tests/fixtures/err_sync_shared_ops_isolated.ubl
+// `SyncShared.load`, `.store` and `.update` and the field of a handle are typed by what the handle
+// holds: a handle is wanted, what goes in has to be the contents' type, the updater is
+// `fn(T) T`, a call has the right number of arguments, and a field that is not there is named.
+// Expected: sema FAIL (TypeMismatch TYPE-101 six times, ArgumentCountMismatch TYPE-102 twice,
+// NoSuchField TYPE-103 once).
+
+struct Counter {
+    n: int,
+}
+
+impl Send for Counter {
+}
+
+fn go(w: SyncShared<Counter>, k: SyncShared<int>) void {
+    let a = SyncShared.load(5)
+    SyncShared.store(k, "s")
+    let b = SyncShared.update(k, fn(x) "s")
+    let c = SyncShared.update(k, 5)
+    let d = SyncShared.load(k, 1)
+    SyncShared.store(k)
+    let e = w.zzz
+    let f: string = w.n
+    w.n = "x"
+}
+
+fn main() void {
+}

@@ -1,0 +1,99 @@
+// tests/fixtures/ok_sync_shared_combined.ubl
+// `SyncShared<T>` beside the features around it: tasks on real threads that update one cell with
+// compound assignments, methods and `SyncShared.update` (no update is lost), a handle that comes
+// back from a task as the same cell, a static that holds a handle (every worker reaches the one
+// cell), a `using` block, and a struct that crosses to a task with an `impl Send`.
+// Expected: sema OK, interpret OK.
+
+struct Counter {
+    n: int,
+}
+
+impl Send for Counter {
+}
+
+extend Counter {
+    fn bump(self) int {
+        self.n += 1
+        return self.n
+    }
+}
+
+struct Lease {
+    id: int,
+}
+
+impl Dispose for Lease {
+    fn dispose(self) void {
+        println("lease released")
+    }
+}
+
+static HITS: SyncShared<int> = SyncShared.new(0)
+
+async fn add_each(w: SyncShared<Counter>, k: int) Task<int> {
+    for i in 0 .. k {
+        w.n += 1
+    }
+    return k
+}
+
+async fn bump_each(w: SyncShared<Counter>, k: int) Task<int> {
+    for i in 0 .. k {
+        w.bump()
+    }
+    return k
+}
+
+async fn update_each(c: SyncShared<int>, k: int) Task<int> {
+    for i in 0 .. k {
+        SyncShared.update(c, fn(x) x + 1)
+    }
+    return k
+}
+
+async fn hit() Task<int> {
+    return SyncShared.update(HITS, fn(x) x + 1)
+}
+
+async fn make() Task<SyncShared<Counter>> {
+    return SyncShared.new(Counter { n = 7 })
+}
+
+async fn touch(w: SyncShared<Counter>) Task<int> {
+    w.n += 1
+    return w.n
+}
+
+fn main() void {
+    using let lease = Lease { id = 1 } {
+        let w = SyncShared.new(Counter { n = 0 })
+        let a = Task.spawn(add_each(w, 400))
+        let b = Task.spawn(bump_each(w, 400))
+        let c = Task.spawn(add_each(w, 400))
+        a.join()
+        b.join()
+        c.join()
+        assert(w.n == 1200, "no update is lost between three tasks")
+
+        let k = SyncShared.new(0)
+        let u1 = Task.spawn(update_each(k, 300))
+        let u2 = Task.spawn(update_each(k, 300))
+        u1.join()
+        u2.join()
+        assert(SyncShared.load(k) == 600, "update is one locked step")
+
+        let h1 = Task.spawn(hit())
+        let h2 = Task.spawn(hit())
+        h1.join()
+        h2.join()
+        assert(SyncShared.load(HITS) == 2, "a static that holds a handle is one cell in every worker")
+
+        let m = Task.spawn(make())
+        let made = m.join()
+        let t = Task.spawn(touch(made))
+        assert(t.join() == 8, "a task changed the cell it was handed")
+        assert(made.n == 8, "and the one that made it sees the change")
+    }
+    println("done")
+}

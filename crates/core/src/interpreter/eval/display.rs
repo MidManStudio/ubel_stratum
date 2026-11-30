@@ -127,9 +127,13 @@ impl<'ast> Interpreter<'ast> {
                 let inner = rc.borrow().clone();
                 self.subst_display(&inner, d)?.map(|x| Value::Shared(Rc::new(RefCell::new(x))))
             }
-            Value::SyncShared(rc) => {
-                let inner = rc.borrow().clone();
-                self.subst_display(&inner, d)?.map(|x| Value::SyncShared(Rc::new(RefCell::new(x))))
+            Value::SyncShared(cell) => {
+                // Nothing is substituted while this thread holds the lock: the print shows the handle.
+                let Some(inner) = cell.snapshot() else { return Ok(None); };
+                self.subst_display(&inner, d)?.and_then(|x| {
+                    // Only the text of a print is built from this copy, so any function may go in.
+                    crate::interpreter::sync_cell::SyncCell::new(&x, usize::MAX).ok().map(Value::SyncShared)
+                })
             }
             _ => None,
         })

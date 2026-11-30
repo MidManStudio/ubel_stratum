@@ -484,6 +484,7 @@ fn the_ownership_wrappers_show_what_they_hold() {
     fn program(item: &str, with_impl: bool) -> String {
         let decl = if with_impl {
             "struct V { x: int }\n\
+             impl Send for V {}\n\
              impl Display for V { fn to_string(self) string { return \"<v>\" } }\n"
         } else {
             ""

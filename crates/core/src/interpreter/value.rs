@@ -11,6 +11,9 @@ use std::cell::RefCell;
 use std::collections::{HashMap, VecDeque};
 use std::fmt;
 use std::rc::Rc;
+use std::sync::Arc;
+
+use super::sync_cell::SyncCell;
 
 /// Stable index into `Interpreter::functions`.
 /// Stored inside `Value::Function` so Value carries no AST lifetimes.
@@ -196,18 +199,14 @@ pub enum Value {
     /// Same `Rc<RefCell<_>>` backing `List`/`Dict`/`Queue`/`Stack`/
     /// `Struct` already use — genuine aliasing, genuine shared mutation.
     Shared(Rc<RefCell<Value>>),
-    /// `SyncShared<T>` — nominally `Arc<T>`-shaped (`Send`+`Sync`), but
-    /// backed by the same `Rc<RefCell<_>>` as `Shared` for now, not a
-    /// real `Arc<Mutex<_>>`. `Value` overall isn't `Send` (`List`/`Dict`/
-    /// etc. use `Rc` internally), so an `Arc<Mutex<_>>` wrapper here
-    /// would be structurally real but semantically hollow — nothing
-    /// could actually send one across a thread today regardless of this
-    /// variant's own backing. Kept as its own `Value` variant (not
-    /// unified with `Shared`) so diagnostics and any future real
-    /// thread-safety story have a distinct thing to point at, same
-    /// reasoning `Handle` is kept distinct from a plain tuple. See
-    /// `builtins::constructors::sync_shared_new`.
-    SyncShared(Rc<RefCell<Value>>),
+    /// `SyncShared<T>` — `Arc<Mutex<T>>`-shaped (AS4c). The contents live
+    /// in a `SyncCell`: plain data (`Sent`) behind a lock, because the
+    /// `Rc`-built values of one interpreter cannot be shared between
+    /// threads. Every access takes the lock, works on a private copy of the
+    /// contents and puts it back (`interpreter/eval/sync_ops.rs`), so a read
+    /// is always a copy. Cloning the handle, or sending it to a task, shares
+    /// the cell; equality and hashing are by cell.
+    SyncShared(Arc<SyncCell>),
 }
 
 /// Backing storage for `Value::Linqerizer`. Immutable once built (see
@@ -501,7 +500,7 @@ impl Value {
             // is deliberately the one wrapper here that isn't).
             (Value::Unique(a), Value::Unique(b)) => a.equals(b),
             (Value::Shared(a), Value::Shared(b)) => Rc::ptr_eq(a, b),
-            (Value::SyncShared(a), Value::SyncShared(b)) => Rc::ptr_eq(a, b),
+            (Value::SyncShared(a), Value::SyncShared(b)) => Arc::ptr_eq(a, b),
             _ => false,
         }
     }
@@ -567,7 +566,13 @@ impl Value {
             }
             (Value::Unique(a), Value::Unique(b)) => a.partial_cmp(b),
             (Value::Shared(a), Value::Shared(b)) => a.borrow().partial_cmp(&b.borrow()),
-            (Value::SyncShared(a), Value::SyncShared(b)) => a.borrow().partial_cmp(&b.borrow()),
+            (Value::SyncShared(a), Value::SyncShared(b)) => {
+                // One lock at a time, so two tasks that order the same two cells
+                // from opposite ends cannot wait for each other.
+                let left  = a.snapshot()?;
+                let right = b.snapshot()?;
+                left.partial_cmp(&right)
+            }
             _ => None,
         }
     }
@@ -694,7 +699,7 @@ impl Value {
             Value::Stack(rc) => Rc::as_ptr(rc).hash(hasher),
             Value::Unique(inner) => inner.hash_into(hasher),
             Value::Shared(rc) => Rc::as_ptr(rc).hash(hasher),
-            Value::SyncShared(rc) => Rc::as_ptr(rc).hash(hasher),
+            Value::SyncShared(rc) => Arc::as_ptr(rc).hash(hasher),
         }
     }
 
@@ -782,7 +787,7 @@ impl Value {
             // Deliberate divergence from every arm above: alias, don't
             // recurse — see the doc comment on this method.
             Value::Shared(rc)     => Value::Shared(Rc::clone(rc)),
-            Value::SyncShared(rc) => Value::SyncShared(Rc::clone(rc)),
+            Value::SyncShared(rc) => Value::SyncShared(Arc::clone(rc)),
         }
     }
 
@@ -876,7 +881,9 @@ impl Value {
                 "Shared(refs={}, {})", Rc::strong_count(rc), rc.borrow().debug_string()
             ),
             Value::SyncShared(rc) => format!(
-                "SyncShared(refs={}, {})", Rc::strong_count(rc), rc.borrow().debug_string()
+                "SyncShared(refs={}, {})",
+                Arc::strong_count(rc),
+                rc.snapshot().map_or_else(|| "<locked>".to_string(), |v| v.debug_string()),
             ),
             Value::Struct { type_name, fields, field_order, .. } => {
                 let fields = fields.borrow();
@@ -1064,7 +1071,10 @@ impl fmt::Display for Value {
             }
             Value::Unique(v) => write!(f, "Unique({})", v),
             Value::Shared(rc) => write!(f, "Shared({})", rc.borrow()),
-            Value::SyncShared(rc) => write!(f, "SyncShared({})", rc.borrow()),
+            Value::SyncShared(rc) => match rc.snapshot() {
+                Some(v) => write!(f, "SyncShared({})", v),
+                None    => write!(f, "SyncShared(<locked>)"),
+            },
             Value::Struct { type_name, fields, field_order, .. } => {
                 let fields = fields.borrow();
                 write!(f, "{} {{", type_name)?;
@@ -1423,8 +1433,8 @@ mod tests {
         let shared_b = Value::Shared(Rc::new(RefCell::new(Value::Int(2))));
         assert_eq!(shared_a.partial_cmp(&shared_b), Some(Ordering::Less));
 
-        let sync_a = Value::SyncShared(Rc::new(RefCell::new(Value::Int(1))));
-        let sync_b = Value::SyncShared(Rc::new(RefCell::new(Value::Int(2))));
+        let sync_a = Value::SyncShared(SyncCell::new(&Value::Int(1), 0).unwrap());
+        let sync_b = Value::SyncShared(SyncCell::new(&Value::Int(2), 0).unwrap());
         assert_eq!(sync_a.partial_cmp(&sync_b), Some(Ordering::Less));
     }
 

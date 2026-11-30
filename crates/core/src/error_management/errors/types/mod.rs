@@ -107,6 +107,16 @@ pub enum TypeError {
         span:   Span,
     },
 
+    /// `SyncShared.new(v)` or `SyncShared.store(w, v)` of a value that is not `Send`. A `SyncShared` keeps
+    /// its contents as plain data behind a lock, so what goes in has to be able to cross to a task.
+    /// `what` is `new` or `store`; `reason` finishes the sentence "`SyncShared.new` needs a value that
+    /// is `Send`, but".
+    SyncSharedNotSend {
+        what:   String,
+        reason: String,
+        span:   Span,
+    },
+
     /// `*`/`deref` used on a non-reference type.
     DerefOnNonReference {
         found: String,
@@ -549,6 +559,7 @@ impl TypeError {
             TypeError::MarkerImplField            { span, .. } => *span,
             TypeError::UnsafeImplNotMarker        { span, .. } => *span,
             TypeError::TaskNotSend                { span, .. } => *span,
+            TypeError::SyncSharedNotSend          { span, .. } => *span,
             TypeError::DerefOnNonReference        { span, .. } => *span,
             TypeError::InvalidFormatSpec          { span, .. } => *span,
             TypeError::AlternateFormatWithoutBase { span, .. } => *span,
@@ -622,6 +633,9 @@ impl TypeError {
 
             TypeError::TaskNotSend { reason, .. } =>
                 format!("`Task.spawn` needs a task that is `Send`, but {}", reason),
+
+            TypeError::SyncSharedNotSend { what, reason, .. } =>
+                format!("`SyncShared.{}` needs a value that is `Send`, but {}", what, reason),
 
             TypeError::DerefOnNonReference { found, .. } =>
                 format!("`*`/`deref` requires a reference type (`&T`/`ref T`), found `{}`", found),
@@ -813,6 +827,9 @@ impl TypeError {
             TypeError::TaskNotSend { .. } =>
                 Some("make everything the task takes `Send` (an `impl Send` for a struct or an enum), or build the task where it is spawned: `Task.spawn(work(x))`".to_string()),
 
+            TypeError::SyncSharedNotSend { .. } =>
+                Some("a `SyncShared` holds plain data: put a value in that is `Send` (an `impl Send` for a struct or an enum), or share the value some other way".to_string()),
+
             TypeError::AlternateFormatWithoutBase { .. } =>
                 Some("add a trailing base, e.g. `{value:#x}`, or drop the `#`".to_string()),
 
@@ -976,6 +993,7 @@ impl crate::error_management::render::Diagnosable for TypeError {
             TypeError::MarkerImplField { .. }            => "TYPE-145",
             TypeError::UnsafeImplNotMarker { .. }        => "TYPE-146",
             TypeError::TaskNotSend { .. }                => "TYPE-147",
+            TypeError::SyncSharedNotSend { .. }          => "TYPE-148",
             TypeError::CannotInferType { .. }            => "TYPE-107",
             TypeError::GenericArgCountMismatch { .. }    => "TYPE-108",
             TypeError::UnknownVariant { .. }             => "TYPE-109",
