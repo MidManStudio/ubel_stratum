@@ -1,0 +1,10 @@
+// tests/fixtures/err_extern_unsafe_block_ended.ubl
+// D19: the unsafe context ends with its block. The first call is fine, the second is TIER-018, once.
+// Expected: sema FAIL (TIER-018 once).
+
+extern fn labs(x: i64) i64
+
+fn main() void {
+    unsafe { println(labs(-1)) }
+    println(labs(-2))
+}

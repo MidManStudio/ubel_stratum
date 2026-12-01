@@ -1,0 +1,13 @@
+// tests/fixtures/err_extern_named_not_called.ubl
+// D19: any mention of an `extern fn` outside `unsafe` counts, not only a call. A pipe stage is a call written
+// without parentheses and a function value would carry the function out of the block, so both would be a way
+// around the rule. TIER-018 for the pipe stage.
+// Expected: sema FAIL (TIER-018 once).
+
+extern fn labs(x: i64) i64
+
+fn main() void {
+    let n = 3
+    let a = n |> labs
+    println(a)
+}

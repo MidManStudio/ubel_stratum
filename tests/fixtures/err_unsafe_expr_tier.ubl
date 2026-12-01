@@ -1,0 +1,17 @@
+// tests/fixtures/err_unsafe_expr_tier.ubl
+// `unsafe { }` in expression position is walked by the tier check like a block: LOW calling HIGH inside it is
+// still TIER-005.
+// Expected: sema FAIL (IllegalTierCall, TIER-005).
+
+fn helper() int {
+    return 1
+}
+
+@tier(low)
+fn f() int {
+    return unsafe { helper() }
+}
+
+fn main() void {
+    println(f())
+}

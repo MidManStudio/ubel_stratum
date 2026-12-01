@@ -1,0 +1,8 @@
+// tests/fixtures/err_unsafe_expr_name.ubl
+// Name resolution walks into an `unsafe { }` expression like into a block.
+// Expected: sema FAIL (NAME-001).
+
+fn main() void {
+    let a = unsafe { nope }
+    println(a)
+}

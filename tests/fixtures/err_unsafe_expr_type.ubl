@@ -1,0 +1,8 @@
+// tests/fixtures/err_unsafe_expr_type.ubl
+// `unsafe { }` in expression position has the type of its last expression, like a block.
+// Expected: sema FAIL (TypeMismatch, TYPE-101).
+
+fn main() void {
+    let a: bool = unsafe { 1 }
+    println(a)
+}

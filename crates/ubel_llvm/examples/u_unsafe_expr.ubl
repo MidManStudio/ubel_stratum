@@ -1,0 +1,7 @@
+// Not supported yet: `unsafe { }` in expression position (docs/FFI_DESIGN.md, D19). It parses, passes sema and runs
+// under `ubel run`; the native backend refuses it until step 3 gives an unsafe block a meaning there.
+// expect-refusal: `unsafe` expressions
+fn main() void {
+    let a = unsafe { 1 + 2 }
+    println(a)
+}

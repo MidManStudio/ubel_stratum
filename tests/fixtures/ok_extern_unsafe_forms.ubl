@@ -1,0 +1,41 @@
+// tests/fixtures/ok_extern_unsafe_forms.ubl
+// The unsafe rule for an `extern fn` (docs/FFI_DESIGN.md, D19): a plain one is used inside `unsafe`, as a
+// statement or as a value, and in a nested block; a `safe` one needs nothing; a closure written inside an unsafe
+// block may use it (unsafe is lexical, as in Rust; provisional). `ubel run` refuses this program and
+// `ubel build` does not compile it yet.
+// Expected: sema OK.
+
+extern fn labs(x: i64) i64
+safe extern fn cbrt(x: f64) f64
+
+fn as_statement() void {
+    unsafe { println(labs(-1)) }
+}
+
+fn as_value() i64 {
+    let a = unsafe { labs(-2) }
+    return a
+}
+
+fn nested() i64 {
+    let a = unsafe {
+        unsafe { labs(-3) }
+        labs(-4)
+    }
+    return a
+}
+
+fn in_closure() i64 {
+    let f = unsafe { fn(x: i64) labs(x) }
+    return f(-5)
+}
+
+fn free_call() f64 {
+    return cbrt(27.0 as f64)
+}
+
+fn main() void {
+    as_statement()
+    println(as_value() + nested() + in_closure())
+    println(free_call())
+}

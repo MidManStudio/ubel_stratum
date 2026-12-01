@@ -1,0 +1,10 @@
+// tests/fixtures/err_extern_without_unsafe.ubl
+// D19: a call of an `extern fn` that is not `safe` outside `unsafe` is TIER-018, once.
+// Expected: sema FAIL (TIER-018 once).
+
+extern fn labs(x: i64) i64
+
+fn main() void {
+    let a = labs(-3)
+    println(a)
+}

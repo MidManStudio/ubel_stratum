@@ -1,0 +1,10 @@
+// tests/fixtures/err_extern_plain_block.ubl
+// D19: only the word `unsafe` makes an unsafe context. A plain block expression is not one: TIER-018, once.
+// Expected: sema FAIL (TIER-018 once).
+
+extern fn labs(x: i64) i64
+
+fn main() void {
+    let a = { labs(-3) }
+    println(a)
+}
