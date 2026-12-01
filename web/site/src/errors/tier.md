@@ -229,6 +229,35 @@ fn main() void {
 
 **Fix:** Bind the closure in this function with `let f = fn(...) ...` (not `mut`), or call it from a MID or HIGH function.
 
+### TIER-018
+
+**UnsafeFunctionOutsideUnsafe** — `` `name` is an `extern fn` that is not declared `safe`, so it can only be used inside `unsafe { }` ``
+
+A function from a C library can break memory safety in ways the compiler cannot see, so using one is the caller vouching for it. An `extern fn` may only be named inside an `unsafe { }` block or statement; a `safe extern fn` is exempt. Any mention counts, not only a call: a pipe stage or a bare name would otherwise be a way around the rule. The context is lexical: a closure written inside an unsafe block may use the function, a plain `{ }` block is not an unsafe context, and the context ends with its block.
+
+<!-- ubel-test: error TIER-018 -->
+```ubel
+extern fn labs(x: i64) i64
+
+fn main() void {
+    let a = labs(-3)
+    println(a)
+}
+```
+
+```text
+>>> error[TIER-018]: `labs` is an `extern fn` that is not declared `safe`, so it can only be used inside `unsafe { }`
+  --> 4:13
+    |
+  4 |     let a = labs(-3)
+    |             ^^^^
+  ~> help: wrap the use in `unsafe { ... }`, or declare the function `safe extern fn` if it is sound to call with any arguments
+  <~
+<<<
+```
+
+**Fix:** Wrap the use in `unsafe { ... }`, or declare the function `safe extern fn` if it is sound to call with any arguments.
+
 ## Arenas and pools
 
 ### TIER-004

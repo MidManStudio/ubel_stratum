@@ -86,11 +86,15 @@ struct TierChecker<'a> {
     /// matched to one of these (see `check_closure_call`).
     lambda_lets:  std::collections::HashSet<Span>,
     current_tier: TierAnnotation,
+    /// How many `unsafe { }` blocks enclose the code being checked (docs/FFI_DESIGN.md, D19). Every function
+    /// body starts at 0 because functions do not nest in Ubel (a `fn` inside a block is a closure); a closure
+    /// inherits the context it is written in, as in Rust. If nested functions are ever added they must reset it.
+    unsafe_depth: u32,
 }
 
 impl<'a> TierChecker<'a> {
     fn new(ctx: &'a SemaContext, errors: &'a mut ErrorManager) -> Self {
-        TierChecker { ctx, errors, current_tier: TierAnnotation::High, lambda_lets: std::collections::HashSet::new() }
+        TierChecker { ctx, errors, current_tier: TierAnnotation::High, lambda_lets: std::collections::HashSet::new(), unsafe_depth: 0 }
     }
 
     // ── Top level ─────────────────────────────────────────────────
@@ -306,7 +310,7 @@ impl<'a> TierChecker<'a> {
                 if let Some(cb) = catch_body { self.check_block(cb); }
             }
 
-            StmtKind::Unsafe(body) => self.check_block(body),
+            StmtKind::Unsafe(body) => self.check_unsafe_block(body),
         }
     }
 
@@ -349,6 +353,7 @@ impl<'a> TierChecker<'a> {
             // Reading or writing a static (an assignment target is an
             // ordinary `Ident` expression) is HIGH-tier only.
             ExprKind::Ident(name) => {
+                self.check_unsafe_use(name, expr.span);
                 if self.current_tier != TierAnnotation::High {
                     if let Some(id) = self.ctx.resolutions.get(expr.span) {
                         if matches!(self.ctx.symbols.lookup(id).kind, DefKind::Static) {
@@ -423,6 +428,7 @@ impl<'a> TierChecker<'a> {
                 }
             }
             ExprKind::Block(b) => self.check_block(b),
+            ExprKind::Unsafe(b) => self.check_unsafe_block(b),
             ExprKind::If(if_node) => {
                 self.check_expr(if_node.condition);
                 self.check_if_branch_body(&if_node.then_body);
@@ -484,6 +490,23 @@ impl<'a> TierChecker<'a> {
                 reason: reason.to_string(),
                 span:   call_span,
             });
+        }
+    }
+
+    /// `unsafe { ... }`, as a statement or as an expression: the code inside is in an unsafe context.
+    fn check_unsafe_block<'ast>(&mut self, body: &Block<'ast>) {
+        self.unsafe_depth += 1;
+        self.check_block(body);
+        self.unsafe_depth -= 1;
+    }
+
+    /// A use of an `extern fn` that is not `safe`, outside an unsafe context (D19). Any mention counts, not only
+    /// a call: a bare name, a pipe stage and a function value would otherwise be a way around the rule.
+    fn check_unsafe_use(&mut self, name: &str, span: Span) {
+        if self.unsafe_depth > 0 { return; }
+        let Some(id) = self.ctx.resolutions.get(span) else { return; };
+        if matches!(self.ctx.symbols.lookup(id).kind, DefKind::Function { needs_unsafe: true, .. }) {
+            self.errors.add_tier_error(TierError::UnsafeFunctionOutsideUnsafe { name: name.to_string(), span });
         }
     }
 

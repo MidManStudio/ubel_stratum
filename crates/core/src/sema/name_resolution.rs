@@ -235,6 +235,7 @@ impl<'a> Resolver<'a> {
             Item::Function(f) => {
                 self.declare_top_level(f.name.to_string(), DefKind::Function {
                     tier: f.tier, is_async: f.is_async,
+                    needs_unsafe: f.attributes.iter().any(|a| a.name == "extern" && !a.args.iter().any(|g| matches!(g, crate::ast::common::AttrArg::Ident("safe")))),
                 }, f.span, f.visibility);
             }
             Item::Struct(s) => {
@@ -844,7 +845,7 @@ fn resolve_expr<'ast>(&mut self, expr: &Expr<'ast>) {
             }
             self.scopes.pop();
         }
-        ExprKind::Block(b) => self.resolve_block(b),
+        ExprKind::Block(b) | ExprKind::Unsafe(b) => self.resolve_block(b),
         ExprKind::If(if_node) => {
             self.resolve_expr(if_node.condition);
             self.resolve_if_branch_body(&if_node.then_body);

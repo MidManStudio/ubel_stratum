@@ -277,7 +277,7 @@ impl<'w, 'ast, F: FnMut(&'ast Expr<'ast>, &'ast str)> crate::ast::visitor::AstVi
             ExprKind::Ident(name) => { (self.visit)(e, name); return; }
             ExprKind::Borrow { .. } => return,
             ExprKind::Assign { value, .. } => { self.visit_expr(value); return; }
-            ExprKind::Lambda(_) | ExprKind::Block(_) | ExprKind::If(_) | ExprKind::Match(_) => return,
+            ExprKind::Lambda(_) | ExprKind::Block(_) | ExprKind::Unsafe(_) | ExprKind::If(_) | ExprKind::Match(_) => return,
             ExprKind::Call { callee, args } => {
                 // A call to a known builtin instance method (`.push()`,
                 // `.len()`, ...) borrows its receiver in spirit: no

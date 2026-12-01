@@ -211,7 +211,7 @@ impl<'a> InferCtx<'a> {
                         name)),
                 }
             }
-            ExprKind::Block(b) => match block_tail(b) {
+            ExprKind::Block(b) | ExprKind::Unsafe(b) => match block_tail(b) {
                 Some(e) => self.task_origins_of(e),
                 None    => Err(NOT_BUILT_HERE.to_string()),
             },

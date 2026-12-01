@@ -58,7 +58,7 @@ extern_type = attrs [ "pub" ] "extern" "type" name
 | D16 | `usize` and `isize` become pointer-width everywhere | step 4 |
 | D17 | The driver asks clang for the pointer width; `ubel-llvm emit --ptr-bits` | step 4 |
 | D18 | An extern fn is implicitly LOW (proposed, not objected to) | step 1 |
-| D19 | Rust's safety rule: a call needs `unsafe` unless the declaration is `safe` | parser step 1, sema step 2 |
+| D19 | Rust's safety rule: a call needs `unsafe` unless the declaration is `safe` | parser step 1, sema step 2 (built; spelling confirmed) |
 | D20 | `ubel run` refuses an extern program before running anything | step 1 |
 | D21 | Opaque handles are declared with `extern type` | parser step 1, lowering step 5 |
 | D22 | `T?` may be NULL; a plain `T` traps on a NULL return | step 5 |
@@ -118,12 +118,34 @@ LOW. An extern fn is LOW; writing another `@tier` on one is a parse error. The p
 ### D19. Call safety
 The owner's answer was "whatever Rust does". Rust: a function declared in an extern block is unsafe to call
 unless it carries the `safe` qualifier; since Rust 2024 the block itself must be written `unsafe extern`, and
-items inside may be marked `safe`. Mapped to Ubel's per-function form (**the spelling is the assistant's
-reading and needs confirming**): `extern fn` needs an `unsafe` context to call, `safe extern fn` does not. No
-`unsafe extern` ceremony on a single function; the block form should have it. Sema work for step 2: a flag on
-`DefKind::Function` (6 construction and match sites) and an unsafe-depth counter in the call check. Until then
-`unsafe { }` carries no meaning in sema and nothing is enforced; the `ok_extern_*` fixtures already write the
-calls the way they will have to be written.
+items inside may be marked `safe`. Mapped to Ubel's per-function form: `extern fn` needs an `unsafe` context to use, `safe extern fn` does not. The
+owner confirmed this spelling on 2026-11-30, over `unsafe extern fn` with a plain `extern fn` safe, and over
+always writing one of the two. No `unsafe extern` ceremony on a single function; the block form should have it.
+
+Built in step 2 (provisional):
+
+- `DefKind::Function` has a flag `needs_unsafe`, set in name resolution for an `extern` marker without the `safe`
+  argument.
+- `unsafe { }` in expression position used to be an ordinary block in the AST, so `let a = unsafe { labs(-3) }` could
+  not be told from `{ labs(-3) }`. It is now its own node, `ExprKind::Unsafe(&Block)` (the owner chose a node over a
+  span list on `Program` and over the statement form only). Every pass walks it as it walks `Block`; the emitter
+  refuses it ("`unsafe` expressions", `u_unsafe_expr.ubl`) until step 3. The statement form is still
+  `StmtKind::Unsafe`.
+- `tier_check.rs` counts the enclosing unsafe blocks. Any mention of a `needs_unsafe` function at depth 0 is
+  `TIER-018`, once per mention. Any mention, not only a call: a pipe stage (`n |> labs`) is a call without
+  parentheses, and a bare name would take the function out of the block.
+- The context is lexical, as in Rust. A closure written inside an unsafe block inherits it (provisional), and a closure
+  that calls an extern inside the block may be called anywhere; a plain `{ }` block is not an unsafe context; the
+  context ends with its block. A function would not inherit it, but Ubel has no nested function items (a `fn` inside
+  a block starts a closure), so nothing resets the counter; if nested functions are ever added they must.
+- Not covered: an extern reached by a module path (externs are single-file for now).
+- Found: a `unsafe { e }` at the end of a function body is the statement form and has no value, and sema does not
+  check a function body for a missing result (a known gap). Write `return unsafe { e }`.
+- Found: borrow, move and outlives checking keep a block-valued expression as one opaque unit (`cfg.rs`), so they do
+  not look inside `unsafe { }` in expression position, as for a plain `{ }` block; the statement form is inlined and
+  is checked. A read of `n` in `let y = unsafe { n }` is invisible to the borrow check while a `&mut n` is live. That is
+  existing behavior for blocks; step 2 keeps `Unsafe` identical to `Block` and three tests in `extern_unsafe.rs` pin it,
+  so improving it later is one change in each list.
 
 ### D20. The interpreter
 `ubel run` (and every other entry through `Interpreter::run_program`) refuses a program that declares an
@@ -188,7 +210,7 @@ Each step is applied before the next is started, and each is verified on a fresh
 | Step | What | Status |
 |---|---|---|
 | 1 | The `extern` token (core lexer), the parser (`extern fn`, `safe extern fn`, `extern type`), the markers, the `ubel run` refusal, the emitter refusals, fixtures, tests, this document | **delivered in chat 11** |
-| 2 | Sema: the unsafe rule (flag plus depth counter) and its `err_` fixtures | not started |
+| 2 | Sema: the unsafe rule (`needs_unsafe`, the depth counter, `ExprKind::Unsafe`, TIER-018) with fixtures and tests | **delivered in chat 12** |
 | 3 | Emitter and driver: scalar externs end to end (`declare`, sign and zero extension, `@link_name`, `@link`, `--` ordering, the D14 rules, the D15 spellings), the Rust tests, the `ffi_` category | not started |
 | 4 | Pointer width: the clang query, `--ptr-bits`, `usize` and `isize` in the emitter, `-m32` tests, the example 35 text | not started |
 | 5 | Handles: `extern type` lowering, `T?` NULL | not started |
@@ -235,3 +257,10 @@ anything new (step 1 touches no code generation), the GC stress and the langbenc
 generated code are untouched), a Rust other than 1.85, the crates that need a newer Rust (`lsp`,
 `wasm_playground`), and the syntax-highlighting and keyword lists outside the parser (the LSP and any editor
 grammar do not know `extern` yet; `docs` EBNF is not updated).
+
+## 9. Verification of step 2
+
+See the Log entry in `docs/LLVM_POC.md` for the numbers. What was **not** verified: a 32-bit or ARM run of anything
+beyond `run_equiv.sh` (step 2 touches no code generation), the GC stress and the langbench chain, a Rust other than
+1.85, `lsp` and `wasm_playground`, and the editor grammars (they know neither `extern` nor an unsafe expression).
+

@@ -422,7 +422,7 @@ impl<'w, 'ast, F: FnMut(&'ast Expr<'ast>)> crate::ast::visitor::AstVisitor<'ast>
     fn visit_expr(&mut self, e: &'ast Expr<'ast>) {
         (self.visit)(e);
         // Opacity boundary — matches cfg.rs's identical one exactly.
-        if matches!(e.kind, ExprKind::Lambda(_) | ExprKind::Block(_) | ExprKind::If(_) | ExprKind::Match(_)) {
+        if matches!(e.kind, ExprKind::Lambda(_) | ExprKind::Block(_) | ExprKind::Unsafe(_) | ExprKind::If(_) | ExprKind::Match(_)) {
             return;
         }
         crate::ast::visitor::walk_expr(self, e);

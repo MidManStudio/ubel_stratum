@@ -6445,6 +6445,7 @@ impl<'a> InferCtx<'a> {
             }
 
             ExprKind::Block(b) => self.infer_block(b),
+            ExprKind::Unsafe(b) => self.infer_block(b),
 
             ExprKind::If(if_node) => {
                 let cond    = self.infer_expr(if_node.condition);

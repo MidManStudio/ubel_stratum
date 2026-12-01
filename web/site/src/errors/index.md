@@ -88,6 +88,7 @@ written. `TIER-002`, `TIER-003` and `TIER-007` are retired and their numbers are
 | [TIER-015](./tier.md#tier-015) | StaticAccessOutsideHigh |
 | [TIER-016](./tier.md#tier-016) | TraitMethodTierMismatch |
 | [TIER-017](./tier.md#tier-017) | LowCallsUnknownClosure |
+| [TIER-018](./tier.md#tier-018) | UnsafeFunctionOutsideUnsafe |
 | [TYPE-101](./type.md#type-101) | TypeMismatch |
 | [TYPE-102](./type.md#type-102) | ArgumentCountMismatch |
 | [TYPE-103](./type.md#type-103) | NoSuchField |

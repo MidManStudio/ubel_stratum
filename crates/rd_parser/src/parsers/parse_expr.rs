@@ -286,7 +286,7 @@ fn parse_prefix<'ast, 'tok>(p: &mut Parser<'ast, 'tok>) -> Option<&'ast Expr<'as
             let block = crate::parsers::parse_stmt::parse_block_inner(p)?;
             let block = p.alloc(block);
             let span  = lo.merge(&block.span);
-            Some(p.alloc(Expr { kind: ExprKind::Block(block), span }))
+            Some(p.alloc(Expr { kind: ExprKind::Unsafe(block), span }))
         }
         _ => { p.expected(&["expression"]); None }
     }

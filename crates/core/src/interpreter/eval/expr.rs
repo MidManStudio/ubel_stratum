@@ -395,7 +395,7 @@ pub fn eval_expr<'ast>(interp: &mut Interpreter<'ast>, expr: &Expr<'ast>) -> Eva
         }
 
         // ── Block expression: { stmts } ───────────────────────────
-        ExprKind::Block(b) => stmt::eval_block(interp, b),
+        ExprKind::Block(b) | ExprKind::Unsafe(b) => stmt::eval_block(interp, b),
 
         // ── If expression ─────────────────────────────────────────
         ExprKind::If(if_node) => {

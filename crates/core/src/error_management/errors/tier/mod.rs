@@ -158,6 +158,16 @@ pub enum TierError {
         span:   Span,
     },
 
+    // ── Extern functions ─────────────────────────────────────────────
+    /// An `extern fn` that is not declared `safe` was named outside an `unsafe { }` block or statement. A C
+    /// function can break memory safety in ways the compiler cannot see, so using one is the caller vouching
+    /// for it, as in Rust (docs/FFI_DESIGN.md, D19). Any mention counts, not only a call: a pipe stage or a
+    /// function value would otherwise be a way around the rule. `safe extern fn` is exempt.
+    UnsafeFunctionOutsideUnsafe {
+        name: String,
+        span: Span,
+    },
+
     // ── Trait method tiers ───────────────────────────────────────────
     /// A method of an `impl Trait for Type` has a tier different from the one
     /// the trait declares for it. A call through a bound is checked against the
@@ -192,6 +202,7 @@ impl TierError {
             TierError::StaticAccessOutsideHigh { span, .. } => *span,
             TierError::TraitMethodTierMismatch { span, .. } => *span,
             TierError::LowCallsUnknownClosure { span, .. } => *span,
+            TierError::UnsafeFunctionOutsideUnsafe { span, .. } => *span,
         }
     }
 
@@ -259,6 +270,12 @@ impl TierError {
             TierError::PoolConstructedOutsideBlock { .. } =>
                 "`Pool.new()` requires an enclosing `with pool<T>(count) { }` block to supply \
                  its element type and capacity".to_string(),
+
+            TierError::UnsafeFunctionOutsideUnsafe { name, .. } =>
+                format!(
+                    "`{}` is an `extern fn` that is not declared `safe`, so it can only be used inside `unsafe {{ }}`",
+                    name
+                ),
 
             TierError::LowCallsUnknownClosure { name, reason, .. } =>
                 format!(
@@ -332,6 +349,9 @@ impl TierError {
             TierError::StaticAccessOutsideHigh { .. } =>
                 Some("read the static in a `@tier(high)` function and pass the value in as a parameter, or return a result for a `@tier(high)` caller to store".to_string()),
 
+            TierError::UnsafeFunctionOutsideUnsafe { .. } =>
+                Some("wrap the use in `unsafe { ... }`, or declare the function `safe extern fn` if it is sound to call with any arguments".to_string()),
+
             TierError::LowCallsUnknownClosure { name, .. } =>
                 Some(format!(
                     "bind the closure in this function with `let {} = fn(...) ...` (not `mut`), \
@@ -393,6 +413,7 @@ impl crate::error_management::render::Diagnosable for TierError {
             TierError::OwnershipWrapperOutsideLowTier { .. } => "TIER-014",
             TierError::StaticAccessOutsideHigh { .. }        => "TIER-015",
             TierError::TraitMethodTierMismatch { .. }        => "TIER-016",
+            TierError::UnsafeFunctionOutsideUnsafe { .. }    => "TIER-018",
             TierError::LowCallsUnknownClosure { .. }         => "TIER-017",
         }
     }

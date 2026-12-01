@@ -112,6 +112,10 @@ pub enum ExprKind<'ast> {
     Lambda(&'ast Lambda<'ast>),
     /// Block expression `{ ... }` — boxed to keep ExprKind small
     Block(&'ast Block<'ast>),
+    /// `unsafe { ... }` in expression position (docs/FFI_DESIGN.md, D19). It is a block like `Block` and every
+    /// pass treats it as one, except that the safety check counts it as an unsafe context. The statement
+    /// form is `StmtKind::Unsafe`.
+    Unsafe(&'ast Block<'ast>),
     /// If/elif/else expression — boxed because it embeds Blocks
     If(&'ast IfExpr<'ast>),
     /// Match expression — boxed because it embeds MatchArms

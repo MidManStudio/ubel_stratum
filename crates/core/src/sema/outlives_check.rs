@@ -453,7 +453,7 @@ impl<'w, 'ast, F: FnMut(&'ast Expr<'ast>)> crate::ast::visitor::AstVisitor<'ast>
         if matches!(e.kind, ExprKind::Call { .. } | ExprKind::StructLit { .. }) {
             (self.visit)(e);
         }
-        if matches!(e.kind, ExprKind::Lambda(_) | ExprKind::Block(_) | ExprKind::If(_) | ExprKind::Match(_)) {
+        if matches!(e.kind, ExprKind::Lambda(_) | ExprKind::Block(_) | ExprKind::Unsafe(_) | ExprKind::If(_) | ExprKind::Match(_)) {
             return;
         }
         crate::ast::visitor::walk_expr(self, e);

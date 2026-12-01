@@ -303,7 +303,7 @@ pub fn walk_expr<'ast, V: AstVisitor<'ast> + ?Sized>(v: &mut V, e: &'ast Expr<'a
                 LambdaBody::Expr(e)  => v.visit_expr(e),
             }
         }
-        ExprKind::Block(b) => v.visit_block(b),
+        ExprKind::Block(b) | ExprKind::Unsafe(b) => v.visit_block(b),
         ExprKind::If(if_expr) => walk_if_expr(v, if_expr),
         ExprKind::Match(m) => walk_match_expr(v, m),
 

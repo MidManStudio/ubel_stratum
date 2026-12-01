@@ -358,6 +358,7 @@ fn expr_kind_name(k: &ExprKind) -> &'static str {
         ExprKind::StructLit { .. } => "struct literals",
         ExprKind::Lambda(_) => "closures",
         ExprKind::Block(_) => "block expressions",
+        ExprKind::Unsafe(_) => "`unsafe` expressions",
         ExprKind::If(_) => "`if` expressions",
         ExprKind::Match(_) => "`match`",
         ExprKind::OrElse { .. } => "`orelse`",

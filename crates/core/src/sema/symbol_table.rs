@@ -48,6 +48,8 @@ pub enum DefKind {
     Function {
         tier:     TierAnnotation,
         is_async: bool,
+        /// An `extern fn` not declared `safe` (docs/FFI_DESIGN.md, D19): naming it needs an unsafe context.
+        needs_unsafe: bool,
     },
     /// A struct type.
     Struct {
