@@ -53,16 +53,16 @@ extern_type = attrs [ "pub" ] "extern" "type" name
 | # | Decision | Built in |
 |---|---|---|
 | D13 | `extern fn` per function now; an `extern { }` block later as sugar for a list of them | step 1 (the per-function form) |
-| D14 | The C symbol is the Ubel name; `@link_name("sym")` renames; `ubel_` and `llvm.` prefixes refused; two externs for one symbol must agree on the signature | step 3 |
-| D15 | Extern signatures use width-explicit type names only | step 3 |
+| D14 | The C symbol is the Ubel name; `@link_name("sym")` renames; `ubel_` and `llvm.` prefixes refused; two externs for one symbol must agree on the signature | step 3a (built; `@link` is step 3b) |
+| D15 | Extern signatures use width-explicit type names, plus `float` and `double` (decided 2026-12-01) | parser and emitter, step 3a |
 | D16 | `usize` and `isize` become pointer-width everywhere | step 4 |
 | D17 | The driver asks clang for the pointer width; `ubel-llvm emit --ptr-bits` | step 4 |
-| D18 | An extern fn is implicitly LOW (proposed, not objected to) | step 1 |
+| D18 | An extern fn is implicitly LOW (confirmed 2026-12-01) | step 1 |
 | D19 | Rust's safety rule: a call needs `unsafe` unless the declaration is `safe` | parser step 1, sema step 2 (built; spelling confirmed) |
 | D20 | `ubel run` refuses an extern program before running anything | step 1 |
 | D21 | Opaque handles are declared with `extern type` | parser step 1, lowering step 5 |
 | D22 | `T?` may be NULL; a plain `T` traps on a NULL return | step 5 |
-| D23 | `--` arguments move after the sources; `@link("name")` becomes `-l<name>` | step 3 |
+| D23 | `--` arguments move after the sources; `@link("name")` becomes `-l<name>` | step 3b |
 | D24 | Tests and demo: Rust tests, an `ffi_` example category, a real-engine demo workflow | steps 3 to 6 |
 
 ### D13. The form of the keyword
@@ -80,19 +80,22 @@ extern's IR name is the C symbol itself. Alternatives: no rename at all, or a st
 that is a Ubel keyword (`match`, `type`, `fail`...) can be declared under another name and renamed.
 
 ### D15. Type spellings
-Chosen: `i8`..`i64`, `u8`..`u64`, `f32`, `f64`, `bool`, `void` only. `int`, `long`, `uint`, `ulong`, `byte`,
-`float`, `double` are refused with a message naming the spelling to write. Reason: Ubel's `int` is 64-bit and
+Chosen: `i8`..`i64`, `u8`..`u64`, `f32`, `f64`, `bool`, `void`, and (option B, decided 2026-12-01) `float` and `double`,
+which mean what they mean in C. `int`, `long`, `uint`, `ulong`, `short`, `ushort`, `byte`, `ubyte` are refused (PARSE-004,
+in the parser) with a message naming the spelling to write. Reason: Ubel's `int` is 64-bit and
 a C `int` is 32-bit, so `extern fn abs(x: int) int` would compile and be wrong on the ABI (small values appear
 to work on x86-64, a negative result comes back with garbage in the upper half). The other rules considered:
 accept every spelling as it is, or accept only the aliases that match C on every target (`byte`, `uint`,
 `float`, `double`).
 
-**Open question found in step 1 (not decided).** A float literal is a `double`, and `f32` and `f64` are
-separate types in sema: `let x: f64 = 1.5` and `f(1.5)` for an `f32` parameter are both rejected (TYPE-101),
-and there is no float literal suffix (`1.5f64` lexes as two tokens). Integer literals adapt to the expected
-width; float literals do not. Under D15 every float argument to C therefore needs a cast: `cbrt(27.0 as f64)`.
-Options: keep D15 and accept the casts; accept `float` and `double` in extern signatures too (they match C on
-every target); or teach sema to type float literals from context, as it does for integers (a core change).
+**Decided by the owner on 2026-12-01 (provisional): accept `float` and `double` too.** A float literal is a `double`,
+and `f32`, `f64`, `float` and `double` are separate types in sema: `let x: f64 = 1.5` and `f(1.5)` for an `f32`
+parameter are both rejected (TYPE-101), and there is no float literal suffix (`1.5f64` lexes as two tokens). Integer
+literals adapt to the expected width; float literals do not. With `double` a literal needs no cast
+(`extern fn cbrt(x: double) double` is called as `cbrt(27.0)`); with `f64`, `float` or `f32` it does (`cbrt(27.0 as
+f64)`). `double` and `f64` stay different types inside Ubel code, so a value of one does not go to a parameter of the
+other without `as`. The emitter already lowers `float` to LLVM `float` and `double` to `double`, so the names mean
+C's. Typing float literals from context stays a separate language decision, not made here.
 
 ### D16 and D17. Pointer width
 Ubel's `usize` and `isize` are 64-bit on every target today (`ty_of_type` maps them to `U64` and `I64`; the
@@ -129,7 +132,8 @@ Built in step 2 (provisional):
 - `unsafe { }` in expression position used to be an ordinary block in the AST, so `let a = unsafe { labs(-3) }` could
   not be told from `{ labs(-3) }`. It is now its own node, `ExprKind::Unsafe(&Block)` (the owner chose a node over a
   span list on `Program` and over the statement form only). Every pass walks it as it walks `Block`; the emitter
-  refuses it ("`unsafe` expressions", `u_unsafe_expr.ubl`) until step 3. The statement form is still
+  refused it until step 3a, which lowers it (`61_unsafe_blocks.ubl` runs against the interpreter; `u_unsafe_expr.ubl` keeps the
+  one shape still refused). The statement form is still
   `StmtKind::Unsafe`.
 - `tier_check.rs` counts the enclosing unsafe blocks. Any mention of a `needs_unsafe` function at depth 0 is
   `TIER-018`, once per mention. Any mention, not only a call: a pipe stage (`n |> labs`) is a call without
@@ -211,7 +215,8 @@ Each step is applied before the next is started, and each is verified on a fresh
 |---|---|---|
 | 1 | The `extern` token (core lexer), the parser (`extern fn`, `safe extern fn`, `extern type`), the markers, the `ubel run` refusal, the emitter refusals, fixtures, tests, this document | **delivered in chat 11** |
 | 2 | Sema: the unsafe rule (`needs_unsafe`, the depth counter, `ExprKind::Unsafe`, TIER-018) with fixtures and tests | **delivered in chat 12** |
-| 3 | Emitter and driver: scalar externs end to end (`declare`, sign and zero extension, `@link_name`, `@link`, `--` ordering, the D14 rules, the D15 spellings), the Rust tests, the `ffi_` category | not started |
+| 3 | The emitter (step 3a): scalar externs compiled (`declare`, sign and zero extension at the declaration and at every call, `@link_name`, the D14 rules, the D15 spellings in the parser, `unsafe` as a statement and as an expression), the Rust tests | **delivered in chat 12** |
+| 3b | The driver: `--` arguments after the sources, `@link("name")` to `-l`, the `ffi_` example category with sibling C files | not started |
 | 4 | Pointer width: the clang query, `--ptr-bits`, `usize` and `isize` in the emitter, `-m32` tests, the example 35 text | not started |
 | 5 | Handles: `extern type` lowering, `T?` NULL | not started |
 | 6 | The demo workflow: the real `mid-ecs` world lifecycle | not started |
@@ -263,4 +268,36 @@ grammar do not know `extern` yet; `docs` EBNF is not updated).
 See the Log entry in `docs/LLVM_POC.md` for the numbers. What was **not** verified: a 32-bit or ARM run of anything
 beyond `run_equiv.sh` (step 2 touches no code generation), the GC stress and the langbench chain, a Rust other than
 1.85, `lsp` and `wasm_playground`, and the editor grammars (they know neither `extern` nor an unsafe expression).
+
+## 10. Step 3a: what the emitter does with an extern (provisional)
+
+- **Signature.** Parameters and the result may be integers spelled by width, `f32`, `f64`, `float`, `double` and `bool`;
+  `void` is allowed as a result only. Everything else (strings, structs, lists, optionals, function types) is refused
+  as "not supported yet" until slices 2 to 5 give it a layout, and `usize` and `isize` wait for step 4.
+- **The D15 spellings** (`int`, `long`, `uint`, `ulong`, `short`, `ushort`, `byte`, `ubyte`) are refused in the parser
+  (`check_extern_type` in `parse_decl.rs`, PARSE-004 through `illegal_in_extern`), so `ubel check` rejects them and no
+  new diagnostic code or sema change was needed. A discard parameter (`_: int`) and the result type are checked too.
+- **Declaration.** One `declare` per C symbol, written into the emitter's `decls` set. `signext` or `zeroext` goes on
+  `i8`, `i16`, `u8`, `u16` and `bool` (`zeroext i1`), at the declaration and at every call, because C's calling convention
+  has the caller extend a narrow integer and the callee rely on it. `i32`, `u32`, `i64`, `u64`, `f32` and `f64` take none.
+- **Symbol.** The Ubel name, or the string of `@link_name`. A name starting `ubel_` or `llvm.` is refused (the emitter
+  declares only those), and so is anything that is not a C identifier. Two externs for one symbol must have the same
+  `declare` line, otherwise the build stops. An extern is never emitted as `@ubel_<name>`, and its empty body is skipped.
+- **`unsafe { }`.** The statement form lowers as a block. The expression form lowers its statements in order and takes
+  a last expression as the value; an empty one, one that does not end in an expression and one that returns before its
+  value are refused. The safety rule is sema's (step 2); the emitter only lowers.
+- **Refused on purpose.** A function that gives a value and ends in an `unsafe { e }` statement: `ubel run` returns `e`,
+  native code would fall off the end. Write `return unsafe { e }`. A closure ending that way is void natively (sema types
+  it so), so using its value is already refused ("this expression has no value").
+- **Not in 3a.** `@link("name")` and the order of `--` arguments are step 3b. libm is already linked by the driver
+  (`-lm` after the sources), and a C object file can be passed as `-- file.o` today because an object may come before
+  the sources, which a library may not (D23). The tests use that to link a small C file.
+- **Found.** glibc's `cbrt(27.0)` is `3.0000000000000004`, so the run test uses `fabs` and `hypot`, which are exact; a
+  test that calls the C library tests the C library.
+
+## 11. Verification of step 3a
+
+See the Log entry in `docs/LLVM_POC.md` for the numbers. What was **not** verified: GC stress with ASan and langbench
+(programs without externs emit the same IR), the new build-and-run tests at `-m32` or on ARM (they use the host width),
+a Rust other than 1.85, `lsp` and `wasm_playground`, and the editor grammars.
 

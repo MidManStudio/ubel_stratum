@@ -296,6 +296,9 @@ struct Sig {
     params: Vec<Ty>,
     ret: Ty,
     tier: TierAnnotation,
+    /// The C symbol of an `extern fn` (docs/FFI_DESIGN.md, D14): the function is declared, not defined, and is
+    /// called by this name. `None` for a function written in Ubel, which is emitted as `@ubel_<name>`.
+    ext: Option<String>,
 }
 
 #[derive(Clone)]
@@ -496,6 +499,7 @@ pub(crate) fn emit_program(program: &Program, ctx: &SemaContext) -> R<String> {
 fn emit_pass(program: &Program, ctx: &SemaContext, needs: &BTreeSet<String>) -> R<(String, BTreeSet<String>)> {
     let mut e = Emitter::new(ctx, needs.clone());
     e.collect_structs(program)?;
+    let mut ext_lines: HashMap<String, String> = HashMap::new();
 
     // The front end injects the prelude (Ordering, Hasher and the core traits) as ordinary items with
     // synthetic spans. Programs that do not use it should not be refused because of it.
@@ -506,6 +510,18 @@ fn emit_pass(program: &Program, ctx: &SemaContext, needs: &BTreeSet<String>) -> 
         match item {
             Item::Function(f) => {
                 let sig = e.signature(f)?;
+                if let Some(symbol) = &sig.ext {
+                    let line = Emitter::extern_decl(symbol, &sig);
+                    if let Some(prev) = ext_lines.insert(symbol.clone(), line.clone()) {
+                        if prev != line {
+                            return Err(CompileError::at(
+                                f.span,
+                                format!("two extern functions name the C symbol `{symbol}` with different signatures"),
+                            ));
+                        }
+                    }
+                    e.decls.insert(line);
+                }
                 e.sigs.insert(f.name.to_string(), sig);
             }
             Item::Struct(_) | Item::Enum(_) => {} // registered by collect_structs
@@ -522,6 +538,9 @@ fn emit_pass(program: &Program, ctx: &SemaContext, needs: &BTreeSet<String>) -> 
             continue;
         }
         if let Item::Function(f) = item {
+            if f.attributes.iter().any(|a| a.name == "extern") {
+                continue;
+            }
             e.function(f)?;
         }
     }
@@ -1177,6 +1196,7 @@ impl<'a> Emitter<'a> {
                     | ExprKind::UnaryOp { .. }
                     | ExprKind::As { .. }
                     | ExprKind::If(_)
+                    | ExprKind::Unsafe(_)
                     | ExprKind::ShortDecl { .. }
                     | ExprKind::Borrow { .. }
                     | ExprKind::Match(_)
@@ -1237,7 +1257,7 @@ impl<'a> Emitter<'a> {
 
     fn signature(&self, f: &FunctionDecl) -> R<Sig> {
         if f.attributes.iter().any(|a| a.name == "extern") {
-            return unsupported(f.span, "extern functions (docs/FFI_DESIGN.md, step 3)");
+            return self.extern_signature(f);
         }
         if f.is_async {
             return unsupported(f.span, "async functions");
@@ -1264,7 +1284,114 @@ impl<'a> Emitter<'a> {
                 self.ty_of_type(rt.ty)?
             }
         };
-        Ok(Sig { params, ret, tier: f.tier })
+        Ok(Sig { params, ret, tier: f.tier, ext: None })
+    }
+
+    /// The extension attribute C's calling convention wants on an integer narrower than 32 bits, at the declaration
+    /// and at every call (docs/FFI_DESIGN.md, D13 to D15): the caller extends and the callee relies on it. Other
+    /// types take none.
+    fn ext_attr(ty: Ty) -> &'static str {
+        match ty {
+            Ty::I1 => "zeroext ",
+            Ty::Int(k) if k.bits() < 32 => {
+                if k.signed() { "signext " } else { "zeroext " }
+            }
+            _ => "",
+        }
+    }
+
+    /// The `declare` line of an extern function.
+    fn extern_decl(symbol: &str, sig: &Sig) -> String {
+        let params: Vec<String> = sig
+            .params
+            .iter()
+            .map(|t| format!("{} {}", t.ir(), Self::ext_attr(*t)).trim_end().to_string())
+            .collect();
+        format!("declare {}{} @{}({})", Self::ext_attr(sig.ret), sig.ret.ir(), symbol, params.join(", "))
+    }
+
+    /// An `extern fn` (docs/FFI_DESIGN.md, D13 to D15): declared here, defined in C. Its signature may only use the
+    /// scalar types Ubel and C agree on: integers spelled by width, `f32` and `f64` (`float` and `double`), `bool`,
+    /// and `void` as a result. Everything else is refused until a later step gives it a layout.
+    fn extern_signature(&self, f: &FunctionDecl) -> R<Sig> {
+        let symbol = self.extern_symbol(f)?;
+        let mut params = Vec::new();
+        for p in f.params {
+            match p.kind {
+                ParamKind::Named { ty: Some(t), .. } => params.push(self.extern_ty(t, false)?),
+                _ => return unsupported(p.span, "this parameter of an extern fn"),
+            }
+        }
+        let ret = match f.return_type {
+            None => Ty::Void,
+            Some(rt) => self.extern_ty(rt.ty, true)?,
+        };
+        Ok(Sig { params, ret, tier: f.tier, ext: Some(symbol) })
+    }
+
+    /// The C symbol of an extern fn: its own name, or the string of `@link_name`. The names the native runtime and
+    /// the LLVM intrinsics use are reserved (D14), and a symbol must be a plain C identifier.
+    fn extern_symbol(&self, f: &FunctionDecl) -> R<String> {
+        let mut symbol = f.name.to_string();
+        for a in f.attributes {
+            if a.name != "link_name" {
+                continue;
+            }
+            match a.args {
+                [ubel_stratum::ast::common::AttrArg::Str(s)] => symbol = s.to_string(),
+                _ => return Err(CompileError::at(a.span, "`@link_name` takes one string, the name of the C symbol")),
+            }
+        }
+        if symbol.starts_with("ubel_") || symbol.starts_with("llvm.") {
+            return Err(CompileError::at(
+                f.span,
+                format!("the C symbol `{symbol}` is reserved for the native runtime and the LLVM intrinsics (names starting `ubel_` or `llvm.`)"),
+            ));
+        }
+        let c_ident = symbol.chars().enumerate().all(|(i, c)| c == '_' || c.is_ascii_alphabetic() || (i > 0 && c.is_ascii_digit()));
+        if symbol.is_empty() || !c_ident {
+            return Err(CompileError::at(f.span, format!("`{symbol}` is not a C identifier, so it cannot name an extern symbol")));
+        }
+        Ok(symbol)
+    }
+
+    fn extern_ty(&self, t: &ubel_stratum::ast::Type, is_result: bool) -> R<Ty> {
+        match t.kind {
+            TypeKind::Usize | TypeKind::Isize => unsupported(
+                t.span,
+                "`usize` and `isize` in an extern signature (they become pointer-width in step 4 of docs/FFI_DESIGN.md)",
+            ),
+            TypeKind::Void if is_result => Ok(Ty::Void),
+            TypeKind::Void => unsupported(t.span, "`void` as a parameter type"),
+            _ => match self.ty_of_type(t)? {
+                ty @ (Ty::I64 | Ty::I1 | Ty::Int(_) | Ty::F64 | Ty::F32) => Ok(ty),
+                _ => unsupported(
+                    t.span,
+                    "this type in an extern signature (only integers, floats and `bool` so far; docs/FFI_DESIGN.md, slices 2 to 5)",
+                ),
+            },
+        }
+    }
+
+    /// `unsafe { ... }` in expression position (docs/FFI_DESIGN.md, D19): the statements run in order and the last
+    /// one, an expression, is the value. The safety rule is sema's; here it is a block that gives a value.
+    fn unsafe_value(&mut self, b: &Block, span: Span) -> R<Val> {
+        let Some((last, rest)) = b.stmts.split_last() else {
+            return unsupported(span, "an empty `unsafe { }` expression");
+        };
+        let StmtKind::Expr(tail) = last.kind else {
+            return unsupported(last.span, "an `unsafe { }` expression that does not end in an expression");
+        };
+        self.scopes.push(HashMap::new());
+        for s in rest {
+            self.stmt(s)?;
+        }
+        if self.terminated {
+            return unsupported(tail.span, "an `unsafe { }` expression that returns before its value");
+        }
+        let v = self.expr(tail)?;
+        self.scopes.pop();
+        Ok(v)
     }
 
     fn function(&mut self, f: &FunctionDecl) -> R<()> {
@@ -1330,6 +1457,12 @@ impl<'a> Emitter<'a> {
     fn lower_body(&mut self, stmts: &[Stmt]) -> R<()> {
         let n = stmts.len();
         for (i, s) in stmts.iter().enumerate() {
+            if i + 1 == n && matches!(s.kind, StmtKind::Unsafe(_)) && self.ret != Ty::Void {
+                return unsupported(
+                    s.span,
+                    "an `unsafe { }` statement as the last statement of a function that gives a value (write `return unsafe { ... }`)",
+                );
+            }
             if i + 1 == n && self.ret_infer && self.ret_seen.is_none() {
                 // A closure whose result type is still open: a non-void last expression is its result.
                 if let StmtKind::Expr(e) = s.kind {
@@ -1449,6 +1582,7 @@ impl<'a> Emitter<'a> {
 
     fn stmt(&mut self, s: &Stmt) -> R<()> {
         match s.kind {
+            StmtKind::Unsafe(body) => self.block(body),
             StmtKind::Let { mutable, binding, ty, value } => {
                 let name = match binding {
                     BindingTarget::Ident(n) => n,
@@ -1983,6 +2117,7 @@ impl<'a> Emitter<'a> {
             ExprKind::Call { callee, args } => self.call(e, callee, args),
             ExprKind::Lambda(lam) => self.lambda(e, lam),
             ExprKind::If(ife) => self.if_value(ife, e.span),
+            ExprKind::Unsafe(b) => self.unsafe_value(b, e.span),
             ExprKind::StructLit { path, fields } => self.struct_lit(e, path, fields),
             // `&x` of a struct or an enum is its own pointer: the interpreter's reference to either
             // aliases it, and sema has already checked the lifetime.
@@ -3648,7 +3783,8 @@ impl<'a> Emitter<'a> {
             };
             let v = self.expr_as(ae, sig.params[i])?;
             self.need(sig.params[i], &v, ae.span)?;
-            ops.push(format!("{} {}", sig.params[i].ir(), v.v));
+            let attr = if sig.ext.is_some() { Self::ext_attr(sig.params[i]) } else { "" };
+            ops.push(format!("{} {}{}", sig.params[i].ir(), attr, v.v));
         }
         if self.needs.contains(name) {
             // A MID function that allocates in its caller's arena: the innermost arena open here, or this
@@ -3669,17 +3805,22 @@ impl<'a> Emitter<'a> {
             self.mark_scan(&Some(arena.clone()));
             ops.insert(0, format!("ptr {arena}"));
         }
+        let callee_sym = match &sig.ext {
+            Some(symbol) => symbol.clone(),
+            None => format!("ubel_{name}"),
+        };
         let boundary = if sig.tier != self.cur_tier {
             format!(" ; {} -> {} call", tier_name(self.cur_tier), tier_name(sig.tier))
         } else {
             String::new()
         };
         if sig.ret == Ty::Void {
-            self.inst(&format!("call void @ubel_{name}({}){boundary}", ops.join(", ")));
+            self.inst(&format!("call void @{}({}){boundary}", callee_sym, ops.join(", ")));
             Ok(Val::void())
         } else {
             let t = self.fresh();
-            self.inst(&format!("{t} = call {} @ubel_{name}({}){boundary}", sig.ret.ir(), ops.join(", ")));
+            let ret_attr = if sig.ext.is_some() { Self::ext_attr(sig.ret) } else { "" };
+            self.inst(&format!("{t} = call {}{} @{}({}){boundary}", ret_attr, sig.ret.ir(), callee_sym, ops.join(", ")));
             Ok(Val { v: t, ty: sig.ret })
         }
     }

@@ -402,6 +402,31 @@ impl<'ast, 'tok> Parser<'ast, 'tok> {
         });
     }
 
+    /// D15 (docs/FFI_DESIGN.md): an extern signature spells integers by width. Ubel's `int` is 64-bit and a C `int`
+    /// is 32-bit, so the names that could mean either are refused here, with the spelling to write instead.
+    /// `float` and `double` mean what they mean in C and stay allowed.
+    fn check_extern_type(&mut self, t: &ubel_stratum::ast::types::Type) {
+        use ubel_stratum::ast::types::TypeKind as K;
+        let (what, write) = match t.kind {
+            K::Int => ("`int`", "`i64` (Ubel's int) or `i32` (a C int)"),
+            K::Long => ("`long`", "`i64`"),
+            K::Uint => ("`uint`", "`u32` or `u64`, whichever the C function takes"),
+            K::Ulong => ("`ulong`", "`u64`"),
+            K::Short => ("`short`", "`i16`"),
+            K::Ushort => ("`ushort`", "`u16`"),
+            K::Byte => ("`byte`", "`i8` or `u8`"),
+            K::Ubyte => ("`ubyte`", "`u8`"),
+            _ => return,
+        };
+        let hint = format!("write {}", write);
+        self.illegal_in_extern(
+            format!("{} in an extern signature", what),
+            "an extern signature spells integers by width, because Ubel's integer names do not match C's on every target",
+            t.span,
+            Some(&hint),
+        );
+    }
+
     fn parse_extern_fn(
         &mut self,
         attrs:    &'ast [Attribute<'ast>],
@@ -472,11 +497,18 @@ impl<'ast, 'tok> Parser<'ast, 'tok> {
             }
         }
 
+        for p in params {
+            if let ParamKind::Named { ty: Some(t), .. } | ParamKind::Discard { ty: Some(t) } = p.kind {
+                self.check_extern_type(t);
+            }
+        }
+
         // The result type has no arrow and `fn(...)` is itself a type, so a declaration without a result
         // would swallow the `fn` of the next item as its type. A result must start on the line of the `)`.
         let result_on_this_line = self.cursor.peek_token().span.line == close_span.line;
         let return_type = if result_on_this_line { self.parse_return_spec() } else { None };
         if let Some(rt) = &return_type {
+            self.check_extern_type(rt.ty);
             if rt.is_fallible || matches!(rt.ty.kind, ubel_stratum::ast::types::TypeKind::Fallible(_)) {
                 self.illegal_in_extern(
                     "a fallible return type on an extern fn".to_string(),
