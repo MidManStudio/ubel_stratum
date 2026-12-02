@@ -1,0 +1,19 @@
+// C library functions, no C file of our own (docs/FFI_DESIGN.md, step 3): libc and libm, an `extern fn` and a `safe
+// extern fn`, a `double` literal needing no cast, and a `float` argument needing one. Exact results only: a test that
+// calls the C library tests the C library (glibc's cbrt(27.0) is 3.0000000000000004), so no cbrt here. `llabs`, not
+// `labs`: `labs` takes a C `long`, which is 32 bits at -m32, so an `i64` declaration would be wrong there.
+// out: 3 65 2.5 4 5
+extern fn llabs(x: i64) i64
+extern fn toupper(c: i32) i32
+extern fn fabs(x: double) double
+safe extern fn sqrtf(x: float) float
+extern fn hypot(x: f64, y: f64) f64
+
+fn main() void {
+    let a = unsafe { llabs(-3) }
+    let b = unsafe { toupper(97) }
+    let c = unsafe { fabs(-2.5) }
+    let d = sqrtf(16.0 as float)
+    let e = unsafe { hypot(3.0 as f64, 4.0 as f64) }
+    println(a, b, c, d, e)
+}

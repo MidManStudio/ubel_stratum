@@ -13,6 +13,10 @@
 #   fail_name.ubl both must fail (non-zero exit) and print the same before failing.
 #   u_name.ubl    the emitter must REFUSE it with a "not supported yet" error. This guards the
 #                 subset boundary: unsupported code is never silently miscompiled.
+#   ffi_NN_name.ubl  a program with externs (docs/FFI_DESIGN.md). The interpreter refuses those, so the expected
+#                 output is written in the file: one `// out: <text>` line per line the program prints (`// out:` alone
+#                 is an empty line). The C side is the sibling ffi_NN_name.c, if there is one, compiled in the same
+#                 clang run, so -m32 and the sanitizers apply to it too. Built at -O0, -O2 and under the sanitizers.
 #
 # Besides the console output it writes, into OUT_DIR, two files the CI report is built from
 # (scripts/ci_report_emit.sh): results.tsv (status, name, kind, detail per check, plus a few
@@ -93,10 +97,17 @@ run_timeout() {
 }
 
 # Build one native binary: build_native <ll> <exe> <flags...>
+# Like the driver (docs/FFI_DESIGN.md, D23): after the sources come the extra flags, the C file of an ffi_ example
+# (link_inputs), and the libraries an `@link` asked for (`; ubel-link: name` lines at the top of the IR). GNU ld
+# resolves a library only against what it has already seen, so none of those may stand before the sources.
+link_inputs=()
 build_native() {
-  local ll="$1" exe="$2"; shift 2
-  "$CLANG" "$@" "${extra[@]}" -Wno-override-module -I "$here/runtime" \
-    "$ll" "$here/runtime/ubel_rt.c" "$here/runtime/ubel_main.c" -o "$exe" -lm 2>"$exe.build.log"
+  local ll="$1" exe="$2" libs; shift 2
+  libs="$(sed -n 's|^; ubel-link: *|-l|p' "$ll")"
+  # shellcheck disable=SC2086
+  "$CLANG" "$@" -Wno-override-module -I "$here/runtime" \
+    "$ll" "$here/runtime/ubel_rt.c" "$here/runtime/ubel_main.c" \
+    "${extra[@]}" ${link_inputs[@]+"${link_inputs[@]}"} -o "$exe" $libs -lm 2>"$exe.build.log"
 }
 
 pass=0; fail=0; skipped_san=0
@@ -200,6 +211,45 @@ for src in "$here"/examples/*.ubl "$here/../../examples/arena_demo/ast_builder.u
         else
           ok "$name" "refused: $(grep -m1 'not supported yet' "$out/$name.err" | sed 's/^ *//')"
         fi
+      fi
+      continue
+      ;;
+  esac
+
+  # ffi_ examples (docs/FFI_DESIGN.md): no interpreter run, the expected output is in the file, and the C file next to
+  # it is built into the program.
+  case "$name" in
+    ffi_*)
+      csrc="${src%.ubl}.c"
+      link_inputs=()
+      if [ -f "$csrc" ]; then link_inputs=("$csrc"); fi
+      sed -n -e 's|^// out: ||p' -e 's|^// out:$||p' "$src" > "$out/$name.expected"
+      if ! "$bin" emit "$src" -o "$ll" 2>"$out/$name.err"; then
+        bad "$name" "emit failed: $(head -n 3 "$out/$name.err" | tr '\n' ' ')"
+        link_inputs=(); continue
+      fi
+      variants=("O0:-O0" "O2:-O2")
+      [ "$have_san" -eq 1 ] && variants+=("san:-O1 ${san_flags[*]}")
+      all_ok=1; detail=""
+      for v in "${variants[@]}"; do
+        tag="${v%%:*}"; flags="${v#*:}"
+        # shellcheck disable=SC2086
+        if ! build_native "$ll" "$out/$name.$tag" $flags; then
+          all_ok=0; detail="native build ($tag) failed: $(head -n 3 "$out/$name.$tag.build.log" | tr '\n' ' ')"; break
+        fi
+        UBEL_CHECK_LEAKS=1 run_timeout "$out/$name.$tag" >"$out/$name.$tag.actual" 2>"$out/$name.$tag.run.err"; st=$?
+        if [ "$st" -ne 0 ]; then
+          all_ok=0; detail="native run ($tag) exited $st: $(head -n 2 "$out/$name.$tag.run.err" | tr '\n' ' ')"; break
+        fi
+        if ! diff -q "$out/$name.expected" "$out/$name.$tag.actual" >/dev/null; then
+          all_ok=0; detail="output differs from the // out: lines ($tag): $(diff "$out/$name.expected" "$out/$name.$tag.actual" | head -n 4 | tr '\n' ' ')"; break
+        fi
+      done
+      link_inputs=()
+      if [ "$all_ok" -eq 1 ]; then
+        ok "$name" "prints the // out: lines at -O0, -O2$([ "$have_san" -eq 1 ] && echo ', ASan+UBSan')$([ -f "$csrc" ] && echo ", with $(basename "$csrc")")"
+      else
+        bad "$name" "$detail"
       fi
       continue
       ;;

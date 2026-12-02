@@ -1,0 +1,17 @@
+// `@link("name")` on an extern becomes `-l<name>` after the sources (docs/FFI_DESIGN.md, D23), in declaration order
+// and once per name, however many externs ask for it. `c` and `m` are on every platform this builds on, so this
+// pins the attribute and its place on the command line, not a particular library (the static-library case is a
+// Rust test: crates/ubel_llvm/tests/ffi_link.rs).
+// out: 3 5
+@link("c")
+extern fn llabs(x: i64) i64
+@link("m")
+extern fn hypot(x: f64, y: f64) f64
+@link("m")
+safe extern fn fabs(x: f64) f64
+
+fn main() void {
+    let a = unsafe { llabs(-3) }
+    let b = unsafe { hypot(3.0 as f64, 4.0 as f64) }
+    println(a, b)
+}

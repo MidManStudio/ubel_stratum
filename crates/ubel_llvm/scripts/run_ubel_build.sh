@@ -12,6 +12,8 @@
 #   1. The supported programs: crates/ubel_llvm/examples/NN_*.ubl, the fail_*.ubl ones, and the target program
 #      examples/arena_demo/ast_builder.ubl. `ubel build` must succeed, and the program it makes must print exactly
 #      what `ubel run` (the interpreter) prints. A fail_*.ubl program must fail in both, with the same output before.
+#   1b. The FFI programs (crates/ubel_llvm/examples/ffi_*.ubl, docs/FFI_DESIGN.md): `ubel build` with the sibling .c file
+#      after `--`, and the program must print the `// out:` lines of the example (the interpreter refuses externs).
 #   2. The programs that are refused on purpose (crates/ubel_llvm/examples/u_*.ubl): `ubel build` must exit 1, print
 #      the message of their `// expect-refusal:` line, and write no executable.
 #   3. The fixture corpus (tests/fixtures), a robustness sweep, nothing is run: every err_* fixture must exit 1 and
@@ -113,6 +115,33 @@ for f in "$root"/crates/ubel_llvm/examples/[0-9]*.ubl "$root"/crates/ubel_llvm/e
   fi
 done
 
+# ---- 1b. the FFI programs ---------------------------------------------------------------------------------------
+g1b=0
+for f in "$root"/crates/ubel_llvm/examples/ffi_*.ubl; do
+  [ -f "$f" ] || continue
+  g1b=$((g1b + 1))
+  name="$(basename "$f" .ubl)"
+  exe="$out/$name"
+  csrc="${f%.ubl}.c"
+  c_arg=()
+  if [ -f "$csrc" ]; then c_arg=("$csrc"); fi
+  sed -n -e 's|^// out: ||p' -e 's|^// out:$||p' "$f" >"$exe.expected"
+  if ! "$ubel" build "$f" -o "$exe" -O "$opt" ${cc[@]+"${cc[@]}"} -- ${extra[@]+"${extra[@]}"} ${c_arg[@]+"${c_arg[@]}"} \
+      >"$exe.build.out" 2>"$exe.build.err"; then
+    record ffi "$name" FAIL "ubel build failed: $(first_line "$exe.build.err")"
+    continue
+  fi
+  UBEL_CHECK_LEAKS=1 run_timeout "$exe" >"$exe.actual" 2>"$exe.run.err"
+  nstat=$?
+  if [ "$nstat" -ne 0 ]; then
+    record ffi "$name" FAIL "the native program exited with status $nstat: $(first_line "$exe.run.err")"
+  elif ! cmp -s "$exe.expected" "$exe.actual"; then
+    record ffi "$name" FAIL "output differs from the // out: lines: $(diff "$exe.expected" "$exe.actual" | head -n 3 | LC_ALL=C tr -c '[:print:]' '?' | cut -c1-140)"
+  else
+    record ffi "$name" PASS "prints the // out: lines"
+  fi
+done
+
 # ---- 2. refusals that are on purpose -----------------------------------------------------------------------------
 g2=0
 for f in "$root"/crates/ubel_llvm/examples/u_*.ubl; do
@@ -187,6 +216,7 @@ elapsed=$(($(date +%s) - started))
   echo "| Group | Result |"
   echo "|---|---|"
   echo "| supported programs against \`ubel run\` | $g1 checked |"
+  echo "| FFI programs (the C file after \`--\`) | $g1b checked |"
   echo "| refusals that are on purpose | $g2 checked |"
   echo "| fixtures | $g3_err err_ rejected, $g3_built ok_ built, $g3_refused ok_ refused |"
   echo

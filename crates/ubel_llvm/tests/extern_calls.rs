@@ -285,11 +285,12 @@ fn libc_and_libm_functions_build_and_run() {
     }
     let scratch = Scratch::new("libc");
     let src = program(
-        "extern fn labs(x: i64) i64\nextern fn toupper(c: i32) i32\nextern fn fabs(x: double) double\nsafe extern fn sqrtf(x: float) float\n\
+        "extern fn llabs(x: i64) i64\nextern fn toupper(c: i32) i32\nextern fn fabs(x: double) double\nsafe extern fn sqrtf(x: float) float\n\
          extern fn hypot(x: f64, y: f64) f64",
-        "    let a = unsafe { labs(-3) }\n    let b = unsafe { toupper(97) }\n    let c = unsafe { fabs(-2.5) }\n    let d = sqrtf(16.0 as float)\n    let e = unsafe { hypot(3.0 as f64, 4.0 as f64) }\n    println(a, b, c, d, e)",
+        "    let a = unsafe { llabs(-3) }\n    let b = unsafe { toupper(97) }\n    let c = unsafe { fabs(-2.5) }\n    let d = sqrtf(16.0 as float)\n    let e = unsafe { hypot(3.0 as f64, 4.0 as f64) }\n    println(a, b, c, d, e)",
     );
-    // (cbrt(27.0) is not used: glibc returns 3.0000000000000004 for it, so it would test the C library.)
+    // (cbrt(27.0) is not used: glibc returns 3.0000000000000004 for it, so it would test the C library. `llabs`, not
+    // `labs`: `labs` takes a C `long`, which is 32 bits on a 32-bit host, so an `i64` declaration would be wrong there.)
     assert_eq!(build_and_run(&scratch, "libc", &src, &[]), "3 65 2.5 4 5\n");
 }
 

@@ -1,0 +1,49 @@
+// Every scalar type crosses the C boundary correctly (docs/FFI_DESIGN.md, step 3): narrow integers are extended by
+// the caller, `bool` is a byte, `float` and `double` keep their width, a `void` function runs for its effect. The
+// C side is ffi_01_scalars.c, built in the same clang run, so -m32 and the sanitizers apply to it too. The
+// interpreter refuses externs, so the expected output is written here: one `// out:` line per line printed.
+// out: -128
+// out: -100
+// out: 44
+// out: -600
+// out: -25536
+// out: 0
+// out: false
+// out: 6
+// out: 4294967295
+// out: 12000000000
+// out: 2.5
+// out: 3.75
+// out: 7
+extern fn c_neg8(x: i8) i8
+extern fn c_add_u8(a: u8, b: u8) u8
+extern fn c_dbl16(x: i16) i16
+extern fn c_inc_u16(x: u16) u16
+extern fn c_not(b: bool) bool
+extern fn c_sum3(a: i32, b: i32, c: i32) i32
+extern fn c_umax() u32
+extern fn c_mul64(a: i64, b: i64) i64
+extern fn c_halve(x: float) float
+extern fn c_mix(a: double, b: float) double
+extern fn c_bump(by: i32) void
+extern fn c_counter() i32
+
+fn main() void {
+    unsafe {
+        println(c_neg8(-128))
+        println(c_neg8(100))
+        println(c_add_u8(200, 100))
+        println(c_dbl16(-300))
+        println(c_dbl16(20000))
+        println(c_inc_u16(65535))
+        println(c_not(true))
+        println(c_sum3(1, 2, 3))
+        println(c_umax())
+        println(c_mul64(3000000000, 4))
+        println(c_halve(5.0 as float))
+        println(c_mix(1.5, 2.25 as float))
+        c_bump(5)
+        c_bump(2)
+        println(c_counter())
+    }
+}
