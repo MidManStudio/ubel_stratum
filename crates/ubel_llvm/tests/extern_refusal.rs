@@ -1,26 +1,13 @@
-//! The native backend refuses `extern` declarations until the steps that compile them land
-//! (docs/FFI_DESIGN.md, steps 3 and 5). A body-less function must never be built as an ordinary function that
-//! traps when it is called, so the refusal is pinned here and not only by the `u_extern_*` examples (which the
-//! shell scripts sweep, but `cargo test` does not).
+//! What the native backend still refuses about `extern` (docs/FFI_DESIGN.md): extern types (step 5) and every
+//! signature type beyond the scalars of step 3 (slices 2 to 5). A body-less function must never be built as an
+//! ordinary function that traps when it is called, so the refusals are pinned here and not only by the `u_extern_*`
+//! examples (which the shell scripts sweep, but `cargo test` does not). What does compile is in `extern_calls.rs`.
 
 fn refusal(source: &str) -> String {
     match ubel_llvm::compile(source) {
-        Ok(_) => panic!("an extern declaration must not compile yet"),
+        Ok(_) => panic!("this extern declaration must not compile yet"),
         Err(e) => e.to_string(),
     }
-}
-
-#[test]
-fn an_extern_fn_is_refused_as_not_supported_yet() {
-    let msg = refusal("extern fn labs(x: i64) i64\n\nfn main() void {\n    let v = unsafe { labs(-3) }\n    println(v)\n}\n");
-    assert!(msg.contains("not supported yet"), "{msg}");
-    assert!(msg.contains("extern functions"), "{msg}");
-}
-
-#[test]
-fn a_safe_extern_fn_is_refused_too() {
-    let msg = refusal("safe extern fn cbrt(x: f64) f64\n\nfn main() void {\n    println(1)\n}\n");
-    assert!(msg.contains("extern functions"), "{msg}");
 }
 
 #[test]
@@ -28,6 +15,28 @@ fn an_extern_type_is_refused_as_not_supported_yet() {
     let msg = refusal("extern type Counter\n\nfn main() void {\n    println(1)\n}\n");
     assert!(msg.contains("not supported yet"), "{msg}");
     assert!(msg.contains("extern types"), "{msg}");
+}
+
+#[test]
+fn a_string_in_an_extern_signature_is_refused() {
+    let msg = refusal("extern fn puts(s: string) i32\n\nfn main() void {\n    println(1)\n}\n");
+    assert!(msg.contains("not supported yet"), "{msg}");
+    assert!(msg.contains("in an extern signature"), "{msg}");
+}
+
+#[test]
+fn a_string_result_is_refused_too() {
+    let msg = refusal("extern fn getenv_like(n: i32) string\n\nfn main() void {\n    println(1)\n}\n");
+    assert!(msg.contains("in an extern signature"), "{msg}");
+}
+
+#[test]
+fn usize_and_isize_wait_for_step_4() {
+    for ty in ["usize", "isize"] {
+        let msg = refusal(&format!("extern fn f(x: {ty}) i32\n\nfn main() void {{\n    println(1)\n}}\n"));
+        assert!(msg.contains("`usize` and `isize` in an extern signature"), "{msg}");
+        assert!(msg.contains("pointer-width"), "{msg}");
+    }
 }
 
 #[test]

@@ -1,0 +1,11 @@
+// Not supported yet: an `unsafe { }` statement as the last statement of a function that gives a value. `ubel run`
+// returns its value; native code would fall off the end, so the backend refuses the shape. Write
+// `return unsafe { 3 }` instead.
+// expect-refusal: an `unsafe { }` statement as the last statement
+fn three() int {
+    unsafe { 3 }
+}
+
+fn main() void {
+    println(three())
+}

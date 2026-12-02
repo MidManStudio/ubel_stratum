@@ -1,0 +1,16 @@
+// tests/fixtures/ok_extern_float_spellings.ubl
+// D15, decision B: an extern signature may spell its floats `f32`/`f64` or `float`/`double`. `float` and `double`
+// mean the same width as in C, and a float literal is a `double`, so `cbrt(27.0)` needs no cast. `ubel run`
+// refuses this program (it has externs); `ubel build` compiles it.
+// Expected: sema OK.
+
+extern fn cbrt(x: double) double
+safe extern fn sqrtf(x: float) float
+extern fn hypot(x: f64, y: f64) f64
+
+fn main() void {
+    let a = unsafe { cbrt(27.0) }
+    let b = sqrtf(16.0 as float)
+    let c = unsafe { hypot(3.0 as f64, 4.0 as f64) }
+    println(a, b, c)
+}

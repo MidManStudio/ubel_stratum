@@ -1,7 +1,15 @@
-// Not supported yet: `unsafe { }` in expression position (docs/FFI_DESIGN.md, D19). It parses, passes sema and runs
-// under `ubel run`; the native backend refuses it until step 3 gives an unsafe block a meaning there.
-// expect-refusal: `unsafe` expressions
+// Not supported yet: an `unsafe { }` expression that returns before it gives its value (docs/FFI_DESIGN.md, D19). It
+// parses, passes sema and runs under `ubel run`; the native backend refuses the shape. An unsafe expression that ends
+// in a value compiles (see 61_unsafe_blocks.ubl).
+// expect-refusal: returns before its value
+fn f(x: int) int {
+    let a = unsafe {
+        return 5
+        x
+    }
+    return a
+}
+
 fn main() void {
-    let a = unsafe { 1 + 2 }
-    println(a)
+    println(f(1))
 }

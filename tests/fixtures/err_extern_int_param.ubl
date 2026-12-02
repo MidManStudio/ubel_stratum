@@ -1,0 +1,10 @@
+// tests/fixtures/err_extern_int_param.ubl
+// D15 (docs/FFI_DESIGN.md): an extern signature spells integers by width. `int` is refused, with the spelling to
+// write instead: Ubel's int is 64-bit and a C int is 32-bit, so the name alone cannot say which is meant.
+// Expected: parse FAIL (PARSE-004 once).
+
+extern fn abs(x: int) i32
+
+fn main() void {
+    println(1)
+}

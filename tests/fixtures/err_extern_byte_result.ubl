@@ -1,0 +1,10 @@
+// tests/fixtures/err_extern_byte_result.ubl
+// D15: the result type is checked like a parameter type. `byte` could be signed or unsigned, so it is refused;
+// write `i8` or `u8`.
+// Expected: parse FAIL (PARSE-004 once).
+
+extern fn next_byte(x: i32) byte
+
+fn main() void {
+    println(1)
+}

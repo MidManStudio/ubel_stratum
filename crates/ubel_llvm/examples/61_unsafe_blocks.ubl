@@ -1,0 +1,22 @@
+// `unsafe { }` without externs behaves like a block (docs/FFI_DESIGN.md, D19): as a statement, as a value, with its
+// bindings scoped to the block, nested, and as a function's value through `return`. The native program must print
+// exactly what `ubel run` prints.
+fn square(x: int) int {
+    return unsafe { x * x }
+}
+
+fn main() void {
+    let t = 1
+    let a = unsafe {
+        let t = 10
+        t + 1
+    }
+    println(t, a)
+    unsafe { println("in a statement") }
+    let b = unsafe {
+        unsafe { println("nested statement") }
+        square(4) + 1
+    }
+    println(b)
+    println(square(5), unsafe { square(2) })
+}

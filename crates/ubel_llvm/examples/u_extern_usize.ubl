@@ -1,0 +1,8 @@
+// Not supported yet: `usize` in an extern signature (docs/FFI_DESIGN.md, step 4 makes it pointer-width). The front
+// end accepts it; the native backend refuses it until the width is the target's.
+// expect-refusal: `usize` and `isize` in an extern signature
+extern fn count_things(n: usize) usize
+
+fn main() void {
+    println(1)
+}
