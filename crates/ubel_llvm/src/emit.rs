@@ -500,6 +500,7 @@ fn emit_pass(program: &Program, ctx: &SemaContext, needs: &BTreeSet<String>) -> 
     let mut e = Emitter::new(ctx, needs.clone());
     e.collect_structs(program)?;
     let mut ext_lines: HashMap<String, String> = HashMap::new();
+    let mut libs: Vec<String> = Vec::new();
 
     // The front end injects the prelude (Ordering, Hasher and the core traits) as ordinary items with
     // synthetic spans. Programs that do not use it should not be refused because of it.
@@ -521,6 +522,24 @@ fn emit_pass(program: &Program, ctx: &SemaContext, needs: &BTreeSet<String>) -> 
                         }
                     }
                     e.decls.insert(line);
+                }
+                for a in f.attributes.iter().filter(|a| a.name == "link") {
+                    if sig.ext.is_none() {
+                        return Err(CompileError::at(a.span, "`@link` can only be written on an `extern fn`"));
+                    }
+                    let lib = match a.args {
+                        [ubel_stratum::ast::common::AttrArg::Str(s)] => s.to_string(),
+                        _ => return Err(CompileError::at(a.span, "`@link` takes one string, the name of the library to link")),
+                    };
+                    if !crate::driver::is_lib_name(&lib) {
+                        return Err(CompileError::at(
+                            a.span,
+                            format!("`{lib}` is not a library name (letters, digits and `_ . + -`, not starting with `-`)"),
+                        ));
+                    }
+                    if !libs.contains(&lib) {
+                        libs.push(lib);
+                    }
                 }
                 e.sigs.insert(f.name.to_string(), sig);
             }
@@ -545,7 +564,14 @@ fn emit_pass(program: &Program, ctx: &SemaContext, needs: &BTreeSet<String>) -> 
         }
     }
     let found = std::mem::take(&mut e.discovered);
-    Ok((e.finish(), found))
+    let mut ir = String::new();
+    for lib in &libs {
+        ir.push_str("; ubel-link: ");
+        ir.push_str(lib);
+        ir.push(char::from(10u8)); // a newline
+    }
+    ir.push_str(&e.finish());
+    Ok((ir, found))
 }
 
 impl<'a> Emitter<'a> {

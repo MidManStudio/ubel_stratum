@@ -424,6 +424,23 @@ pub fn default_output(source_path: &Path) -> PathBuf {
     PathBuf::from(name)
 }
 
+/// The libraries `@link` asked for (docs/FFI_DESIGN.md, D23), in the order the module lists them: `; ubel-link: name`
+/// lines in the comment block at the top of the IR, written by the emitter. Each becomes `-l<name>` after the sources.
+/// A name that is not a plain library name is dropped, so a module the emitter did not make cannot add a flag.
+pub fn link_libs(ir: &str) -> Vec<String> {
+    ir.lines()
+        .take_while(|l| l.starts_with(';'))
+        .filter_map(|l| l.strip_prefix("; ubel-link: "))
+        .map(|s| s.trim().to_string())
+        .filter(|s| is_lib_name(s))
+        .collect()
+}
+
+/// A library name for `-l`: letters, digits and `_ . + -`, not starting with `-`.
+pub fn is_lib_name(s: &str) -> bool {
+    !s.is_empty() && !s.starts_with('-') && s.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '+' | '-'))
+}
+
 /// Compile Ubel source to an executable. Front end and emitter errors are reported before the
 /// compiler is looked for, so a program that is wrong is never blamed on a missing clang.
 pub fn build(source: &str, opts: &BuildOptions) -> Result<BuildOutput, BuildError> {
@@ -461,16 +478,23 @@ pub fn build_ir(ir: &str, opts: &BuildOptions) -> Result<BuildOutput, BuildError
 
     // The same command line the equivalence suite uses (scripts/run_equiv.sh).
     let mut args: Vec<OsString> = vec![opts.opt.flag().into()];
-    args.extend(opts.extra_flags.iter().map(OsString::from));
     args.push("-Wno-override-module".into());
     args.push("-I".into());
     args.push(tmp.path.clone().into());
     args.push(ll.into());
     args.push(tmp.path.join("ubel_rt.c").into());
     args.push(tmp.path.join("ubel_main.c").into());
+    // D23 (docs/FFI_DESIGN.md): the `--` arguments come after the sources. GNU ld resolves a library only against
+    // what it has already seen, so `foo.a` or `-lfoo` before the sources fails with an undefined reference; flags
+    // such as `-m32` and the sanitizers do not care where they stand.
+    args.extend(opts.extra_flags.iter().map(OsString::from));
     args.push("-o".into());
     args.push(opts.output.clone().into());
-    // After the sources that need it: `frem` and some of the math intrinsics are calls into the math library.
+    // The libraries `@link` asked for, in declaration order, then the math library, last because a library may need
+    // it: `frem` and some of the math intrinsics are calls into it.
+    for lib in link_libs(ir) {
+        args.push(format!("-l{lib}").into());
+    }
     args.push("-lm".into());
 
     let mut command = display_arg(compiler.path.as_os_str());

@@ -62,7 +62,7 @@ extern_type = attrs [ "pub" ] "extern" "type" name
 | D20 | `ubel run` refuses an extern program before running anything | step 1 |
 | D21 | Opaque handles are declared with `extern type` | parser step 1, lowering step 5 |
 | D22 | `T?` may be NULL; a plain `T` traps on a NULL return | step 5 |
-| D23 | `--` arguments move after the sources; `@link("name")` becomes `-l<name>` | step 3b |
+| D23 | `--` arguments move after the sources; `@link("name")` becomes `-l<name>` | step 3b (built) |
 | D24 | Tests and demo: Rust tests, an `ffi_` example category, a real-engine demo workflow | steps 3 to 6 |
 
 ### D13. The form of the keyword
@@ -216,7 +216,7 @@ Each step is applied before the next is started, and each is verified on a fresh
 | 1 | The `extern` token (core lexer), the parser (`extern fn`, `safe extern fn`, `extern type`), the markers, the `ubel run` refusal, the emitter refusals, fixtures, tests, this document | **delivered in chat 11** |
 | 2 | Sema: the unsafe rule (`needs_unsafe`, the depth counter, `ExprKind::Unsafe`, TIER-018) with fixtures and tests | **delivered in chat 12** |
 | 3 | The emitter (step 3a): scalar externs compiled (`declare`, sign and zero extension at the declaration and at every call, `@link_name`, the D14 rules, the D15 spellings in the parser, `unsafe` as a statement and as an expression), the Rust tests | **delivered in chat 12** |
-| 3b | The driver: `--` arguments after the sources, `@link("name")` to `-l`, the `ffi_` example category with sibling C files | not started |
+| 3b | The driver (step 3b): the `--` arguments after the sources, `@link("name")` to `-l`, the `ffi_` example category with sibling C files and `// out:` lines | **delivered in chat 12** |
 | 4 | Pointer width: the clang query, `--ptr-bits`, `usize` and `isize` in the emitter, `-m32` tests, the example 35 text | not started |
 | 5 | Handles: `extern type` lowering, `T?` NULL | not started |
 | 6 | The demo workflow: the real `mid-ecs` world lifecycle | not started |
@@ -300,4 +300,43 @@ beyond `run_equiv.sh` (step 2 touches no code generation), the GC stress and the
 See the Log entry in `docs/LLVM_POC.md` for the numbers. What was **not** verified: GC stress with ASan and langbench
 (programs without externs emit the same IR), the new build-and-run tests at `-m32` or on ARM (they use the host width),
 a Rust other than 1.85, `lsp` and `wasm_playground`, and the editor grammars.
+
+## 12. Step 3b: linking (provisional)
+
+- **The protocol between the emitter and the driver.** For each `@link("name")` on an extern the emitter writes a line
+  `; ubel-link: name` at the very top of the IR, once per name, in declaration order. The driver reads only that leading
+  comment block (`driver::link_libs`), so a string in the program can never be taken for one, and turns each name into
+  `-l<name>`. A name is letters, digits and `_ . + -`, not starting with `-` (`driver::is_lib_name`): the emitter reports
+  anything else as an error, and the driver drops it, so IR that did not come from the emitter cannot add a flag. A
+  `.ll` made by `ubel-llvm emit` carries the lines too, so building it by hand shows what to link.
+- **Checks.** `@link` is valid on an `extern fn` only, takes exactly one string, and may be repeated on one extern.
+- **The command line.** Sources (`program.ll` and the runtime), then the user's `--` arguments, then `-o`, then one
+  `-l<name>` per `@link`, then `-lm` (last, because a library may need it). `-L` has no attribute: it stays an argument
+  after `--`. Before 3b the `--` arguments stood before the sources, where GNU ld rejects a library or archive (verified
+  with gcc and ld 2.42 in step 1; now through `ubel build`, by a test with a real static library). lld and ld64 accept any
+  order, so the fix shows only on GNU ld.
+- **The `ffi_` category.** `crates/ubel_llvm/examples/ffi_NN_name.ubl` is a program with externs. The interpreter refuses
+  those, so the expected output is written in the file, one `// out: <text>` line per line printed (`// out:` alone is an
+  empty line), and the C side is the sibling `ffi_NN_name.c`, if any, passed to clang after the sources: `-m32`, the
+  sanitizers and the GC stress setting apply to it too. `run_equiv.sh` builds each at -O0, -O2 and under ASan and UBSan;
+  `run_ubel_build.sh` builds each with the real `ubel build ... -- file.c`. There are three: `ffi_01_scalars` (every scalar
+  type across the boundary, with a C file), `ffi_02_libc` (libc and libm, no C file) and `ffi_03_link` (`@link`).
+- **What no example pins.** `c` and `m` are linked by default, so on a stock toolchain `ffi_03_link` cannot fail for want
+  of `-lc` or `-lm`: it pins that the attribute is accepted and the lines are read. The `$libs` expansion in
+  `run_equiv.sh` is therefore not proven by any example; the driver's is, by `ffi_link.rs`, which builds a static library
+  and links it through `@link` and `-L`, and also as `libffilink.a` after `--`.
+- **Found by the `-m32` run.** `labs` takes a C `long`, which is 32 bits at `-m32`, so declaring it `(x: i64) i64` is wrong
+  there: the call passed two words, the C function read one, and the program printed `-12884901885`. `llabs` takes a
+  `long long`, 64 bits on every target, and the examples and the run test use it. An extern signature states the C ABI
+  width and Ubel cannot check it; `long` and `unsigned long` have no Ubel name that follows the target (D15 refuses
+  `long` and `ulong` because they would claim a width). Whether to add target-following aliases for C's `long` and
+  `size_t` is open and comes up again with `usize` in step 4.
+- **Not in 3b.** Static or dynamic kinds for `@link` (D23 says none), a way to say where a library is, pointers and
+  strings (slices 2 to 5), `usize` (step 4).
+
+## 13. Verification of step 3b
+
+See the Log entry in `docs/LLVM_POC.md` for the numbers. What was **not** verified: macOS, lld and ld64 (any order
+works there, so the ordering fix is untested on them), GC stress with ASan and langbench, ARM, the new build tests at
+`-m32`, a Rust other than 1.85, `lsp` and `wasm_playground`, and the editor grammars.
 

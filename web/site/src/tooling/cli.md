@@ -137,7 +137,8 @@ message instead of being compiled wrongly.
 ```text
 ubel build prog.ubl                 # writes ./prog
 ubel build prog.ubl -o out/prog -O3
-ubel build prog.ubl -- -m32         # everything after -- goes to clang
+ubel build prog.ubl -- -m32         # everything after -- goes to clang, after the sources
+ubel build prog.ubl -- helpers.c    # a C file, an object or a libfoo.a for an `extern fn`
 ```
 
 | Option | Meaning |
