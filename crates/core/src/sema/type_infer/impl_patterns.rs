@@ -159,7 +159,7 @@ impl<'a> InferCtx<'a> {
             | SemaType::Unique(e) | SemaType::Shared(e) | SemaType::SyncShared(e) => vec![*e],
             SemaType::Dictionary(k, v) => vec![*k, *v],
             SemaType::Tuple(ts) => ts.clone(),
-            SemaType::Dyn { args, .. } => args.clone(),
+            SemaType::Dyn { args, .. } | SemaType::Sync { args, .. } => args.clone(),
             SemaType::Array { elem, .. } => vec![*elem],
             SemaType::ArenaRef { inner, .. } | SemaType::PoolRef { inner, .. }
             | SemaType::OwnedRef { inner, .. } | SemaType::Reference { inner, .. } => vec![*inner],

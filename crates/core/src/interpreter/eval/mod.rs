@@ -14,6 +14,7 @@ pub mod user_ops;
 pub mod spawn;
 pub mod display;
 pub mod sync_ops;
+pub mod sync_prims;
 
 #[cfg(test)]
 mod tests;

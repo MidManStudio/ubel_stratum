@@ -93,6 +93,16 @@ look through `Unique`, `Shared` and `SyncShared`. `sema/type_infer/sync_shared.r
 functions and checks `Send` (`TYPE-148`). `crates/rd_parser/tests/sync_shared.rs` covers it, and
 `sync_cell.rs` has unit tests of the lock.
 
+`interpreter/park.rs` (AS5a) is how a thread waits: `attach` gives a thread the executor of the run
+(`run_main_with_pool` does it for each worker and for `main`), `park_until` waits through it, and `wake`
+tells its waiters that something changed. A thread with no executor polls with `yield_now`. `SyncCell` is
+the first user: it counts its waiters, parks on `owner == 0`, and wakes after it lets the lock go.
+`interpreter/sync_prim.rs` holds `SyncObject`, the one thing a `Value::Sync` points at, and `AtomicCell`,
+whose value is the canonical bits of one `AtomicU64`. `interpreter/eval/sync_prims.rs` runs `Atomic.new`
+and the methods of an atomic, and checks the `MemoryOrder`. `sema/type_infer/atomics.rs` types them
+(`TYPE-149`, `TYPE-150`) and `SemaType::Sync { kind, args }` is the type. `crates/rd_parser/tests/atomics.rs`
+covers it, and `sync_prim.rs` and `park.rs` have unit tests.
+
 **Tests:** `sema/tests.rs`,
 `test_sema_discard_param_type_is_enforced_at_call_site`.
 
@@ -1303,7 +1313,7 @@ fixtures. It is cumulative on the confirmed-bugs delivery. Same discipline:
 every line it wrote was checked for em dashes and first or second person.
 
 **Decisions (traits, slice S2a part 1):**
-- `ubel_stratum_rd::prelude` holds the prelude as Ubel source (`Ordering`,
+- `ubel_stratum_rd::prelude` holds the prelude as Ubel source (`Ordering`, `MemoryOrder`,
   `PartialEq`, `Eq`, `PartialOrd`, `Ord`, `Clone`). `parse()` calls
   `prelude::inject`, which parses it with every token span shifted past
   `PRELUDE_SPAN_START` (`Span::is_prelude`) and puts its items in front of the

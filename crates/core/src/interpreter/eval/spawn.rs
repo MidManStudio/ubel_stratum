@@ -22,6 +22,7 @@ use crate::ast::literals::{IntSuffix, InterpolationPart, Literal};
 use crate::ast::root::{Item, Program};
 use crate::ast::visitor::{walk_expr, AstVisitor};
 use crate::builtins::global::io::{attach_capture_sink, detach_capture_sink, share_capture_sink};
+use crate::interpreter::park;
 use crate::interpreter::env::Environment;
 use crate::interpreter::executor::{DefaultExecutor, Executor, Lend};
 use crate::interpreter::pool::{Outcome, PoolShared, SendFn, SendTask, TaskHook, TaskSlot};
@@ -324,18 +325,23 @@ impl<'ast> Interpreter<'ast> {
 
         let worker = |_index: usize| {
             attach_capture_sink(sink.clone());
+            park::attach(exec.clone());
             let mut interp = Interpreter::<'ast>::new_detached();
             interp.prepare_worker(program, &setup, shared.clone());
             interp.worker_loop(&shared);
-            // The thread may be one the host keeps: leave no capture buffer attached to it.
+            // The thread may be one the host keeps: leave no capture buffer and no executor
+            // attached to it.
+            park::detach();
             attach_capture_sink(None);
         };
         let stop = || shared.shut_down();
         let mut main_result: Option<Result<(), String>> = None;
         let mut main = || {
+            park::attach(exec.clone());
             self.pool = Some(shared.clone());
             main_result = Some(self.run_main());
             self.pool = None;
+            park::detach();
         };
 
         let started = exec.run(Lend::new(workers, &worker, &mut main, &stop));

@@ -15,7 +15,7 @@
 //! - A tuple, an array, an optional, a fallible, a `List`, `Set`, `Queue`, `Stack`, `InlineList` or
 //!   `Dictionary`: the one it is made of, when every part has it.
 //! - `Unique<T>`: what `T` is. `SyncShared<T>`: both, when `T` is `Send` (the lock is what makes
-//!   sharing it safe).
+//!   sharing it safe). A built-in sync type (`Atomic<T>`, AS5): both, when what it holds is `Send`.
 //! - A function declared in the program: both. A closure, or a function held in a parameter or a
 //!   mutable variable: neither (the type of a declared function says which it is, AS4b).
 //! - `Shared<T>`, a reference, a borrowed view, a `Pool`, a `Handle`, a `Linqerizer` and a task:
@@ -56,6 +56,9 @@ impl<'a> InferCtx<'a> {
             SemaType::Function { declared, .. } => Some(declared),
             // A lock serialises every access, so sharing a `SyncShared<T>` needs only `T: Send`.
             SemaType::SyncShared(t) => self.marker_status("Send", t),
+            // A built-in sync object (`Atomic`, AS5) is shared on purpose and does its own locking, so
+            // sharing it needs only what it holds to be `Send`.
+            SemaType::Sync { args, .. } => self.marker_all("Send", &args),
             SemaType::Param(_) => {
                 let marker = self.marker_defs.get(name).copied();
                 Some(marker.is_some_and(|d| self.current_bounds.get(&ty)

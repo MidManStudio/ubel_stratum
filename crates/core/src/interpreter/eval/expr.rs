@@ -1305,6 +1305,11 @@ fn eval_call_with_receiver<'ast>(
             let args = eval_args(interp, raw_args)?;
             return interp.sync_namespace_call(method_name, args);
         }
+        // `Atomic.new(v)` (AS5a): the other built-in sync objects follow in AS5.
+        if canon_name == "Atomic" {
+            let args = eval_args(interp, raw_args)?;
+            return interp.sync_prim_namespace_call("Atomic", method_name, args);
+        }
         if canon_name == "Pool" && method_name == "new" {
             let cap = interp.pool_capacity_stack.last().copied().ok_or_else(|| {
                 Signal::Panic(
@@ -1676,6 +1681,7 @@ fn eval_method_call(
             let inner_val = (**inner).clone();
             return eval_method_call(interp, inner_val, method_name, args);
         }
+        Value::Sync(obj) => return interp.sync_object_method(obj, method_name, args),
         Value::SyncShared(cell) => {
             // A call that did not come through `eval_call_with_receiver` (an optional chain, a
             // trait call): still one locked step.

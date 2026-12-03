@@ -123,7 +123,7 @@ use crate::sema::sema_context::SemaContext;
 use crate::sema::tier_check;
 use crate::ast::common::Visibility;
 use crate::sema::symbol_table::{DefId, DefKind};
-use crate::sema::type_table::{ArenaId, PoolId, SemaType, TypeId};
+use crate::sema::type_table::{ArenaId, PoolId, SemaType, SyncKind, TypeId};
 
 mod impl_patterns;
 mod dyn_trait;
@@ -131,6 +131,7 @@ mod builtin_ops;
 mod marker_traits;
 mod task_send;
 mod sync_shared;
+mod atomics;
 use self::impl_patterns::{ImplGuard, ImplPattern};
 use std::rc::Rc;
 
@@ -980,6 +981,10 @@ impl<'a> InferCtx<'a> {
                 let targs: Vec<TypeId> = targs.iter().map(|t| self.substitute(*t, args)).collect();
                 self.ctx.types.insert(SemaType::Dyn { trait_def, args: targs })
             }
+            SemaType::Sync { kind, args: targs } => {
+                let targs: Vec<TypeId> = targs.iter().map(|t| self.substitute(*t, args)).collect();
+                self.ctx.types.insert(SemaType::Sync { kind, args: targs })
+            }
             SemaType::GcRef(e) => { let e = self.substitute(e, args); self.ctx.types.insert(SemaType::GcRef(e)) }
             // InlineList/Linqerizer/Reference were missing here entirely
             // until now — same bug class as the `structurally_compatible`
@@ -1532,6 +1537,20 @@ impl<'a> InferCtx<'a> {
                 // this shadows it — same class of reserved-name collision
                 // as `get`/`set`/`where` being reserved tokens elsewhere
                 // in the language; not diagnosed as a name collision yet.
+                // A built-in sync type (`Atomic<T>`, AS5).
+                if let Some(kind) = SyncKind::from_name(root).filter(|_| path.len() == 1) {
+                    if arg_ids.len() != kind.arity() {
+                        self.errors.add_type_error(TypeError::GenericArgCountMismatch {
+                            type_name: root.to_string(),
+                            expected:  kind.arity(),
+                            found:     arg_ids.len(),
+                            span:      ty.span,
+                        });
+                        return self.unknown();
+                    }
+                    if kind == SyncKind::Atomic { self.check_atomic_element(arg_ids[0], ty.span); }
+                    return self.ctx.types.insert(SemaType::Sync { kind, args: arg_ids });
+                }
                 if path.len() == 1 && matches!(root, "Unique" | "Shared" | "SyncShared") {
                     if arg_ids.len() != 1 {
                         self.errors.add_type_error(TypeError::GenericArgCountMismatch {
@@ -5548,6 +5567,17 @@ impl<'a> InferCtx<'a> {
                     }
                 }
 
+                // AS5a, docs/ASYNC_SYNC_DESIGN.md: `Atomic.new(v)`. Valid in every tier.
+                if let ExprKind::Field { target, field } = callee.kind {
+                    if field == "new" {
+                        if let ExprKind::Ident(ns) = target.kind {
+                            if self.builtin_ns_name(target.span, ns) == "Atomic" {
+                                return self.infer_atomic_new(args, expr.span);
+                            }
+                        }
+                    }
+                }
+
                 // AS4c, docs/ASYNC_SYNC_DESIGN.md: `SyncShared.load(w)`, `.store(w, v)` and
                 // `.update(w, f)`. Valid in every tier.
                 if let ExprKind::Field { target, field } = callee.kind {
@@ -5697,6 +5727,17 @@ impl<'a> InferCtx<'a> {
                                 });
                             }
                             return inner;
+                        }
+                    }
+                }
+
+                // AS5: a method of a built-in sync type (`a.load()`, `a.fetch_add(1)`).
+                if let ExprKind::Field { target, field } = callee.kind {
+                    let receiver_ty = self.ctx.expr_type(target.span)
+                        .map(|ty| { let ty = self.default_if_int_lit(ty); self.apply(ty) });
+                    if let Some(rt) = receiver_ty {
+                        if let Some(result) = self.infer_sync_method(rt, field, args, expr.span) {
+                            return result;
                         }
                     }
                 }
@@ -6662,6 +6703,10 @@ impl<'a> InferCtx<'a> {
                 let args: Vec<TypeId> = args.iter().map(|t| self.zonk(*t, d)).collect();
                 self.ctx.types.insert(SemaType::Dyn { trait_def, args })
             }
+            SemaType::Sync { kind, args } => {
+                let args: Vec<TypeId> = args.iter().map(|t| self.zonk(*t, d)).collect();
+                self.ctx.types.insert(SemaType::Sync { kind, args })
+            }
             SemaType::Reference { mutable, lifetime, inner } => {
                 let inner = self.zonk(inner, d);
                 self.ctx.types.insert(SemaType::Reference { mutable, lifetime, inner })
@@ -7545,7 +7590,7 @@ impl<'a> InferCtx<'a> {
             SemaType::Dictionary(a, b) =>
                 self.count_ref_lifetime(a, name) + self.count_ref_lifetime(b, name),
             SemaType::Tuple(ts) => ts.iter().map(|t| self.count_ref_lifetime(*t, name)).sum(),
-            SemaType::Named { args, .. } | SemaType::Dyn { args, .. } =>
+            SemaType::Named { args, .. } | SemaType::Dyn { args, .. } | SemaType::Sync { args, .. } =>
                 args.iter().map(|t| self.count_ref_lifetime(*t, name)).sum(),
             SemaType::Function { params, return_type, .. } =>
                 params.iter().map(|t| self.count_ref_lifetime(*t, name)).sum::<usize>()
@@ -7578,7 +7623,7 @@ impl<'a> InferCtx<'a> {
             | SemaType::OwnedRef { inner: a, .. } => self.can_carry_ref(a, seen),
             SemaType::Dictionary(a, b) =>
                 self.can_carry_ref(a, seen) || self.can_carry_ref(b, seen),
-            SemaType::Tuple(ts) => ts.iter().any(|t| self.can_carry_ref(*t, seen)),
+            SemaType::Tuple(ts) | SemaType::Sync { args: ts, .. } => ts.iter().any(|t| self.can_carry_ref(*t, seen)),
             SemaType::Named { def, args } => {
                 if args.iter().any(|t| self.can_carry_ref(*t, seen)) { return true; }
                 if !seen.insert(def) { return false; }
@@ -7938,6 +7983,20 @@ impl<'a> InferCtx<'a> {
         };
         if let Some((ta, aa, tb, ab)) = dyn_pair {
             if ta != tb || aa.len() != ab.len() { return false; }
+            for (x, y) in aa.iter().zip(ab.iter()) { self.unify(*x, *y, span); }
+            return true;
+        }
+
+        // `Atomic<A>` against `Atomic<B>`: the same kind, and the arguments unify.
+        let sync_pair: Option<(SyncKind, Vec<TypeId>, SyncKind, Vec<TypeId>)> = {
+            match (self.ctx.types.get(a), self.ctx.types.get(b)) {
+                (SemaType::Sync { kind: ka, args: aa }, SemaType::Sync { kind: kb, args: ab }) =>
+                    Some((*ka, aa.clone(), *kb, ab.clone())),
+                _ => None,
+            }
+        };
+        if let Some((ka, aa, kb, ab)) = sync_pair {
+            if ka != kb || aa.len() != ab.len() { return false; }
             for (x, y) in aa.iter().zip(ab.iter()) { self.unify(*x, *y, span); }
             return true;
         }

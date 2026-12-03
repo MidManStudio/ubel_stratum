@@ -330,11 +330,73 @@ fn main() void {
 ✗ runtime error: panic: this `SyncShared` is already locked by this task: code that runs under its lock (a method, an `update` closure, an operator) reached the same handle again
 ```
 
-A task that waits for a lock waits on the operating system, not on the pool, and the cost of an access
-grows with the size of what the cell holds. Two handles locked in opposite order by two tasks can still
+A task that waits for a lock waits through the executor of the run, which parks it and wakes it when the
+lock is let go, and the cost of an access grows with the size of what the cell holds. Two handles locked in opposite order by two tasks can still
 wait for each other.
 
-## The decided design (the async core, real threads and `SyncShared` are built, the lock types are not)
+### Atomic counters and flags
+
+An `Atomic<T>` is an integer of any width, or a `bool`, that tasks read and change without a lock of
+their own. A copy of the handle is the same atomic, so it can be given to every task, held by a struct
+or kept in a static. It is made with `Atomic.new(v)` in every tier, and anything that is not an integer
+or a `bool` is refused ([TYPE-149](../errors/type.md#type-149)).
+
+Its methods are on the handle, and the ones that change it give back the value from before:
+
+| Method | Does |
+|---|---|
+| `a.load()` | gives the value |
+| `a.store(v)` | puts `v` in |
+| `a.swap(v)` | puts `v` in, gives the value before |
+| `a.compare_exchange(expected, new)` | puts `new` in when the value is `expected`, and gives `true` when it did |
+| `a.fetch_add(v)`, `fetch_sub`, `fetch_min`, `fetch_max` | change it as the name says (integers) |
+| `a.fetch_and(v)`, `fetch_or`, `fetch_xor` | change it bit by bit (integers and `bool`) |
+
+A narrow width wraps where the plain integer does: a `u8` at 256, an `i8` at 128.
+
+Each method takes a `MemoryOrder` after its arguments if one is wanted: `Relaxed`, `Acquire`, `Release`,
+`AcqRel` or `SeqCst`. Leaving it out is `SeqCst`. The interpreter runs every ordering as `SeqCst`, which
+satisfies all of them, and checks that the one given suits the operation: a load has no `Release` or
+`AcqRel`, a store no `Acquire` or `AcqRel` ([TYPE-150](../errors/type.md#type-150)).
+
+<!-- ubel-test: run -->
+```ubel
+async fn count(a: Atomic<int>, k: int) Task<int> {
+    for i in 0 .. k {
+        a.fetch_add(1)
+    }
+    return k
+}
+
+fn main() void {
+    let a = Atomic.new(0)
+    let t1 = Task.spawn(count(a, 1000))
+    let t2 = Task.spawn(count(a, 1000))
+    t1.join()
+    t2.join()
+    println(a.load())
+}
+```
+
+```text
+2000
+```
+
+<!-- ubel-test: ok -->
+```ubel
+fn main() void {
+    let ready = Atomic.new(false)
+    ready.store(true, MemoryOrder.Release)
+    if ready.load(MemoryOrder.Acquire) {
+        println("ready")
+    }
+    let slot = Atomic.new(0)
+    let won = slot.compare_exchange(0, 1)
+    println(won)
+}
+```
+
+## The decided design (the async core, real threads, `SyncShared` and `Atomic` are built, the other lock types are not)
 
 The record is `docs/ASYNC_SYNC_DESIGN.md`. In brief, the decisions are:
 
@@ -361,6 +423,6 @@ The record is `docs/ASYNC_SYNC_DESIGN.md`. In brief, the decisions are:
 
 The async core, the `using` cleanup and tasks on real threads, on a pool an engine can replace, are built (see
 [Generics and traits](./generics-traits.md#cleanup-with-using-and-dispose) for `using`). Delivery
-continues with the lock types, condition variables, atomics and channels. The sharing rule (`Send`, `Sync`, the
+continues with `Mutex`, `RwLock` and their guards, channels, condition variables, semaphores and barriers. The sharing rule (`Send`, `Sync`, the
 `Task.spawn` check) and `SyncShared` are built. [Project Status](../project-status.md) tracks it, and this guide
 grows as those land.

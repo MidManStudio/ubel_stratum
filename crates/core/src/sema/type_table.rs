@@ -61,6 +61,39 @@ pub enum ScopeKind { Arena, Pool }
 ///
 /// Note: this is an owned, heap-allocated structure (not arena-allocated)
 /// because it lives in the `TypeTable` which outlives any individual AST.
+/// The built-in synchronisation types (docs/ASYNC_SYNC_DESIGN.md, AS5). They share one `SemaType`
+/// variant, `SemaType::Sync { kind, args }`, so that adding one (`Mutex`, `Channel`, `Barrier`...) in
+/// a later slice of AS5 adds a kind here and no new match arms across the checker.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum SyncKind {
+    /// `Atomic<T>`: an integer or a `bool` that threads read and change without a lock.
+    Atomic,
+}
+
+impl SyncKind {
+    /// The name the program writes.
+    pub fn name(self) -> &'static str {
+        match self {
+            SyncKind::Atomic => "Atomic",
+        }
+    }
+
+    /// How many type arguments the name takes: `Atomic<T>` takes one, `Barrier` takes none.
+    pub fn arity(self) -> usize {
+        match self {
+            SyncKind::Atomic => 1,
+        }
+    }
+
+    /// The kind that the written name stands for.
+    pub fn from_name(name: &str) -> Option<SyncKind> {
+        match name {
+            "Atomic" => Some(SyncKind::Atomic),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum SemaType {
     // ── Primitives ──────────────────────────────────────────────
@@ -228,6 +261,11 @@ pub enum SemaType {
     /// `ArenaRef` for.
     SyncShared(TypeId),
 
+    /// A built-in synchronisation type (AS5): `Atomic<T>` now; the locks, `Condvar`, `Semaphore`,
+    /// `Barrier` and `Channel` later. The handle is shared when it is cloned or sent to a task, so
+    /// every kind is `Send` and `Sync` as far as its contents are.
+    Sync { kind: SyncKind, args: Vec<TypeId> },
+
     // ── Function types ───────────────────────────────────────────
     Function {
         params:      Vec<TypeId>,
@@ -297,7 +335,7 @@ impl SemaType {
                     .or_else(|| table.get(*v).scope_ref_kind(table))
             }
             SemaType::Tuple(ts) => ts.iter().find_map(|t| table.get(*t).scope_ref_kind(table)),
-            SemaType::Dyn { args, .. } => {
+            SemaType::Dyn { args, .. } | SemaType::Sync { args, .. } => {
                 args.iter().find_map(|t| table.get(*t).scope_ref_kind(table))
             }
             SemaType::Named { args, .. } => {
@@ -444,6 +482,17 @@ impl SemaType {
                 format!("Shared<{}>", table.get(*t).display(table, symbols)),
             SemaType::SyncShared(t) =>
                 format!("SyncShared<{}>", table.get(*t).display(table, symbols)),
+            SemaType::Sync { kind, args } => {
+                if args.is_empty() {
+                    kind.name().to_string()
+                } else {
+                    format!(
+                        "{}<{}>",
+                        kind.name(),
+                        args.iter().map(|t| table.get(*t).display(table, symbols)).collect::<Vec<_>>().join(", "),
+                    )
+                }
+            }
 
             SemaType::Named { def, args } => {
                 let name = &symbols.lookup(*def).name;

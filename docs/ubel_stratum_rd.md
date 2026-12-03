@@ -739,7 +739,7 @@ hash, show and call their methods through a bound: the prelude is ordinary sourc
 program. `Dispose` (`fn dispose(self) void`) is the cleanup that a `using` block calls at the end of
 its block, and `tests/using_cleanup.rs` covers it. `Send` and `Sync` are marker traits with no methods, and
 `tests/send_sync_markers.rs` covers them. `tests/task_send.rs` covers the check that `Task.spawn`
-takes only a `Send` task (AS4b). `tests/sync_shared.rs` covers `SyncShared` and its lock (AS4c). `tests/prelude_traits.rs` (95 tests) covers what each kind of type
+takes only a `Send` task (AS4b). `tests/sync_shared.rs` covers `SyncShared` and its lock (AS4c). `tests/atomics.rs` covers `Atomic` and `MemoryOrder` (AS5a). `tests/prelude_traits.rs` (95 tests) covers what each kind of type
 satisfies, the methods, hashing, the `Dictionary` key requirement, the
 operators on a type parameter, hand-written impls and what calls them
 (operators, `contains`, dictionaries, `order_by`, `group_by`, derived

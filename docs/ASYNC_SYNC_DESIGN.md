@@ -92,6 +92,50 @@ those choices cost.
   cleaned up at the end, `fail` is accepted in a function that is not fallible (so a `dispose` can
   fail at run time), and the native backend reports `using` as unsupported.
 
+### AS5a decisions (2026-11-30)
+
+- Decided with the user (every recommendation accepted):
+  - The enum of memory orderings is `MemoryOrder`, with `Relaxed`, `Acquire`, `Release`, `AcqRel` and
+    `SeqCst`. The prelude's `Ordering` (`Less`, `Equal`, `Greater`) is taken.
+  - `a.compare_exchange(expected, new)` gives a `bool`, true when it swapped.
+  - After AS5a, the next slice is `Mutex`, `RwLock` and the guards.
+- Settled without a question:
+  - AS5 is delivered in slices, as AS3 and AS4 were. AS5a is the plumbing and the simplest primitive:
+    waiting through the executor and `Atomic<T>`. After AS5b (`Mutex`, `RwLock`, guards) the order is
+    `Channel`, then `Condvar`, `Semaphore` and `Barrier`, then the async-aware lock and timeouts. Only
+    AS5b was chosen by the user.
+  - One `SemaType::Sync { kind, args }` and one `Value::Sync(Arc<SyncObject>)` carry every built-in
+    synchronisation type. A later slice adds a `SyncKind` and a `SyncObject` variant and no new variant
+    of the two big enums, so the type checker and the interpreter gain no new match arms.
+  - Waiting goes through the executor (`interpreter/park.rs`). The executor of the run is attached to
+    each thread that runs Ubel code, the workers and the thread that runs `main`, and `park::park_until`
+    and `park::wake` reach it. A waiter raises the counter of the object it waits on before it looks at
+    the condition, and whoever changes the state reads the counter after the change, so a wake is
+    never missed and an object with no waiter costs a load. A thread with no executor (a program that
+    spawns nothing, a plain test) waits by yielding. A host that runs Ubel code on a thread it started
+    itself calls `park::attach` on it.
+  - The lock of a `SyncShared` is the first user: a contended lock parks the waiter, the holder clears
+    the owner, lets the lock go, and wakes when someone waits. This closes the deviation that AS4c
+    recorded. The same-handle check is still by thread.
+  - `Atomic<T>` holds an integer of any width or a `bool` (`TYPE-149` for anything else), in every
+    tier. The value is the bits of one `AtomicU64`, sign- or zero-extended, and every operation is one
+    sequentially consistent step, a read-modify-write being a `fetch_update`, so a narrow width is
+    atomic and wraps at its own size.
+  - The methods are on the handle: `load`, `store`, `swap`, `compare_exchange`, and `fetch_add`,
+    `fetch_sub`, `fetch_min`, `fetch_max`, `fetch_and`, `fetch_or`, `fetch_xor`, which give the value
+    before. A `bool` has the last three only. An atomic has no methods of the value it holds that could
+    be hidden, so these are methods and not calls on the namespace as `SyncShared.load` is.
+  - A `MemoryOrder` is an optional last argument, and leaving it out is `SeqCst`. The interpreter
+    runs every ordering as `SeqCst`, which satisfies all of them, and checks the one it is given: a
+    load has no `Release` or `AcqRel`, a store no `Acquire` or `AcqRel`. A written `MemoryOrder.X` is
+    `TYPE-150` when the compiler can see it, and a panic when the ordering came from a variable.
+  - A handle is shared when it is cloned, put in a struct or sent to a task, and equality and hashing
+    are by object. `Atomic<T>` is `Send` and `Sync`. A `SyncShared` whose contents hold an atomic hands
+    out copies that hold the same atomic.
+  - `MemoryOrder` is a prelude enum, so it is `Send` with no `impl`, and a program that declares its
+    own `MemoryOrder` keeps it.
+  - The messages of `TYPE-148` and `TYPE-149` show an integer literal that nothing has settled as `int`.
+
 ### AS4c decisions (2026-11-29)
 
 - Decided with the user:
@@ -133,10 +177,9 @@ those choices cost.
     `partial_cmp` orders the contents, taking one lock at a time. A static that holds a handle is one
     cell in every worker.
   - The cell records the thread that holds its lock, which is how a second lock by the same thread is
-    found. A lock taken by another thread waits on an OS mutex. That wait does not go through the
-    executor yet (AS5 moves it there with the other locks), so on a host that lends fibers a long
-    wait can hold a thread, and a fiber that parks while it holds a lock is reported as a second lock
-    by any other fiber on its thread.
+    found. Until AS5a a lock taken by another thread waited on an OS mutex; since AS5a it waits
+    through the executor (see "AS5a decisions"). A fiber that parks while it holds a lock is reported
+    as a second lock by any other fiber on its thread.
   - Printing a handle takes the lock without waiting for itself: a print under the lock shows
     `SyncShared(<locked>)`.
   - Indexing through `Unique`, `Shared` and `SyncShared` (sema already looked through them) works when
@@ -742,7 +785,7 @@ for traits.
 | **AS4a** | **Done 2026-11-24.** `Send` and `Sync` as prelude marker traits, `unsafe impl`, impls checked against the fields (`TYPE-145`, `TYPE-146`), the rules for built-in types. | AS3 |
 | **AS4b** | **Done 2026-11-27.** The `Task.spawn` check (`TYPE-147`): a task is sendable by where it was built, and a function of the program has a type of its own that is `Send`. | AS4a |
 | **AS4c** | **Done 2026-11-29.** A real `SyncShared`: an `Arc` of a lock around plain data, a lock for each access, `TIER-014` lifted for it, `TYPE-148` for what cannot go in, and field access through `Unique`, `Shared` and `SyncShared`. | AS4a |
-| **AS5** | The lock types, `Condvar`, `Semaphore`, `Barrier`, `Atomic`, `Channel`, parking through the executor, the guard rules and the async-aware lock. | AS1, AS3, AS4 |
+| **AS5** | Delivered in slices. **AS5a, done 2026-11-30:** parking through the executor and `Atomic` with `MemoryOrder`. Next: AS5b `Mutex`, `RwLock`, the guards and the guard rules; AS5c `Channel`; AS5d `Condvar`, `Semaphore`, `Barrier`; AS5e the async-aware lock and timeouts. | AS1, AS3, AS4 |
 | **AS6** | Scopes, cancellation, failure capture. | AS1, AS3, AS5 |
 | **AS7** | `async` methods in traits and boxed `dyn` calls. | AS2 |
 | **AS8** | Native backend items: thread-aware collector, coroutine lowering. Planned in the backend's own documents. | AS2 and the backend |

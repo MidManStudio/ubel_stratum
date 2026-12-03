@@ -45,6 +45,14 @@ pub const PRELUDE_SRC: &str = r#"enum Ordering {
     Greater,
 }
 
+enum MemoryOrder {
+    Relaxed,
+    Acquire,
+    Release,
+    AcqRel,
+    SeqCst,
+}
+
 @tier(low)
 trait PartialEq {
     fn eq(self, other: Self) bool
@@ -196,7 +204,7 @@ trait Hash: Eq {
 /// it depends on, so one pass over this list in `kept_names` reaches a
 /// fixpoint.
 const NAMES: &[&str] = &[
-    "Ordering", "PartialEq", "Eq", "PartialOrd", "Ord", "Clone", "Display", "Dispose", "Send", "Sync", "Iterator",
+    "Ordering", "MemoryOrder", "PartialEq", "Eq", "PartialOrd", "Ord", "Clone", "Display", "Dispose", "Send", "Sync", "Iterator",
     "Add", "Sub", "Mul", "Div", "Rem", "BitAnd", "BitOr", "BitXor", "Shl", "Shr", "Neg", "BitNot",
     "Index", "IndexSet",
     "Hasher", "Hash",
@@ -325,27 +333,27 @@ mod tests {
 
     #[test]
     fn nothing_declared_keeps_everything() {
-        assert_eq!(kept(&[]), vec!["Ordering", "PartialEq", "Eq", "PartialOrd", "Ord", "Clone", "Display", "Dispose", "Send", "Sync", "Iterator", "Add", "Sub", "Mul", "Div", "Rem", "BitAnd", "BitOr", "BitXor", "Shl", "Shr", "Neg", "BitNot", "Index", "IndexSet", "Hasher", "Hash"]);
+        assert_eq!(kept(&[]), vec!["Ordering", "MemoryOrder", "PartialEq", "Eq", "PartialOrd", "Ord", "Clone", "Display", "Dispose", "Send", "Sync", "Iterator", "Add", "Sub", "Mul", "Div", "Rem", "BitAnd", "BitOr", "BitXor", "Shl", "Shr", "Neg", "BitNot", "Index", "IndexSet", "Hasher", "Hash"]);
     }
 
     #[test]
     fn a_user_ordering_takes_the_ordering_traits_with_it() {
-        assert_eq!(kept(&["Ordering"]), vec!["PartialEq", "Eq", "Clone", "Display", "Dispose", "Send", "Sync", "Iterator", "Add", "Sub", "Mul", "Div", "Rem", "BitAnd", "BitOr", "BitXor", "Shl", "Shr", "Neg", "BitNot", "Index", "IndexSet", "Hasher", "Hash"]);
+        assert_eq!(kept(&["Ordering"]), vec!["MemoryOrder", "PartialEq", "Eq", "Clone", "Display", "Dispose", "Send", "Sync", "Iterator", "Add", "Sub", "Mul", "Div", "Rem", "BitAnd", "BitOr", "BitXor", "Shl", "Shr", "Neg", "BitNot", "Index", "IndexSet", "Hasher", "Hash"]);
     }
 
     #[test]
     fn a_user_partial_eq_takes_every_trait_built_on_it() {
-        assert_eq!(kept(&["PartialEq"]), vec!["Ordering", "Clone", "Display", "Dispose", "Send", "Sync", "Iterator", "Add", "Sub", "Mul", "Div", "Rem", "BitAnd", "BitOr", "BitXor", "Shl", "Shr", "Neg", "BitNot", "Index", "IndexSet", "Hasher"]);
+        assert_eq!(kept(&["PartialEq"]), vec!["Ordering", "MemoryOrder", "Clone", "Display", "Dispose", "Send", "Sync", "Iterator", "Add", "Sub", "Mul", "Div", "Rem", "BitAnd", "BitOr", "BitXor", "Shl", "Shr", "Neg", "BitNot", "Index", "IndexSet", "Hasher"]);
     }
 
     #[test]
     fn a_user_clone_loses_only_clone() {
-        assert_eq!(kept(&["Clone"]), vec!["Ordering", "PartialEq", "Eq", "PartialOrd", "Ord", "Display", "Dispose", "Send", "Sync", "Iterator", "Add", "Sub", "Mul", "Div", "Rem", "BitAnd", "BitOr", "BitXor", "Shl", "Shr", "Neg", "BitNot", "Index", "IndexSet", "Hasher", "Hash"]);
+        assert_eq!(kept(&["Clone"]), vec!["Ordering", "MemoryOrder", "PartialEq", "Eq", "PartialOrd", "Ord", "Display", "Dispose", "Send", "Sync", "Iterator", "Add", "Sub", "Mul", "Div", "Rem", "BitAnd", "BitOr", "BitXor", "Shl", "Shr", "Neg", "BitNot", "Index", "IndexSet", "Hasher", "Hash"]);
     }
 
     #[test]
     fn a_user_iterator_loses_only_iterator() {
-        assert_eq!(kept(&["Iterator"]), vec!["Ordering", "PartialEq", "Eq", "PartialOrd", "Ord", "Clone", "Display", "Dispose", "Send", "Sync", "Add", "Sub", "Mul", "Div", "Rem", "BitAnd", "BitOr", "BitXor", "Shl", "Shr", "Neg", "BitNot", "Index", "IndexSet", "Hasher", "Hash"]);
+        assert_eq!(kept(&["Iterator"]), vec!["Ordering", "MemoryOrder", "PartialEq", "Eq", "PartialOrd", "Ord", "Clone", "Display", "Dispose", "Send", "Sync", "Add", "Sub", "Mul", "Div", "Rem", "BitAnd", "BitOr", "BitXor", "Shl", "Shr", "Neg", "BitNot", "Index", "IndexSet", "Hasher", "Hash"]);
     }
 
     #[test]
@@ -398,12 +406,12 @@ mod tests {
 
     #[test]
     fn a_user_hasher_takes_hash_with_it() {
-        assert_eq!(kept(&["Hasher"]), vec!["Ordering", "PartialEq", "Eq", "PartialOrd", "Ord", "Clone", "Display", "Dispose", "Send", "Sync", "Iterator", "Add", "Sub", "Mul", "Div", "Rem", "BitAnd", "BitOr", "BitXor", "Shl", "Shr", "Neg", "BitNot", "Index", "IndexSet"]);
+        assert_eq!(kept(&["Hasher"]), vec!["Ordering", "MemoryOrder", "PartialEq", "Eq", "PartialOrd", "Ord", "Clone", "Display", "Dispose", "Send", "Sync", "Iterator", "Add", "Sub", "Mul", "Div", "Rem", "BitAnd", "BitOr", "BitXor", "Shl", "Shr", "Neg", "BitNot", "Index", "IndexSet"]);
     }
 
     #[test]
     fn a_user_eq_takes_ord_and_hash_but_leaves_partial_eq() {
-        assert_eq!(kept(&["Eq"]), vec!["Ordering", "PartialEq", "PartialOrd", "Clone", "Display", "Dispose", "Send", "Sync", "Iterator", "Add", "Sub", "Mul", "Div", "Rem", "BitAnd", "BitOr", "BitXor", "Shl", "Shr", "Neg", "BitNot", "Index", "IndexSet", "Hasher"]);
+        assert_eq!(kept(&["Eq"]), vec!["Ordering", "MemoryOrder", "PartialEq", "PartialOrd", "Clone", "Display", "Dispose", "Send", "Sync", "Iterator", "Add", "Sub", "Mul", "Div", "Rem", "BitAnd", "BitOr", "BitXor", "Shl", "Shr", "Neg", "BitNot", "Index", "IndexSet", "Hasher"]);
     }
 
     #[test]
@@ -420,6 +428,7 @@ mod tests {
         let parsed = Parser::new(&arena, prelude_tokens(), String::new()).parse_program().unwrap();
         let deps = |n: &str| deps_of(n, parsed.items);
         assert_eq!(deps("Ordering"),   Vec::<&str>::new());
+        assert_eq!(deps("MemoryOrder"), Vec::<&str>::new());
         assert_eq!(deps("PartialEq"),  Vec::<&str>::new());
         assert_eq!(deps("Eq"),         vec!["PartialEq"]);
         assert_eq!(deps("PartialOrd"), vec!["Ordering", "PartialEq"]);

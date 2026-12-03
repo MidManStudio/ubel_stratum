@@ -1569,3 +1569,58 @@ fn main() {
 ```
 
 **Fix:** Give the struct or the enum an `impl Send`, or put a value in that is `Send`.
+
+### TYPE-149
+
+**AtomicNotScalar** — `` an `Atomic` holds an integer or a `bool`, not `string` ``
+
+An `Atomic<T>` is a counter, an index or a flag: `T` is an integer of any width or `bool`. `Atomic.new(v)` and an `Atomic<T>` written as a type refuse anything else. A type that is not settled yet is let through. For a value that is not an integer or a `bool`, use a [`SyncShared<T>`](../guide/async.md#sharing-with-syncshared).
+
+<!-- ubel-test: error TYPE-149 -->
+```ubel
+fn main() {
+    let a = Atomic.new("text")
+}
+```
+
+```text
+>>> error[TYPE-149]: an `Atomic` holds an integer or a `bool`, not `string`
+  --> 2:24
+    |
+  2 |     let a = Atomic.new("text")
+    |                        ^^^^^^
+  ~> help: an `Atomic` is for a counter, an index or a flag; use a `SyncShared<T>` for any other value
+  <~
+<<<
+```
+
+**Fix:** Hold an integer or a `bool`, or use a `SyncShared<T>`.
+
+### TYPE-150
+
+**AtomicOrderNotAllowed** — `` `load` does not take `MemoryOrder.Release` ``
+
+A memory ordering that is written out has to be one the operation accepts. A load takes `Relaxed`, `Acquire` or `SeqCst`, a store takes `Relaxed`, `Release` or `SeqCst`, and `swap`, `compare_exchange` and the `fetch_*` operations take every ordering. An ordering that comes from a variable is checked when the program runs.
+
+<!-- ubel-test: error TYPE-150 -->
+```ubel
+fn go(a: Atomic<int>) {
+    a.load(MemoryOrder.Release)
+}
+
+fn main() {
+}
+```
+
+```text
+>>> error[TYPE-150]: `load` does not take `MemoryOrder.Release`
+  --> 2:12
+    |
+  2 |     a.load(MemoryOrder.Release)
+    |            ^^^^^^^^^^^^^^^^^^^^
+  ~> help: a load takes `Relaxed`, `Acquire` or `SeqCst`, a store takes `Relaxed`, `Release` or `SeqCst`, and the other operations take every ordering
+  <~
+<<<
+```
+
+**Fix:** Use `Relaxed`, `Acquire` or `SeqCst` for a load, and `Relaxed`, `Release` or `SeqCst` for a store.

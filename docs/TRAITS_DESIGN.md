@@ -133,7 +133,7 @@ traits):
 | `Hash` | `hash(self, state: Hasher)` | Rust style: the hasher is a parameter. |
 | `Clone` | `clone(self) Self` | |
 
-  `Ordering` is a prelude enum `{ Less, Equal, Greater }`. `Hasher` is a
+  `Ordering` is a prelude enum `{ Less, Equal, Greater }`. `MemoryOrder` (AS5a) is the one other prelude enum: the orderings of an atomic operation. `Hasher` is a
   built-in type. Its surface is `Hasher.new()` and `state.finish() u64`, with
   each value's `hash` writing into the state (confirmed 2026-10-08, built in
   S2a part 2).
@@ -169,7 +169,7 @@ What reading the code established before this was decided:
 ### What S2a part 1 settled
 
 - **The prelude is Ubel source, injected by `parse()`.**
-  `crates/rd_parser/src/prelude.rs` holds the declarations (`Ordering`,
+  `crates/rd_parser/src/prelude.rs` holds the declarations (`Ordering`, `MemoryOrder`,
   `PartialEq`, `Eq`, `PartialOrd`, `Ord`, `Clone`). They are lexed once with
   every token span shifted into the range `Span::is_prelude` reserves (it
   starts at 2^31 so that it fits the 32-bit `usize` of `wasm32`, and no user

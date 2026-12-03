@@ -117,6 +117,20 @@ pub enum TypeError {
         span:   Span,
     },
 
+    /// `Atomic<T>` or `Atomic.new(v)` with a `T` that is not an integer or a `bool`.
+    AtomicNotScalar {
+        found: String,
+        span:  Span,
+    },
+
+    /// An atomic operation with a `MemoryOrder` it does not accept: a load with `Release` or
+    /// `AcqRel`, a store with `Acquire` or `AcqRel`.
+    AtomicOrderNotAllowed {
+        method: String,
+        order:  String,
+        span:   Span,
+    },
+
     /// `*`/`deref` used on a non-reference type.
     DerefOnNonReference {
         found: String,
@@ -560,6 +574,8 @@ impl TypeError {
             TypeError::UnsafeImplNotMarker        { span, .. } => *span,
             TypeError::TaskNotSend                { span, .. } => *span,
             TypeError::SyncSharedNotSend          { span, .. } => *span,
+            TypeError::AtomicNotScalar            { span, .. } => *span,
+            TypeError::AtomicOrderNotAllowed      { span, .. } => *span,
             TypeError::DerefOnNonReference        { span, .. } => *span,
             TypeError::InvalidFormatSpec          { span, .. } => *span,
             TypeError::AlternateFormatWithoutBase { span, .. } => *span,
@@ -636,6 +652,12 @@ impl TypeError {
 
             TypeError::SyncSharedNotSend { what, reason, .. } =>
                 format!("`SyncShared.{}` needs a value that is `Send`, but {}", what, reason),
+
+            TypeError::AtomicNotScalar { found, .. } =>
+                format!("an `Atomic` holds an integer or a `bool`, not `{}`", found),
+
+            TypeError::AtomicOrderNotAllowed { method, order, .. } =>
+                format!("`{}` does not take `MemoryOrder.{}`", method, order),
 
             TypeError::DerefOnNonReference { found, .. } =>
                 format!("`*`/`deref` requires a reference type (`&T`/`ref T`), found `{}`", found),
@@ -830,6 +852,12 @@ impl TypeError {
             TypeError::SyncSharedNotSend { .. } =>
                 Some("a `SyncShared` holds plain data: put a value in that is `Send` (an `impl Send` for a struct or an enum), or share the value some other way".to_string()),
 
+            TypeError::AtomicNotScalar { .. } =>
+                Some("an `Atomic` is for a counter, an index or a flag; use a `SyncShared<T>` for any other value".to_string()),
+
+            TypeError::AtomicOrderNotAllowed { .. } =>
+                Some("a load takes `Relaxed`, `Acquire` or `SeqCst`, a store takes `Relaxed`, `Release` or `SeqCst`, and the other operations take every ordering".to_string()),
+
             TypeError::AlternateFormatWithoutBase { .. } =>
                 Some("add a trailing base, e.g. `{value:#x}`, or drop the `#`".to_string()),
 
@@ -994,6 +1022,8 @@ impl crate::error_management::render::Diagnosable for TypeError {
             TypeError::UnsafeImplNotMarker { .. }        => "TYPE-146",
             TypeError::TaskNotSend { .. }                => "TYPE-147",
             TypeError::SyncSharedNotSend { .. }          => "TYPE-148",
+            TypeError::AtomicNotScalar { .. }            => "TYPE-149",
+            TypeError::AtomicOrderNotAllowed { .. }      => "TYPE-150",
             TypeError::CannotInferType { .. }            => "TYPE-107",
             TypeError::GenericArgCountMismatch { .. }    => "TYPE-108",
             TypeError::UnknownVariant { .. }             => "TYPE-109",

@@ -702,18 +702,35 @@ parked because the right behavior is a design choice, not because it is hard.
   `SyncShared` of a large collection is slow.
 - Two different handles locked in opposite order by two tasks can still wait for each other. The
   same handle twice is reported. A fixed order of locks, or deadlock detection, belongs with AS5.
-- A wait for a lock is an OS wait and does not go through the executor, so on a host that lends fibers
-  it holds a thread. AS5 moves every blocking operation behind the park hook together.
+- A wait for a `SyncShared` lock goes through the executor since AS5a. The default executor wakes every
+  parked caller on any wake, so a wake that concerns one lock stirs every waiter of every other
+  object. A wait queue for each object is the fix if it shows.
 - A fiber that parks while it holds a lock is reported as a second lock by another fiber on the same
   thread, because the holder is recorded as a thread, not a task.
-- `TYPE-148` shows an unresolved integer literal inside a type as `?T22`: `SyncShared.new(Shared.new(1))`
-  says `Shared<?T22>` and not `Shared<int>`. `display_type` settles only the outermost literal variable.
+- The messages of `TYPE-148` and `TYPE-149` settle an integer literal inside a type and show `int`. The
+  element type of an array literal is a variable of its own and still shows as `?T10` in them:
+  `Atomic.new([1, 2])` says `List<?T10>`.
 - A value whose type is still unresolved at `SyncShared.new` is let through, so a `List.new()` that a
   later statement fixes as a list of something that is not `Send` is found when the program runs.
 - Three lines of `sync_ops.rs` are reached only by a handle that holds itself (the nesting limit) or
   by a path that ends on another handle; they have no test of their own beyond the limit.
 - `SyncShared.update(w, f)` holds the lock while `f` runs, so a closure that waits for another task that
   needs the cell stops both. There is no timeout and no `try_lock`; AS5 has the lock types that do.
+
+## Found while building AS5a (parked)
+
+- A weaker `MemoryOrder` changes nothing in the interpreter: every ordering runs as `SeqCst`, and only
+  the choice of one is checked. Native code is where `Relaxed`, `Acquire` and `Release` start to differ.
+- An ordering that came from a variable is checked when the program runs, as a panic, not by the type
+  checker. A program that declares its own `MemoryOrder` with other variants gets the same panic for a
+  variant that an atomic does not know.
+- An `Atomic` holds an integer or a `bool`. There is no `Atomic<double>`, no atomic handle, and no
+  `compare_exchange_weak`, `fetch_nand` or `fetch_update` with a closure.
+- A host that runs Ubel code on a thread it started, outside `run`, has no executor attached to the
+  thread, so a lock wait there polls with `yield_now`. The host should call `park::attach` on the
+  thread, and the embedding notes should say so.
+- The `ready` condition of a lock wait is true a few instructions before the lock itself is free, so
+  a woken waiter can find it taken and park again. It costs a retry and never a wrong answer.
 
 ## Built
 

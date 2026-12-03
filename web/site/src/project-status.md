@@ -212,7 +212,8 @@ verified safe.
   threads or fibers, and `ubel run --workers N` or `UBEL_WORKERS` sets the worker count. `Send` and `Sync` exist
   as marker traits with checked impls and `unsafe impl` (2026-11-24), and `Task.spawn` takes only a
   task that is `Send` (2026-11-27). `SyncShared<T>` has a lock of its own and can be made in every tier
-  (2026-11-29). Next: the lock types
+  (2026-11-29), and `Atomic<T>` with the `MemoryOrder` orderings exists, with every wait going through the
+  executor (2026-11-30). Next: `Mutex`, `RwLock` and guards
 - Modules (`summon`) are designed and not built (`docs/MODULE_DESIGN.md`, decided 2026-11-15): a
   module is a file named by its path, cycles between modules are allowed, everything is private
   unless marked `pub`, impls apply program-wide, and a whole module can set a default tier.
@@ -242,8 +243,9 @@ verified safe.
   cleaned up at the end
 - `fail` is accepted in a function whose result is not fallible, and the failure propagates when
   the program runs (`fn f() void { fail "x" }` checks clean)
-- There are no `Mutex`, `RwLock`, atomics or channels. `SyncShared<T>` is the one lock, and a
-  task that waits for it waits on the operating system, not on the pool
+- There are no `Mutex`, `RwLock`, `Condvar`, `Semaphore`, `Barrier` or channels. `SyncShared<T>` is
+  the one lock and `Atomic<T>` the one type without a lock; a task that waits for a lock waits through
+  the executor
 - A `const` initializer that calls a function which reads another `const` stops with
   `undefined name` when the program runs, with no cycle involved. Pass the constant to the
   function as an argument. A cycle through a method, a function value or a trait object passes
