@@ -14,6 +14,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use super::sync_cell::SyncCell;
+use super::sync_prim::SyncObject;
 
 /// Stable index into `Interpreter::functions`.
 /// Stored inside `Value::Function` so Value carries no AST lifetimes.
@@ -207,6 +208,11 @@ pub enum Value {
     /// is always a copy. Cloning the handle, or sending it to a task, shares
     /// the cell; equality and hashing are by cell.
     SyncShared(Arc<SyncCell>),
+    /// A built-in synchronisation object (AS5): `Atomic<T>` now, and the locks, `Condvar`,
+    /// `Semaphore`, `Barrier` and `Channel` in the later slices. The handle is shared, never
+    /// copied: a clone or a send to a task reaches the same object. Equality and hashing are by
+    /// object. See `interpreter/sync_prim.rs`.
+    Sync(Arc<SyncObject>),
 }
 
 /// Backing storage for `Value::Linqerizer`. Immutable once built (see
@@ -404,6 +410,7 @@ impl Value {
             Value::Unique(_)     => "Unique",
             Value::Shared(_)     => "Shared",
             Value::SyncShared(_) => "SyncShared",
+            Value::Sync(o) => o.type_name(),
         }
     }
 
@@ -501,6 +508,7 @@ impl Value {
             (Value::Unique(a), Value::Unique(b)) => a.equals(b),
             (Value::Shared(a), Value::Shared(b)) => Rc::ptr_eq(a, b),
             (Value::SyncShared(a), Value::SyncShared(b)) => Arc::ptr_eq(a, b),
+            (Value::Sync(a), Value::Sync(b)) => Arc::ptr_eq(a, b),
             _ => false,
         }
     }
@@ -566,6 +574,8 @@ impl Value {
             }
             (Value::Unique(a), Value::Unique(b)) => a.partial_cmp(b),
             (Value::Shared(a), Value::Shared(b)) => a.borrow().partial_cmp(&b.borrow()),
+            // Two sync objects are equal when they are one object, and not otherwise ordered.
+            (Value::Sync(a), Value::Sync(b)) => if Arc::ptr_eq(a, b) { Some(std::cmp::Ordering::Equal) } else { None },
             (Value::SyncShared(a), Value::SyncShared(b)) => {
                 // One lock at a time, so two tasks that order the same two cells
                 // from opposite ends cannot wait for each other.
@@ -700,6 +710,7 @@ impl Value {
             Value::Unique(inner) => inner.hash_into(hasher),
             Value::Shared(rc) => Rc::as_ptr(rc).hash(hasher),
             Value::SyncShared(rc) => Arc::as_ptr(rc).hash(hasher),
+            Value::Sync(o) => Arc::as_ptr(o).hash(hasher),
         }
     }
 
@@ -788,6 +799,7 @@ impl Value {
             // recurse — see the doc comment on this method.
             Value::Shared(rc)     => Value::Shared(Rc::clone(rc)),
             Value::SyncShared(rc) => Value::SyncShared(Arc::clone(rc)),
+            Value::Sync(o) => Value::Sync(Arc::clone(o)),
         }
     }
 
@@ -880,6 +892,7 @@ impl Value {
             Value::Shared(rc) => format!(
                 "Shared(refs={}, {})", Rc::strong_count(rc), rc.borrow().debug_string()
             ),
+            Value::Sync(o) => o.describe(),
             Value::SyncShared(rc) => format!(
                 "SyncShared(refs={}, {})",
                 Arc::strong_count(rc),
@@ -1071,6 +1084,7 @@ impl fmt::Display for Value {
             }
             Value::Unique(v) => write!(f, "Unique({})", v),
             Value::Shared(rc) => write!(f, "Shared({})", rc.borrow()),
+            Value::Sync(o) => write!(f, "{}", o.describe()),
             Value::SyncShared(rc) => match rc.snapshot() {
                 Some(v) => write!(f, "SyncShared({})", v),
                 None    => write!(f, "SyncShared(<locked>)"),

@@ -1,0 +1,100 @@
+// tests/fixtures/ok_atomic_combined.ubl
+// `Atomic<T>` beside the features around it: tasks on real threads that count with `fetch_add` and
+// lose no increment, a static that holds an atomic (one atomic in every worker), a struct that
+// holds an atomic and crosses to a task with an `impl Send`, an atomic inside a `SyncShared` (the
+// copy that the cell hands out holds the same atomic), a handle that comes back from a task as the
+// same object, and a `SyncShared` that tasks and `main` contend for, which waits through the
+// executor.
+// Expected: sema OK, interpret OK.
+
+struct Stats {
+    hits: Atomic<int>,
+    name: string,
+}
+
+impl Send for Stats {
+}
+
+struct Counter {
+    n: int,
+}
+
+impl Send for Counter {
+}
+
+extend Counter {
+    fn slow(self, k: int) int {
+        for i in 0 .. k {
+            self.n += 1
+        }
+        return self.n
+    }
+}
+
+static TOTAL: Atomic<int> = Atomic.new(0)
+
+async fn bump(a: Atomic<int>, k: int) Task<int> {
+    for i in 0 .. k {
+        a.fetch_add(1)
+    }
+    return k
+}
+
+async fn count_total() Task<int> {
+    return TOTAL.fetch_add(1)
+}
+
+async fn hit(w: SyncShared<Stats>) Task<int> {
+    return w.hits.fetch_add(1)
+}
+
+async fn make() Task<Atomic<int>> {
+    return Atomic.new(7)
+}
+
+async fn add_one(a: Atomic<int>) Task<int> {
+    return a.fetch_add(1)
+}
+
+async fn work(w: SyncShared<Counter>, k: int) Task<int> {
+    return w.slow(k)
+}
+
+fn main() void {
+    let a = Atomic.new(0)
+    let t1 = Task.spawn(bump(a, 500))
+    let t2 = Task.spawn(bump(a, 500))
+    let t3 = Task.spawn(bump(a, 500))
+    t1.join()
+    t2.join()
+    t3.join()
+    assert(a.load() == 1500, "no increment is lost between three tasks")
+
+    let c1 = Task.spawn(count_total())
+    let c2 = Task.spawn(count_total())
+    c1.join()
+    c2.join()
+    assert(TOTAL.load() == 2, "a static that holds an atomic is one atomic in every worker")
+
+    let shared = Atomic.new(0)
+    let w = SyncShared.new(Stats { hits = shared, name = "stats" })
+    let h1 = Task.spawn(hit(w))
+    let h2 = Task.spawn(hit(w))
+    h1.join()
+    h2.join()
+    w.hits.fetch_add(10)
+    assert(shared.load() == 12, "an atomic held by a SyncShared is still the one atomic")
+
+    let made = Task.spawn(make()).join()
+    Task.spawn(add_one(made)).join()
+    assert(made.load() == 8, "an atomic handed back by a task is the same object")
+
+    let cell = SyncShared.new(Counter { n = 0 })
+    let w1 = Task.spawn(work(cell, 5000))
+    let w2 = Task.spawn(work(cell, 5000))
+    let m = cell.slow(5000)
+    w1.join()
+    w2.join()
+    assert(cell.n == 15000, "tasks and main that contend for a SyncShared lose no update")
+    println("atomic ok")
+}

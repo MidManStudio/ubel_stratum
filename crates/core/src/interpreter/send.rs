@@ -16,8 +16,9 @@
 //! reports these with a message that names the kind. The sendable rule (`Send`, AS4) catches most
 //! of them at compile time; this is where a program that gets past it finds out.
 //!
-//! A `SyncShared` is the one handle that is not copied: it is meant to be shared, so the copy holds
-//! the same cell (an `Arc`), and every copy of the handle reaches the same contents (AS4c).
+//! A `SyncShared`, and the built-in sync objects (`Atomic`, AS5), are the handles that are not copied:
+//! they are meant to be shared, so the copy holds the same object (an `Arc`), and every copy of the
+//! handle reaches the same contents (AS4c, AS5).
 
 use std::cell::RefCell;
 use std::collections::{HashMap, VecDeque};
@@ -26,6 +27,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use super::sync_cell::SyncCell;
+use super::sync_prim::SyncObject;
 use super::value::{EnumPayload, FunctionId, InlineListData, Value};
 
 /// One value in a `Sent`. Plain data, no `Rc`, so it is `Send`.
@@ -54,6 +56,8 @@ pub enum SendValue {
     Function(FunctionId),
     /// A `SyncShared` handle. The cell is shared, not copied: both ends reach the same contents.
     SyncShared(Arc<SyncCell>),
+    /// A built-in sync object (`Atomic`): shared, like a `SyncShared`.
+    Sync(Arc<SyncObject>),
     /// A heap value: an index into the node table of the `Sent`.
     Node(usize),
 }
@@ -235,6 +239,7 @@ impl Encoder {
             }
 
             Value::SyncShared(cell) => SendValue::SyncShared(Arc::clone(cell)),
+            Value::Sync(obj) => SendValue::Sync(Arc::clone(obj)),
             Value::Shared(_)     => return Err(cannot("Shared")),
             Value::Task(_)       => return Err(cannot("task")),
             Value::Pool(_)       => return Err(cannot("Pool")),
@@ -358,6 +363,7 @@ fn build(v: SendValue, shells: &[Value]) -> Value {
         SendValue::Unique(inner) => Value::Unique(Box::new(build(*inner, shells))),
         SendValue::Function(id)  => Value::Function(id),
         SendValue::SyncShared(cell) => Value::SyncShared(cell),
+        SendValue::Sync(obj) => Value::Sync(obj),
         SendValue::Node(i)       => shells[i].clone(),
     }
 }

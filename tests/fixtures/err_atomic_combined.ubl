@@ -1,0 +1,42 @@
+// tests/fixtures/err_atomic_combined.ubl
+// `Atomic` beside the other `Send` checks. An `Atomic` is `Send` and goes to a task and into a
+// `SyncShared` without a word. A `Shared` handed to a task is `TYPE-147`, a struct without an
+// `impl Send` put in a `SyncShared` is `TYPE-148`, an `Atomic` of text is `TYPE-149`, and a load
+// with `Release` is `TYPE-150`: four different mistakes, four errors.
+// Expected: sema FAIL (TaskNotSend TYPE-147 once, SyncSharedNotSend TYPE-148 once,
+// AtomicNotScalar TYPE-149 once, AtomicOrderNotAllowed TYPE-150 once).
+
+struct Stats {
+    hits: Atomic<int>,
+}
+
+impl Send for Stats {
+}
+
+struct Plain {
+    n: int,
+}
+
+async fn take_atomic(a: Atomic<int>, s: Stats) Task<int> {
+    return a.fetch_add(1)
+}
+
+async fn take_shared(s: Shared<int>) Task<int> {
+    return 1
+}
+
+fn fine(a: Atomic<int>) void {
+    let t = Task.spawn(take_atomic(a, Stats { hits = a }))
+    let w = SyncShared.new(Stats { hits = a })
+    let n = SyncShared.new(a)
+}
+
+fn mistakes(s: Shared<int>, p: Plain, a: Atomic<int>) void {
+    let t = Task.spawn(take_shared(s))
+    let w = SyncShared.new(p)
+    let bad = Atomic.new("text")
+    a.load(MemoryOrder.Release)
+}
+
+fn main() void {
+}

@@ -1,0 +1,40 @@
+// tests/fixtures/err_atomic_isolated.ubl
+// An `Atomic` holds an integer or a `bool`: text, a float, a list and a struct are refused where
+// they are made or written as a type (`TYPE-149`). A written `MemoryOrder` that the operation does not
+// accept is refused: a load has no `Release` or `AcqRel`, a store no `Acquire` or `AcqRel`
+// (`TYPE-150`). The methods are typed by what the atomic holds, and a `bool` has the bit operations
+// only.
+// Expected: sema FAIL (AtomicNotScalar TYPE-149 five times, AtomicOrderNotAllowed TYPE-150 four
+// times, TypeMismatch TYPE-101 four times, NoSuchMethod TYPE-104 twice, ArgumentCountMismatch
+// TYPE-102 once).
+
+struct Plain {
+    n: int,
+}
+
+fn not_scalar(p: Plain, bad: Atomic<string>) void {
+    let a = Atomic.new("text")
+    let b = Atomic.new(1.5)
+    let c = Atomic.new(["a", "b"])
+    let d = Atomic.new(p)
+}
+
+fn orderings(a: Atomic<int>) void {
+    a.load(MemoryOrder.Release)
+    a.load(MemoryOrder.AcqRel)
+    a.store(1, MemoryOrder.Acquire)
+    a.store(1, MemoryOrder.AcqRel)
+}
+
+fn methods(a: Atomic<int>, f: Atomic<bool>) void {
+    a.store("x")
+    a.swap(true)
+    a.compare_exchange(1, "x")
+    a.load(1)
+    a.zap()
+    f.fetch_add(true)
+    a.compare_exchange(1)
+}
+
+fn main() void {
+}

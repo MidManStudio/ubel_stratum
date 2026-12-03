@@ -10,11 +10,15 @@
 //!
 //! A task that already holds the lock and reaches the same cell again would wait for itself. That
 //! is reported instead (`SyncCell::lock`): the cell remembers which thread holds it.
+//!
+//! A thread that finds the lock taken waits through the executor of the run (`interpreter/park.rs`,
+//! AS5a), not on the operating system, and the thread that lets the lock go wakes it.
 
 use std::fmt;
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, TryLockError};
 
+use super::park;
 use super::send::{self, Sent};
 use super::value::Value;
 
@@ -34,6 +38,9 @@ pub struct SyncCell {
     slot:  Mutex<Sent>,
     /// The thread that holds the lock, or 0.
     owner: AtomicU64,
+    /// How many threads wait for the lock: the thread that lets it go wakes them only when this is
+    /// not 0.
+    waiters: AtomicUsize,
 }
 
 impl fmt::Debug for SyncCell {
@@ -46,7 +53,8 @@ impl fmt::Debug for SyncCell {
 /// The lock of a `SyncCell`, held. Dropping it lets the lock go.
 pub struct SyncGuard<'a> {
     cell: &'a SyncCell,
-    sent: MutexGuard<'a, Sent>,
+    /// `None` only while the guard is being dropped.
+    sent: Option<MutexGuard<'a, Sent>>,
 }
 
 impl SyncCell {
@@ -54,25 +62,39 @@ impl SyncCell {
     /// is not plain data (a closure, a `Shared`, a task, a pool).
     pub fn new(value: &Value, declared_functions: usize) -> Result<Arc<SyncCell>, String> {
         let sent = send::encode(std::slice::from_ref(value), declared_functions)?;
-        Ok(Arc::new(SyncCell { slot: Mutex::new(sent), owner: AtomicU64::new(0) }))
+        Ok(Arc::new(SyncCell { slot: Mutex::new(sent), owner: AtomicU64::new(0), waiters: AtomicUsize::new(0) }))
     }
 
-    /// Take the lock, waiting for another thread that holds it. A thread that holds it already
-    /// gets an error instead, because waiting would never end.
+    /// Take the lock, waiting through the executor for another thread that holds it. A thread that
+    /// holds it already gets an error instead, because waiting would never end.
     pub fn lock(&self) -> Result<SyncGuard<'_>, String> {
         let me = this_thread();
-        if self.owner.load(Ordering::Acquire) == me {
+        if self.owner.load(Ordering::SeqCst) == me {
             return Err(
                 "this `SyncShared` is already locked by this task: code that runs under its lock \
                  (a method, an `update` closure, an operator) reached the same handle again"
                     .to_string(),
             );
         }
-        // A panic cannot leave the contents half written: they are replaced as a whole, so a
-        // poisoned lock is taken as it is.
-        let sent = self.slot.lock().unwrap_or_else(|e| e.into_inner());
-        self.owner.store(me, Ordering::Release);
-        Ok(SyncGuard { cell: self, sent })
+        loop {
+            // A panic cannot leave the contents half written: they are replaced as a whole, so a
+            // poisoned lock is taken as it is.
+            let taken = match self.slot.try_lock() {
+                Ok(g) => Some(g),
+                Err(TryLockError::Poisoned(p)) => Some(p.into_inner()),
+                Err(TryLockError::WouldBlock) => None,
+            };
+            if let Some(sent) = taken {
+                self.owner.store(me, Ordering::SeqCst);
+                return Ok(SyncGuard { cell: self, sent: Some(sent) });
+            }
+            // Taken: wait until the holder lets go. The count goes up before the condition is
+            // looked at, and the holder clears the owner before it reads the count, so one of the
+            // two sees the other and a wake is never missed.
+            self.waiters.fetch_add(1, Ordering::SeqCst);
+            park::park_until(&|| self.owner.load(Ordering::SeqCst) == 0);
+            self.waiters.fetch_sub(1, Ordering::SeqCst);
+        }
     }
 
     /// A copy of the contents, or `None` when this thread holds the lock (a print inside the lock
@@ -86,6 +108,8 @@ impl SyncGuard<'_> {
     /// A private copy of the contents, built in the interpreter that calls this.
     pub fn load(&self) -> Value {
         self.sent
+            .as_ref()
+            .expect("a guard that is in use holds the lock")
             .decode_cloned()
             .into_iter()
             .next()
@@ -96,15 +120,21 @@ impl SyncGuard<'_> {
     /// stay as they were.
     pub fn put(&mut self, value: &Value, declared_functions: usize) -> Result<(), String> {
         let sent = send::encode(std::slice::from_ref(value), declared_functions)?;
-        *self.sent = sent;
+        **self.sent.as_mut().expect("a guard that is in use holds the lock") = sent;
         Ok(())
     }
 }
 
 impl Drop for SyncGuard<'_> {
-    // Runs before the fields are dropped, so the owner is cleared while the lock is still held.
+    // The owner is cleared while the lock is still held, so a thread that takes the lock next is
+    // never overwritten. A thread that saw the owner cleared a moment before the lock is free just
+    // tries again.
     fn drop(&mut self) {
-        self.cell.owner.store(0, Ordering::Release);
+        self.cell.owner.store(0, Ordering::SeqCst);
+        drop(self.sent.take());
+        if self.cell.waiters.load(Ordering::SeqCst) > 0 {
+            park::wake();
+        }
     }
 }
 
@@ -188,6 +218,31 @@ mod tests {
         drop(held);
         handle.join().unwrap();
         assert_eq!(as_int(&cell.lock().unwrap().load()), 10);
+    }
+
+    #[test]
+    fn a_waiter_parked_in_the_executor_is_woken_when_the_lock_is_let_go() {
+        use crate::interpreter::executor::{DefaultExecutor, Executor};
+        let exec: Arc<dyn Executor> = Arc::new(DefaultExecutor::new());
+        let cell = SyncCell::new(&int(0), 0).unwrap();
+        park::attach(exec.clone());
+        let held = cell.lock().unwrap();
+        let other = Arc::clone(&cell);
+        let exec2 = exec.clone();
+        let handle = thread::spawn(move || {
+            park::attach(exec2);
+            let mut g = other.lock().expect("the waiter gets the lock once it is let go");
+            let n = as_int(&g.load());
+            g.put(&int(n + 5), 0).unwrap();
+            drop(g);
+            park::detach();
+        });
+        thread::sleep(std::time::Duration::from_millis(80));
+        assert!(!handle.is_finished(), "the other thread is parked, not done");
+        drop(held);
+        handle.join().unwrap();
+        park::detach();
+        assert_eq!(as_int(&cell.lock().unwrap().load()), 5);
     }
 
     #[test]

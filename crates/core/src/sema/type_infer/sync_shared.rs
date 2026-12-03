@@ -23,7 +23,7 @@ impl<'a> InferCtx<'a> {
         // A program that declares its own `Send` took the name over: there is no marker to ask.
         if !self.marker_defs.contains_key("Send") { return; }
         if self.marker_status("Send", ty) == Some(false) {
-            let reason = format!("the value has type `{}`, which is not `Send`", self.display_type(ty));
+            let reason = format!("the value has type `{}`, which is not `Send`", self.shown(ty));
             self.errors.add_type_error(TypeError::SyncSharedNotSend { what: what.to_string(), reason, span });
         }
     }

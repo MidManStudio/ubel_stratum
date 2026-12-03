@@ -1,0 +1,53 @@
+// tests/fixtures/ok_atomic_isolated.ubl
+// `Atomic<T>` (AS5a), on its own. An atomic holds an integer of any width or a `bool`, is made with
+// `Atomic.new(v)` in any tier, and is read and changed through its methods: `load`, `store`, `swap`,
+// `compare_exchange` (true when it swapped), and the `fetch_*` family, which give the value before.
+// Each takes a `MemoryOrder` last if one is wanted; leaving it out is `SeqCst`. A narrow width wraps
+// where the plain integer does. A copy of the handle is the same atomic.
+// Expected: sema OK, interpret OK.
+
+fn main() void {
+    let a = Atomic.new(5)
+    assert(a.load() == 5, "load gives what was made")
+    a.store(7)
+    assert(a.swap(9) == 7, "swap gives the value before")
+    assert(a.fetch_add(1) == 9, "fetch_add gives the value before")
+    assert(a.load() == 10, "and adds")
+    assert(a.fetch_sub(3) == 10, "fetch_sub")
+    assert(a.compare_exchange(7, 100), "compare_exchange swaps when the value is the expected one")
+    assert(!a.compare_exchange(7, 200), "and does not when it is not")
+    assert(a.load() == 100, "so only the first swap happened")
+    assert(a.fetch_max(150) == 100, "fetch_max")
+    assert(a.fetch_min(3) == 150, "fetch_min")
+    assert(a.load() == 3, "the smaller one is kept")
+
+    // Orderings are optional and last.
+    a.store(5, MemoryOrder.Release)
+    assert(a.load(MemoryOrder.Acquire) == 5, "a load takes Relaxed, Acquire or SeqCst")
+    assert(a.fetch_add(1, MemoryOrder.AcqRel) == 5, "a read-modify-write takes any of them")
+    assert(a.compare_exchange(6, 7, MemoryOrder.SeqCst), "compare_exchange too")
+
+    // A bool has the bit operations.
+    let flag = Atomic.new(true)
+    assert(flag.fetch_and(false), "fetch_and gives true, the value before")
+    assert(!flag.load(), "and the flag is false")
+    flag.fetch_or(true)
+    flag.fetch_xor(true)
+    assert(!flag.load(), "or and then xor leave it false")
+
+    // The width is the type's: a u8 wraps at 256, an i8 at 128.
+    let small: Atomic<u8> = Atomic.new(250)
+    small.fetch_add(10)
+    assert(small.load() == 4, "250 + 10 wraps to 4")
+    let signed: Atomic<i8> = Atomic.new(127)
+    signed.fetch_add(1)
+    assert(signed.load() == -128, "127 + 1 wraps to -128")
+
+    // Two names for one handle are one atomic.
+    let same = a
+    same.store(77)
+    assert(a.load() == 77, "a copy of the handle shares the value")
+    assert(a == same, "and compares equal")
+    assert(a != Atomic.new(77), "a different atomic with the same value is not equal")
+    println(a)
+}
