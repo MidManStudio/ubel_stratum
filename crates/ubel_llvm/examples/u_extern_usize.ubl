@@ -1,7 +1,8 @@
-// Not supported yet: `usize` in an extern signature (docs/FFI_DESIGN.md, step 4 makes it pointer-width). The front
-// end accepts it; the native backend refuses it until the width is the target's.
-// expect-refusal: `usize` and `isize` in an extern signature
-extern fn count_things(n: usize) usize
+// Not supported yet: a list in an extern signature (docs/FFI_DESIGN.md, slice 2: a buffer and its length). The
+// declaration parses and passes sema; the native backend refuses the type until pointers have a layout. This file began
+// as the `usize` refusal, which step 4 lifted (`usize` and `isize` are C's `size_t` and `ssize_t` now); the name stays.
+// expect-refusal: in an extern signature
+extern fn sum_all(xs: List<int>) i64
 
 fn main() void {
     println(1)

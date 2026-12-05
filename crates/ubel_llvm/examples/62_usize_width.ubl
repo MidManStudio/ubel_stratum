@@ -1,0 +1,46 @@
+// `usize` and `isize` follow the pointer width natively (docs/FFI_DESIGN.md, D16) while sema and the interpreter model 64
+// bits, so this example keeps every value inside 32 bits: the native program, built for 64 bits and again with -m32,
+// must print what `ubel run` prints. The struct holds them next to a `u8` and a string, so the layout is checked at
+// both widths and the collector must still find the pointer that sits beside them.
+struct Cell {
+    tag:   u8
+    label: string
+    n:     usize
+    d:     isize
+}
+
+fn bump(c: Cell) usize {
+    return c.n + 1
+}
+
+fn sum_to(n: usize) usize {
+    let mut acc: usize = 0
+    let mut i: usize = 0
+    while i < n {
+        acc = acc + i
+        i = i + 1
+    }
+    return acc
+}
+
+fn make(n: usize, tag: u8) Cell {
+    return Cell { tag = tag, label = "made", n = n, d = -3 }
+}
+
+fn main() void {
+    let c = Cell { tag = 7, label = "cell", n = 41, d = -5 }
+    let total: usize = bump(c) + 100
+    let back: isize = c.d * 2
+    let wide = total as i64
+    println(c.tag, c.label, c.n, c.d)
+    println(total, back, wide)
+    println(total as u8, back as i32)
+    println(sum_to(1000))
+    let mut last = make(1, 1)
+    let mut i: usize = 0
+    while i < 200 {
+        last = make(i, 9)
+        i = i + 1
+    }
+    println(last.label, last.n, last.d)
+}

@@ -1,7 +1,8 @@
 //! What the native backend still refuses about `extern` (docs/FFI_DESIGN.md): extern types (step 5) and every
-//! signature type beyond the scalars of step 3 (slices 2 to 5). A body-less function must never be built as an
-//! ordinary function that traps when it is called, so the refusals are pinned here and not only by the `u_extern_*`
-//! examples (which the shell scripts sweep, but `cargo test` does not). What does compile is in `extern_calls.rs`.
+//! signature type beyond the scalars (slices 2 to 5; `usize` and `isize` are scalars since step 4). A body-less function
+//! must never be built as an ordinary function that traps when it is called, so the refusals are pinned here and not
+//! only by the `u_extern_*` examples (which the shell scripts sweep, but `cargo test` does not). What does compile is
+//! in `extern_calls.rs`.
 
 fn refusal(source: &str) -> String {
     match ubel_llvm::compile(source) {
@@ -31,11 +32,18 @@ fn a_string_result_is_refused_too() {
 }
 
 #[test]
-fn usize_and_isize_wait_for_step_4() {
+fn a_list_in_an_extern_signature_is_refused() {
+    // The result is `i64`: a plain `int` is refused earlier, by the parser (D15), and that would pass this test by accident.
+    let msg = refusal("extern fn sum_all(xs: List<int>) i64\n\nfn main() void {\n    println(1)\n}\n");
+    assert!(msg.contains("not supported yet"), "{msg}");
+    assert!(msg.contains("in an extern signature"), "{msg}");
+}
+
+#[test]
+fn usize_and_isize_are_scalars_now() {
     for ty in ["usize", "isize"] {
-        let msg = refusal(&format!("extern fn f(x: {ty}) i32\n\nfn main() void {{\n    println(1)\n}}\n"));
-        assert!(msg.contains("`usize` and `isize` in an extern signature"), "{msg}");
-        assert!(msg.contains("pointer-width"), "{msg}");
+        let src = format!("extern fn f(x: {ty}) {ty}\n\nfn main() void {{\n    let r = unsafe {{ f(1) }}\n    println(r)\n}}\n");
+        assert!(ubel_llvm::compile(&src).is_ok(), "{ty} in an extern signature compiles since step 4");
     }
 }
 

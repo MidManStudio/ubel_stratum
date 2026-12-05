@@ -1,0 +1,15 @@
+// `usize` and `isize` are C's `size_t` and `ptrdiff_t` (docs/FFI_DESIGN.md, D16): the same Ubel source declares them at
+// 32 and at 64 bits, and the C file is built with the same flags, so -m32 changes both sides together.
+// out: 42
+// out: -5
+// out: 9
+extern fn c_size_echo(x: usize) usize
+extern fn c_ssize_neg(x: isize) isize
+
+fn main() void {
+    unsafe {
+        println(c_size_echo(41))
+        println(c_ssize_neg(5))
+        println(c_ssize_neg(-9))
+    }
+}

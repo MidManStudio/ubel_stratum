@@ -47,8 +47,10 @@ fn wrap_counter(start: u8, steps: int) u8 {
     return c
 }
 
-// The other spellings of the same widths: `byte` is i8, `ubyte` u8, `uint` u32, `ulong` and `usize` u64, `long` and
-// `isize` the default 64-bit int.
+// The other spellings of the same widths: `byte` is i8, `ubyte` u8, `uint` u32, `ulong` u64 and `long` the default
+// 64-bit int. `usize` and `isize` follow the pointer width natively (docs/FFI_DESIGN.md, D16) while sema and the
+// interpreter use 64 bits, so the values given to them below stay inside 32 bits and `usize` never wraps (`0 - 1` is 2^64-1
+// to the interpreter and 2^32-1 to a 32-bit build): the program must print the same at -m32.
 fn alias_names(a: byte, b: ubyte, c: uint, d: ulong, e: usize, f: isize, g: long) void {
     println(a, b, c, d, e, f, g)
     println(a - 100, b + 100, c + 1, d + 1, e - 1, f + 1, g * 2)
@@ -114,9 +116,9 @@ fn main() void {
     let d: u32 = 4294967295
     println($"{a} {b} {c} {d} {big}")
 
-    alias_names(-100, 200, 4294967295, 5, 0, 9, 21)
+    alias_names(-100, 200, 4294967295, 5, 7, 9, 21)
 
-    let wide = make_widener(1000000000000)
+    let wide = make_widener(1000000)
     println(wide(255))
     alias_closures()
 

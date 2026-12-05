@@ -96,6 +96,13 @@ run_timeout() {
   )
 }
 
+# The widths the language leaves to the platform (docs/FFI_DESIGN.md, D16 and D17), asked of clang with the same flags
+# the driver uses: `usize` and `isize` follow the pointer width, so the IR is made for the width the program runs at.
+target_macros="$("$CLANG" ${extra[@]+"${extra[@]}"} -dM -E -x c - </dev/null 2>/dev/null)"
+ptr_bytes="$(printf '%s\n' "$target_macros" | sed -n 's|^#define __SIZEOF_POINTER__ ||p')"
+long_bytes="$(printf '%s\n' "$target_macros" | sed -n 's|^#define __SIZEOF_LONG__ ||p')"
+target_args=(--ptr-bits $(( ${ptr_bytes:-8} * 8 )) --long-bits $(( ${long_bytes:-8} * 8 )))
+
 # Build one native binary: build_native <ll> <exe> <flags...>
 # Like the driver (docs/FFI_DESIGN.md, D23): after the sources come the extra flags, the C file of an ffi_ example
 # (link_inputs), and the libraries an `@link` asked for (`; ubel-link: name` lines at the top of the IR). GNU ld
@@ -200,7 +207,7 @@ for src in "$here"/examples/*.ubl "$here/../../examples/arena_demo/ast_builder.u
 
   case "$name" in
     u_*)
-      if "$bin" emit "$src" -o "$ll" 2>"$out/$name.err"; then
+      if "$bin" emit "$src" -o "$ll" "${target_args[@]}" 2>"$out/$name.err"; then
         bad "$name" "was compiled, but it uses something the emitter does not support"
       else
         want="$(sed -n 's|^// expect-refusal: *||p' "$src" | head -n 1)"
@@ -224,7 +231,7 @@ for src in "$here"/examples/*.ubl "$here/../../examples/arena_demo/ast_builder.u
       link_inputs=()
       if [ -f "$csrc" ]; then link_inputs=("$csrc"); fi
       sed -n -e 's|^// out: ||p' -e 's|^// out:$||p' "$src" > "$out/$name.expected"
-      if ! "$bin" emit "$src" -o "$ll" 2>"$out/$name.err"; then
+      if ! "$bin" emit "$src" -o "$ll" "${target_args[@]}" 2>"$out/$name.err"; then
         bad "$name" "emit failed: $(head -n 3 "$out/$name.err" | tr '\n' ' ')"
         link_inputs=(); continue
       fi
@@ -258,7 +265,7 @@ for src in "$here"/examples/*.ubl "$here/../../examples/arena_demo/ast_builder.u
   t_interp0="$(now_ms)"
   "$bin" interp "$src" >"$out/$name.expected" 2>"$out/$name.interp.err"; interp_status=$?
   interp_ms=$(( $(now_ms) - t_interp0 ))
-  if ! "$bin" emit "$src" -o "$ll" 2>"$out/$name.err"; then
+  if ! "$bin" emit "$src" -o "$ll" "${target_args[@]}" 2>"$out/$name.err"; then
     bad "$name" "emit failed: $(head -n 3 "$out/$name.err" | tr '\n' ' ')"
     continue
   fi
@@ -338,7 +345,7 @@ if [ -f "$target" ] && [ -f "$golden" ]; then
   else
     bad "ast_builder (target)" "the interpreter no longer runs it or its output changed: $(head -n 2 "$out/ast_builder.err" | tr '\n' ' ')$(diff "$golden" "$out/ast_builder.actual" 2>/dev/null | head -n 3 | tr '\n' ' ')"
   fi
-  if "$bin" emit "$target" -o "$out/ast_builder.ll" >/dev/null 2>"$out/ast_builder.emit.err"; then
+  if "$bin" emit "$target" -o "$out/ast_builder.ll" "${target_args[@]}" >/dev/null 2>"$out/ast_builder.emit.err"; then
     echo "  note  ast_builder: the emitter compiles it; it runs in the equivalence loop above."
     printf 'NOTE\ttarget_emit\ttarget\tcompiles\n' >> "$out/results.tsv"
   else
