@@ -9,8 +9,10 @@
 
 pub mod driver;
 mod emit;
+pub mod target;
 
 pub use emit::CompileError;
+pub use target::Target;
 
 use ubel_stratum::ast::arena::AstArena;
 use ubel_stratum::error_management::{Diagnosable, Diagnostic};
@@ -74,9 +76,15 @@ pub fn check(source: &str) -> Result<(), CompileError> {
 
 /// Compile Ubel source to textual LLVM IR.
 pub fn compile(source: &str) -> Result<String, CompileError> {
+    compile_for(source, &Target::default())
+}
+
+/// Like [`compile`], for a given target: the widths the language leaves to the platform (docs/FFI_DESIGN.md, D16).
+/// The IR of a program that uses `usize` or `isize` is only valid for the pointer width it was made for.
+pub fn compile_for(source: &str, target: &Target) -> Result<String, CompileError> {
     let arena = AstArena::new();
     let fe = front_end(&arena, source)?;
-    emit::emit_program(&fe.program, &fe.ctx)
+    emit::emit_program(&fe.program, &fe.ctx, target)
 }
 
 /// What the interpreter did: everything it printed, and the error if it failed.

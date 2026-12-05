@@ -55,8 +55,8 @@ extern_type = attrs [ "pub" ] "extern" "type" name
 | D13 | `extern fn` per function now; an `extern { }` block later as sugar for a list of them | step 1 (the per-function form) |
 | D14 | The C symbol is the Ubel name; `@link_name("sym")` renames; `ubel_` and `llvm.` prefixes refused; two externs for one symbol must agree on the signature | step 3a (built; `@link` is step 3b) |
 | D15 | Extern signatures use width-explicit type names, plus `float` and `double` (decided 2026-12-01) | parser and emitter, step 3a |
-| D16 | `usize` and `isize` become pointer-width everywhere | step 4 |
-| D17 | The driver asks clang for the pointer width; `ubel-llvm emit --ptr-bits` | step 4 |
+| D16 | `usize` and `isize` become pointer-width in the native build; sema and the interpreter keep 64 bits | step 4a (built) |
+| D17 | The driver asks clang for the pointer width; `ubel-llvm emit --ptr-bits` | step 4a (built) |
 | D18 | An extern fn is implicitly LOW (confirmed 2026-12-01) | step 1 |
 | D19 | Rust's safety rule: a call needs `unsafe` unless the declaration is `safe` | parser step 1, sema step 2 (built; spelling confirmed) |
 | D20 | `ubel run` refuses an extern program before running anything | step 1 |
@@ -64,6 +64,7 @@ extern_type = attrs [ "pub" ] "extern" "type" name
 | D22 | `T?` may be NULL; a plain `T` traps on a NULL return | step 5 |
 | D23 | `--` arguments move after the sources; `@link("name")` becomes `-l<name>` | step 3b (built) |
 | D24 | Tests and demo: Rust tests, an `ffi_` example category, a real-engine demo workflow | steps 3 to 6 |
+| D25 | C's `long` and `unsigned long`: `c_long` and `c_ulong`, a distinct sema type whose width the emitter resolves per target | step 4b (decided 2026-12-01, not built) |
 
 ### D13. The form of the keyword
 Alternatives: a block `extern { fn ... }` (Rust and Go style, could later take a library name), or both.
@@ -102,12 +103,12 @@ Ubel's `usize` and `isize` are 64-bit on every target today (`ty_of_type` maps t
 interpreter backs `usize` with `u64`; example 35 documents `usize` as a `u64` alias). On the 32-bit targets
 (the `-m32` suite, the armv7 build) a C `size_t` or a pointer held as an integer is 32-bit, so a 64-bit
 `usize` in a signature silently mismatches. The owner chose to make them pointer-width everywhere.
-Reasoned, not tried: sema and the interpreter can keep modelling 64 bits (the host's width) and only a 32-bit
+Reasoned, and built in step 4a: sema and the interpreter keep modelling 64 bits (the host's width) and only a 32-bit
 native build narrows it, the way `size_t` does in any 32-bit C or Rust build; a literal above `u32::MAX` in a
-32-bit build would have to be refused by the emitter.
+32-bit build is refused by the emitter (for `isize`, above 2147483648).
 
-The emitter is target-neutral on purpose today (the comment at the size trick in `emit.rs` says one `.ll`
-is right for both widths), so it must learn the width. Chosen: the driver runs clang once with the same flags
+The emitter was target-neutral on purpose (the comment at the size trick in `emit.rs` says one `.ll`
+is right for both widths), so it had to learn the width. Built in step 4a, as chosen: the driver runs clang once with the same flags
 (`-dM -E`, reading `__SIZEOF_POINTER__`) and passes the answer to the emitter, so the two cannot disagree;
 `ubel-llvm emit` takes an explicit `--ptr-bits` (default 64). The cost is that a `.ll` stops being valid for
 both widths. Alternatives: keep the IR neutral and normalise `usize` after every operation (riskiest), or an
@@ -217,7 +218,8 @@ Each step is applied before the next is started, and each is verified on a fresh
 | 2 | Sema: the unsafe rule (`needs_unsafe`, the depth counter, `ExprKind::Unsafe`, TIER-018) with fixtures and tests | **delivered in chat 12** |
 | 3 | The emitter (step 3a): scalar externs compiled (`declare`, sign and zero extension at the declaration and at every call, `@link_name`, the D14 rules, the D15 spellings in the parser, `unsafe` as a statement and as an expression), the Rust tests | **delivered in chat 12** |
 | 3b | The driver (step 3b): the `--` arguments after the sources, `@link("name")` to `-l`, the `ffi_` example category with sibling C files and `// out:` lines | **delivered in chat 12** |
-| 4 | Pointer width: the clang query, `--ptr-bits`, `usize` and `isize` in the emitter, `-m32` tests, the example 35 text | not started |
+| 4 | Step 4a, pointer width: the clang query, `--ptr-bits` and `--long-bits`, `usize` and `isize` in the emitter (and in extern signatures), the `-m32` tests | **delivered in chat 12** |
+| 4b | `c_long` and `c_ulong` (D25) | not started |
 | 5 | Handles: `extern type` lowering, `T?` NULL | not started |
 | 6 | The demo workflow: the real `mid-ecs` world lifecycle | not started |
 
@@ -329,8 +331,8 @@ a Rust other than 1.85, `lsp` and `wasm_playground`, and the editor grammars.
   there: the call passed two words, the C function read one, and the program printed `-12884901885`. `llabs` takes a
   `long long`, 64 bits on every target, and the examples and the run test use it. An extern signature states the C ABI
   width and Ubel cannot check it; `long` and `unsigned long` have no Ubel name that follows the target (D15 refuses
-  `long` and `ulong` because they would claim a width). Whether to add target-following aliases for C's `long` and
-  `size_t` is open and comes up again with `usize` in step 4.
+  `long` and `ulong` because they would claim a width). Decided on 2026-12-01 (D25, section 15): `c_long` and
+  `c_ulong`, built in step 4b.
 - **Not in 3b.** Static or dynamic kinds for `@link` (D23 says none), a way to say where a library is, pointers and
   strings (slices 2 to 5), `usize` (step 4).
 
@@ -339,4 +341,65 @@ a Rust other than 1.85, `lsp` and `wasm_playground`, and the editor grammars.
 See the Log entry in `docs/LLVM_POC.md` for the numbers. What was **not** verified: macOS, lld and ld64 (any order
 works there, so the ordering fix is untested on them), GC stress with ASan and langbench, ARM, the new build tests at
 `-m32`, a Rust other than 1.85, `lsp` and `wasm_playground`, and the editor grammars.
+
+## 14. Step 4a: target widths (provisional)
+
+- **The target.** `ubel_llvm::Target { ptr_bits, long_bits }`, default 64 and 64 (`target.rs`). `compile_for(source,
+  &target)` emits for it; `compile(source)` is `compile_for` with the default, for callers that have no target (the
+  interpreter comparison, the wasm demo, whose programs use no `usize`).
+- **Asking clang.** `target::query(compiler, extra_flags)` runs `clang <target flags> -dM -E -x c -` and reads
+  `__SIZEOF_POINTER__` and `__SIZEOF_LONG__`. Only the arguments that can change the target are passed (`-m*` except
+  `-mllvm`, `--target=*`, `-target X`, `-arch X`), so a `.c`, an archive or `-l` after `--` is never read by the
+  preprocessor. A width that is not 32 or 64 is `None`, not a guess. The driver asks the compiler it will link with and
+  uses the default if it cannot answer, so a program that is wrong is still blamed first; a compiler that cannot run
+  its own preprocessor cannot build either.
+- **The command line.** `ubel-llvm emit --ptr-bits 32|64 --long-bits 32|64` (default 64; anything else is a usage
+  error). `run_equiv.sh` asks clang with `EXTRA_FLAGS` and passes both, so `-m32` emits for 32 bits.
+- **The emitter.** `usize` and `isize` are 32 bits when `ptr_bits` is 32 and 64 otherwise, in every position,
+  including extern signatures, where they are C's `size_t` and `ptrdiff_t` (step 3's refusal is lifted). `int`, `long` and
+  `i64` stay 64-bit. A literal that does not fit is refused at 32 bits: above 4294967295 for `usize`, above 2147483648
+  for `isize` (so `-2147483648` fits). `long_bits` is carried but unused until step 4b.
+- **Two mappings.** The emitter maps a type in two places: `ty_of_type` (a written type) and `ty_of_sema` (a type sema
+  inferred, such as a closure's result). Both follow the width. The second was missed at first and found by example 35 at
+  `-m32` (a function returning `fn(u8) usize`), then pinned by `a_closure_that_gives_a_usize_follows_the_width_too`.
+- **One sema edit.** `finish_int_literals` now records a literal in an `isize` context, as it does for `usize`. The first
+  `-m32` emit found why: `b + 1` with `b: isize` lowered the literal as 64-bit, because `isize` had been the default int
+  and needed no entry. The interpreter reads an `Isize` literal as the default int (`Value::Int`), and at 64 bits the
+  emitter gives `i64` as before, so nothing else changes.
+- **Equivalence.** Sema and the interpreter model 64 bits, so an example that computes a `usize` above 2^32 would differ
+  at `-m32`. `62_usize_width.ubl` keeps its values inside 32 bits and runs against the interpreter at both widths, with
+  a struct holding a `u8`, a string, a `usize` and an `isize` and an allocation loop. `ffi_04_size` calls C's `size_t` and `ptrdiff_t`
+  at both widths with a C file built under the same flags. `u_extern_usize.ubl` was re-aimed at a list in an extern
+  signature (the name stays; it began as the `usize` refusal). Example 35 had passed a `usize` of 10^12 to a closure maker;
+  it passes 10^6 now, because the first `-m32` run refused the literal, as designed, and the `usize` it subtracts 1 from is
+  7, not 0, because that wrap is 2^64-1 to the interpreter and 2^32-1 to a 32-bit build.
+- **Tests.** `target_width.rs`: clang's macros read for LP64, ILP32 and LLP64 and a 16-bit pointer refused, the flag
+  filter, the CLI flags and bad widths, clang's own answers for the host, `-m32`, 64-bit Windows (64-bit pointer, 32-bit
+  long) and armv7 Android, the IR at both widths, the literal limits, and real builds at the host width and at `-m32` (a
+  struct layout, and a C object with `size_t` and `ptrdiff_t`), skipped where a 32-bit program cannot run.
+
+## 15. D25: C's `long` and `unsigned long` (decided 2026-12-01, not built)
+
+The owner chose target-following spellings (option B) and, over a fixed 64-bit type that the native build narrows at the
+boundary, **a real target-dependent type in sema**. Measured first:
+
+- A C `long` is 8 bytes on 64-bit Linux and macOS, 4 on 32-bit targets (x86 `-m32`, armv7 Android, wasm32) and **4 on
+  64-bit Windows**, so it is not the pointer width; `int` is 4 and `long long` is 8 everywhere.
+- Ubel's `as` narrowing wraps, identically in the interpreter and native code: `5000000000 as i32` is `705032704`.
+- A full primitive integer type touches a lot: `isize` appears at about 60 sites in 12 files, 24 of them in
+  `type_infer.rs`, which the traits chat also edits. That is the size of this step, which is why it is 4b and not part of 4a.
+
+Sketch, to be confirmed before building: names `c_long` and `c_ulong`; two sema integer types with no width of their
+own, distinct from `i64` and `u64` the way `int` and `i64` are distinct today; the emitter resolves them in `ty_of_type`
+from `Target::long_bits`, so everything downstream sees an ordinary width and arithmetic wraps at the target's width,
+as C's does; a literal's range is checked by the emitter against the real width; the interpreter needs nothing, because it
+refuses extern programs. Open: whether the names may be written only in extern signatures (a value of that type then
+comes from an extern call and is cast with `as`) or anywhere (struct fields and locals, where the interpreter would need a
+model).
+
+## 16. Verification of step 4a
+
+See the Log entry in `docs/LLVM_POC.md` for the numbers. What was **not** verified: macOS, Windows and wasm32 builds (the
+widths are read from clang's macros for them in `target_width.rs`, but nothing was linked), ARM, GC stress with ASan and
+langbench, a Rust other than 1.85, `lsp` and `wasm_playground`, and the editor grammars.
 

@@ -53,6 +53,7 @@ use ubel_stratum::ast::{
 use ubel_stratum::ast::expressions::{Lambda, LambdaBody, MatchArm, MatchArmBody, OrElseFallback};
 use ubel_stratum::ast::patterns::{EnumPatternPayload, PatternKind};
 use ubel_stratum::lexer::IntSuffix;
+use crate::target::Target;
 use ubel_stratum::sema::{SemaContext, SemaType, TypeId};
 
 // ── errors ───────────────────────────────────────────────────────
@@ -395,6 +396,8 @@ fn stmt_kind_name(k: &StmtKind) -> &'static str {
 // ── the emitter ──────────────────────────────────────────────────
 
 struct Emitter<'a> {
+    /// The widths the language leaves to the platform (docs/FFI_DESIGN.md, D16): `usize` and `isize` follow `ptr_bits`.
+    target: Target,
     ctx: &'a SemaContext,
     sigs: HashMap<String, Sig>,
     structs: Vec<StructInfo>,
@@ -484,10 +487,10 @@ struct Emitter<'a> {
 
 /// Emit the program. Which MID functions take the hidden arena is found by emitting until the set stops growing: the
 /// emitter itself is the judge of what allocates, so there is no second walk over the syntax tree to keep in step.
-pub(crate) fn emit_program(program: &Program, ctx: &SemaContext) -> R<String> {
+pub(crate) fn emit_program(program: &Program, ctx: &SemaContext, target: &Target) -> R<String> {
     let mut needs: BTreeSet<String> = BTreeSet::new();
     loop {
-        let (out, found) = emit_pass(program, ctx, &needs)?;
+        let (out, found) = emit_pass(program, ctx, &needs, target)?;
         let next: BTreeSet<String> = needs.union(&found).cloned().collect();
         if next == needs {
             return Ok(out);
@@ -496,8 +499,8 @@ pub(crate) fn emit_program(program: &Program, ctx: &SemaContext) -> R<String> {
     }
 }
 
-fn emit_pass(program: &Program, ctx: &SemaContext, needs: &BTreeSet<String>) -> R<(String, BTreeSet<String>)> {
-    let mut e = Emitter::new(ctx, needs.clone());
+fn emit_pass(program: &Program, ctx: &SemaContext, needs: &BTreeSet<String>, target: &Target) -> R<(String, BTreeSet<String>)> {
+    let mut e = Emitter::new(ctx, needs.clone(), *target);
     e.collect_structs(program)?;
     let mut ext_lines: HashMap<String, String> = HashMap::new();
     let mut libs: Vec<String> = Vec::new();
@@ -575,8 +578,9 @@ fn emit_pass(program: &Program, ctx: &SemaContext, needs: &BTreeSet<String>) -> 
 }
 
 impl<'a> Emitter<'a> {
-    fn new(ctx: &'a SemaContext, needs: BTreeSet<String>) -> Self {
+    fn new(ctx: &'a SemaContext, needs: BTreeSet<String>, target: Target) -> Self {
         Emitter {
+            target,
             needs,
             discovered: BTreeSet::new(),
             cur_needs: false,
@@ -991,14 +995,16 @@ impl<'a> Emitter<'a> {
 
     fn ty_of_type(&self, t: &ubel_stratum::ast::Type) -> R<Ty> {
         match t.kind {
-            TypeKind::Int | TypeKind::Long | TypeKind::I64 | TypeKind::Isize => Ok(Ty::I64),
+            TypeKind::Int | TypeKind::Long | TypeKind::I64 => Ok(Ty::I64),
+            TypeKind::Isize => Ok(if self.target.ptr_bits == 32 { Ty::Int(IntTy::I32) } else { Ty::I64 }),
             TypeKind::I8 | TypeKind::Byte => Ok(Ty::Int(IntTy::I8)),
             TypeKind::I16 => Ok(Ty::Int(IntTy::I16)),
             TypeKind::I32 => Ok(Ty::Int(IntTy::I32)),
             TypeKind::U8 | TypeKind::Ubyte => Ok(Ty::Int(IntTy::U8)),
             TypeKind::U16 => Ok(Ty::Int(IntTy::U16)),
             TypeKind::U32 | TypeKind::Uint => Ok(Ty::Int(IntTy::U32)),
-            TypeKind::U64 | TypeKind::Ulong | TypeKind::Usize => Ok(Ty::Int(IntTy::U64)),
+            TypeKind::U64 | TypeKind::Ulong => Ok(Ty::Int(IntTy::U64)),
+            TypeKind::Usize => Ok(Ty::Int(if self.target.ptr_bits == 32 { IntTy::U32 } else { IntTy::U64 })),
             TypeKind::Short | TypeKind::Ushort => {
                 unsupported(t.span, "`short` and `ushort` (sema widens them; write `i16` or `u16`)")
             }
@@ -1313,6 +1319,26 @@ impl<'a> Emitter<'a> {
         Ok(Sig { params, ret, tier: f.tier, ext: None })
     }
 
+    /// The type of an integer literal with `suffix`. `usize` and `isize` follow the target's pointer width (docs/FFI_DESIGN.md,
+    /// D16): 32 bits on a 32-bit target, where a literal that does not fit is refused, although sema and the interpreter,
+    /// which model 64 bits, accept it.
+    fn suffix_ty(&self, suffix: IntSuffix, value: u64, span: Span) -> R<Ty> {
+        if self.target.ptr_bits != 32 {
+            return Ok(int_suffix_ty(suffix));
+        }
+        match suffix {
+            IntSuffix::Usize if value > u64::from(u32::MAX) => {
+                unsupported(span, "an integer literal above 4294967295 as a `usize` on a 32-bit target")
+            }
+            IntSuffix::Isize if value > 2147483648 => {
+                unsupported(span, "an integer literal above 2147483648 as an `isize` on a 32-bit target")
+            }
+            IntSuffix::Usize => Ok(Ty::Int(IntTy::U32)),
+            IntSuffix::Isize => Ok(Ty::Int(IntTy::I32)),
+            _ => Ok(int_suffix_ty(suffix)),
+        }
+    }
+
     /// The extension attribute C's calling convention wants on an integer narrower than 32 bits, at the declaration
     /// and at every call (docs/FFI_DESIGN.md, D13 to D15): the caller extends and the callee relies on it. Other
     /// types take none.
@@ -1383,10 +1409,6 @@ impl<'a> Emitter<'a> {
 
     fn extern_ty(&self, t: &ubel_stratum::ast::Type, is_result: bool) -> R<Ty> {
         match t.kind {
-            TypeKind::Usize | TypeKind::Isize => unsupported(
-                t.span,
-                "`usize` and `isize` in an extern signature (they become pointer-width in step 4 of docs/FFI_DESIGN.md)",
-            ),
             TypeKind::Void if is_result => Ok(Ty::Void),
             TypeKind::Void => unsupported(t.span, "`void` as a parameter type"),
             _ => match self.ty_of_type(t)? {
@@ -2017,13 +2039,13 @@ impl<'a> Emitter<'a> {
                 // Sema records every integer literal whose context gave it a width other than
                 // the default 64-bit `int`. Such a literal must not be lowered as an i64.
                 if let Some(&suffix) = self.ctx.int_literal_types.get(&e.span) {
-                    let ty = int_suffix_ty(suffix);
+                    let ty = self.suffix_ty(suffix, n as u64, e.span)?;
                     return Ok(Val { v: int_const(ty, n as u64), ty });
                 }
                 Ok(Val { v: n.to_string(), ty: Ty::I64 })
             }
             ExprKind::Lit(Literal::TypedInt { raw, suffix }) => {
-                let ty = int_suffix_ty(suffix);
+                let ty = self.suffix_ty(suffix, raw, e.span)?;
                 Ok(Val { v: int_const(ty, raw), ty })
             }
             ExprKind::Lit(Literal::Bool(b)) => Ok(Val { v: b.to_string(), ty: Ty::I1 }),
@@ -3978,14 +4000,16 @@ impl<'a> Emitter<'a> {
         let mut id = start;
         loop {
             match self.ctx.types.get(id) {
-                SemaType::Int | SemaType::Long | SemaType::I64 | SemaType::Isize => return Some(Ty::I64),
+                SemaType::Int | SemaType::Long | SemaType::I64 => return Some(Ty::I64),
+                SemaType::Isize => return Some(if self.target.ptr_bits == 32 { Ty::Int(IntTy::I32) } else { Ty::I64 }),
                 SemaType::I8 => return Some(Ty::Int(IntTy::I8)),
                 SemaType::I16 => return Some(Ty::Int(IntTy::I16)),
                 SemaType::I32 => return Some(Ty::Int(IntTy::I32)),
                 SemaType::U8 => return Some(Ty::Int(IntTy::U8)),
                 SemaType::U16 => return Some(Ty::Int(IntTy::U16)),
                 SemaType::U32 | SemaType::Uint => return Some(Ty::Int(IntTy::U32)),
-                SemaType::U64 | SemaType::Ulong | SemaType::Usize => return Some(Ty::Int(IntTy::U64)),
+                SemaType::U64 | SemaType::Ulong => return Some(Ty::Int(IntTy::U64)),
+                SemaType::Usize => return Some(Ty::Int(if self.target.ptr_bits == 32 { IntTy::U32 } else { IntTy::U64 })),
                 SemaType::Float | SemaType::F32 => return Some(Ty::F32),
                 SemaType::Double | SemaType::F64 => return Some(Ty::F64),
                 SemaType::Bool => return Some(Ty::I1),

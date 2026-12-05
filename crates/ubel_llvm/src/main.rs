@@ -1,7 +1,8 @@
 //! `ubel-llvm`: emit LLVM IR from Ubel source, build a native executable, or run the
 //! interpreter for comparison.
 //!
-//!   ubel-llvm emit   <file.ubl> [-o out.ll]    textual LLVM IR (to stdout without -o)
+//!   ubel-llvm emit   <file.ubl> [-o out.ll] [--ptr-bits 32|64] [--long-bits 32|64]
+//!                                    textual LLVM IR (to stdout without -o); the widths default to 64
 //!   ubel-llvm interp <file.ubl>                run in the interpreter, print its output
 //!   ubel-llvm check  <file.ubl>                front end only
 //!   ubel-llvm build  <file.ubl> [options]      native executable (needs clang 15 or newer)
@@ -23,7 +24,7 @@ use std::process::ExitCode;
 use ubel_llvm::driver::{self, BuildError, BuildOptions, OptLevel};
 
 fn usage() -> ExitCode {
-    eprintln!("usage: ubel-llvm emit <file.ubl> [-o out.ll] | interp <file.ubl> | check <file.ubl>");
+    eprintln!("usage: ubel-llvm emit <file.ubl> [-o out.ll] [--ptr-bits 32|64] [--long-bits 32|64] | interp <file.ubl> | check <file.ubl>");
     eprintln!("       ubel-llvm build <file.ubl> [-o out] [--cc PATH] [-O0|-O1|-O2|-O3|-Os] [--keep-temps] [-v] [-- clang flags]");
     ExitCode::from(2)
 }
@@ -63,7 +64,17 @@ fn main() -> ExitCode {
                 },
                 None => None,
             };
-            match ubel_llvm::compile(&source) {
+            let bits = |flag: &str| -> Option<u32> {
+                match args.iter().position(|a| a == flag) {
+                    Some(i) => args.get(i + 1).and_then(|v| v.parse::<u32>().ok()).filter(|b| *b == 32 || *b == 64),
+                    None => Some(64),
+                }
+            };
+            let (Some(ptr_bits), Some(long_bits)) = (bits("--ptr-bits"), bits("--long-bits")) else {
+                return usage();
+            };
+            let target = ubel_llvm::Target { ptr_bits, long_bits };
+            match ubel_llvm::compile_for(&source, &target) {
                 Ok(ir) => match out_path {
                     Some(p) => match std::fs::write(&p, ir) {
                         Ok(()) => ExitCode::SUCCESS,

@@ -6801,8 +6801,9 @@ impl<'a> InferCtx<'a> {
                 continue;
             }
             if applied == TypeId::ERROR { continue; }
-            // `int`, `long`, `i64` and `isize` are all the interpreter's
-            // default 64-bit value, so they need no entry.
+            // `int`, `long` and `i64` are the interpreter's default 64-bit value, so they need no entry.
+            // `isize` does: the native backend gives it the pointer width (docs/FFI_DESIGN.md, D16), so the type of a
+            // literal in an `isize` context is recorded, as for `usize`. The interpreter reads it as the default.
             let suffix = match self.ctx.types.get(applied) {
                 SemaType::I8    => Some(IntSuffix::I8),
                 SemaType::I16   => Some(IntSuffix::I16),
@@ -6812,6 +6813,7 @@ impl<'a> InferCtx<'a> {
                 SemaType::U32 | SemaType::Uint              => Some(IntSuffix::U32),
                 SemaType::U64 | SemaType::Ulong             => Some(IntSuffix::U64),
                 SemaType::Usize                             => Some(IntSuffix::Usize),
+                SemaType::Isize => Some(IntSuffix::Isize),
                 _ => None,
             };
             if let Some(s) = suffix {

@@ -444,7 +444,13 @@ pub fn is_lib_name(s: &str) -> bool {
 /// Compile Ubel source to an executable. Front end and emitter errors are reported before the
 /// compiler is looked for, so a program that is wrong is never blamed on a missing clang.
 pub fn build(source: &str, opts: &BuildOptions) -> Result<BuildOutput, BuildError> {
-    let ir = crate::compile(source)?;
+    // The widths come from the compiler that will link the program, asked with the same target flags (D17). A missing
+    // or unhelpful compiler is not reported here, so a program that is wrong is still blamed first: the default is 64.
+    let target = find_compiler(opts.cc.as_deref())
+        .ok()
+        .and_then(|c| crate::target::query(&c.path, &opts.extra_flags))
+        .unwrap_or_default();
+    let ir = crate::compile_for(source, &target)?;
     build_ir(&ir, opts)
 }
 
