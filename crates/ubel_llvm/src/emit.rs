@@ -300,6 +300,8 @@ struct Sig {
     /// The C symbol of an `extern fn` (docs/FFI_DESIGN.md, D14): the function is declared, not defined, and is
     /// called by this name. `None` for a function written in Ubel, which is emitted as `@ubel_<name>`.
     ext: Option<String>,
+    /// The `extern type` an extern fn gives back, when its result is one: a NULL result stops the program (D22).
+    handle_ret: Option<String>,
 }
 
 #[derive(Clone)]
@@ -402,6 +404,8 @@ struct Emitter<'a> {
     sigs: HashMap<String, Sig>,
     structs: Vec<StructInfo>,
     struct_ids: HashMap<String, usize>,
+    /// The `extern type` names (docs/FFI_DESIGN.md, D21): handles, not structs, so they have no id and no layout.
+    handles: BTreeSet<String>,
     enums: Vec<EnumInfo>,
     enum_ids: HashMap<String, usize>,
     esized: BTreeSet<usize>,
@@ -588,6 +592,7 @@ impl<'a> Emitter<'a> {
             sigs: HashMap::new(),
             structs: Vec::new(),
             struct_ids: HashMap::new(),
+            handles: BTreeSet::new(),
             enums: Vec::new(),
             enum_ids: HashMap::new(),
             esized: BTreeSet::new(),
@@ -935,9 +940,65 @@ impl<'a> Emitter<'a> {
         }
     }
 
+    /// The type of an `extern type` handle (docs/FFI_DESIGN.md, D21): an unsigned integer as wide as a pointer on the
+    /// target. The collector never traces it (it is not a pointer to a Ubel object) and a C pointer travels in the same
+    /// register as an integer of that width.
+    fn handle_ty(&self) -> Ty {
+        Ty::Int(if self.target.ptr_bits == 32 { IntTy::U32 } else { IntTy::U64 })
+    }
+
+    /// Whether a written type names an `extern type`.
+    fn is_handle_type(&self, t: &ubel_stratum::ast::Type) -> bool {
+        matches!(t.kind, TypeKind::Named { path: [name], .. } if self.handles.contains(*name))
+    }
+
+    /// Whether a sema type is an `extern type`; with `deep` also the element type of a list (printing a list of handles
+    /// is refused as well). Sema gives no type at all (`<unknown>`) to a field read inside `with arena` and to one made
+    /// through a `&Struct` parameter, so `println(p.h)` there is not refused and prints the address as a number: a known
+    /// limit (docs/FFI_DESIGN.md, step 5) that a distinct handle type in the emitter would close.
+    fn sema_is_handle(&self, start: TypeId, deep: bool) -> bool {
+        let mut id = start;
+        loop {
+            match self.ctx.types.get(id) {
+                SemaType::List(inner) if deep => id = *inner,
+                SemaType::Named { def, .. } => {
+                    return self.handles.contains(&self.ctx.symbols.lookup(*def).name);
+                }
+                _ => return false,
+            }
+        }
+    }
+
+    /// `println(h)` and `"{h}"` on a handle, or on a list of them, are refused: an address is different on every run,
+    /// and `h as usize` says what is meant.
+    fn refuse_handle_print(&self, span: Span) -> R<()> {
+        if let Some(&id) = self.ctx.expr_types.get(&span) {
+            if self.sema_is_handle(id, true) {
+                return unsupported(span, "printing a handle (an address differs between runs; print `h as usize` if that is meant)");
+            }
+        }
+        Ok(())
+    }
+
+    /// A handle that is not optional is never NULL (docs/FFI_DESIGN.md, D22): the program stops where one would appear,
+    /// as the result of an extern fn and as the value of a cast to the handle type.
+    fn null_trap(&mut self, v: &str, ty: Ty, message: &str) {
+        let isnull = self.fresh();
+        self.inst(&format!("{isnull} = icmp eq {} {v}, 0", ty.ir()));
+        let bad = self.label("nullhandle");
+        let ok = self.label("handleok");
+        self.term(&format!("br i1 {isnull}, label %{bad}, label %{ok}"));
+        self.begin(&bad);
+        let (msg, len) = self.string_const(message);
+        self.inst(&format!("call void @ubel_panic(ptr {msg}, i64 {len})"));
+        self.term("unreachable");
+        self.begin(&ok);
+    }
+
     /// A value that goes INTO a string that is built (an interpolated string used as a value): numbers, bool and
     /// strings. Lists and optionals can be printed directly (`println(xs)`) but are not converted to strings yet.
     fn need_printable(&self, got: &Val, span: Span) -> R<()> {
+        self.refuse_handle_print(span)?;
         self.need_value(got, span)?;
         match got.ty {
             Ty::Struct(_) => return unsupported(span, "printing a struct value (print its fields)"),
@@ -957,6 +1018,7 @@ impl<'a> Emitter<'a> {
     /// A value that is printed directly by `print` / `println` (also from inside an interpolated string they print):
     /// numbers, bool, strings, `null`, and lists and optionals of those.
     fn need_print_item(&self, got: &Val, span: Span) -> R<()> {
+        self.refuse_handle_print(span)?;
         if got.ty == Ty::Null {
             return Ok(());
         }
@@ -1022,6 +1084,9 @@ impl<'a> Emitter<'a> {
             }
             TypeKind::List(None) => unsupported(t.span, "a list type without an element type"),
             TypeKind::Optional(inner) => {
+                if self.is_handle_type(inner) {
+                    return unsupported(t.span, "an optional handle (`T?` on an extern type waits for the NULL niche of D22; a plain handle is never NULL)");
+                }
                 let it = self.ty_of_type(inner)?;
                 if !Self::opt_inner_ok(it) {
                     return unsupported(t.span, "an optional of this type (numbers, bool, strings, structs, enums and lists so far)");
@@ -1066,6 +1131,7 @@ impl<'a> Emitter<'a> {
                         (None, Some(&eid)) => Ok(Ty::Enum(eid)),
                         // `Str` is another spelling of `string` (sema and the interpreter accept it; the
                         // self-hosted tokenizer writes its string fields that way).
+                        (None, None) if self.handles.contains(*name) => Ok(self.handle_ty()),
                         (None, None) if *name == "Str" => Ok(Ty::Str),
                         (None, None) => unsupported(t.span, format!("the type `{name}` (only integers, floats, bool, string, void, plain structs and enums, and lists of those, so far)")),
                     },
@@ -1091,7 +1157,12 @@ impl<'a> Emitter<'a> {
                 // `edge struct Name [lifetime L]`: the lifetime is sema's business, a `&L T`
                 // field is an ordinary pointer here, so edge structs need nothing special.
                 if s.attributes.iter().any(|a| a.name == "extern") {
-                    return unsupported(s.span, "extern types (docs/FFI_DESIGN.md, step 5)");
+                    if s.attributes.iter().any(|a| a.name != "extern") {
+                        return unsupported(s.span, "attributes on an extern type");
+                    }
+                    // A handle (docs/FFI_DESIGN.md, D21): no layout and no struct id, an integer as wide as a pointer.
+                    self.handles.insert(s.name.to_string());
+                    continue;
                 }
                 if !s.attributes.is_empty() {
                     return unsupported(s.span, "attributes on structs");
@@ -1260,7 +1331,12 @@ impl<'a> Emitter<'a> {
                     | SemaType::Str
                     | SemaType::Null
                     | SemaType::Var(_) => return Ok(()),
-                    SemaType::Optional(inner) => id = *inner,
+                    SemaType::Optional(inner) => {
+                        if self.sema_is_handle(*inner, false) {
+                            return unsupported(e.span, "an optional handle (`T?` on an extern type waits for the NULL niche of D22; a plain handle is never NULL)");
+                        }
+                        id = *inner
+                    }
                     SemaType::Unknown if own_type_is_authoritative => return Ok(()),
                     SemaType::Function { is_fallible: false, .. } => return Ok(()),
                     SemaType::GcRef(inner) => id = *inner,
@@ -1271,7 +1347,8 @@ impl<'a> Emitter<'a> {
                     SemaType::Named { def, args }
                         if args.is_empty()
                             && (self.struct_ids.contains_key(&self.ctx.symbols.lookup(*def).name)
-                                || self.enum_ids.contains_key(&self.ctx.symbols.lookup(*def).name)) =>
+                                || self.enum_ids.contains_key(&self.ctx.symbols.lookup(*def).name)
+                                || self.handles.contains(&self.ctx.symbols.lookup(*def).name)) =>
                     {
                         return Ok(())
                     }
@@ -1316,7 +1393,7 @@ impl<'a> Emitter<'a> {
                 self.ty_of_type(rt.ty)?
             }
         };
-        Ok(Sig { params, ret, tier: f.tier, ext: None })
+        Ok(Sig { params, ret, tier: f.tier, ext: None, handle_ret: None })
     }
 
     /// The type of an integer literal with `suffix`. `usize` and `isize` follow the target's pointer width (docs/FFI_DESIGN.md,
@@ -1378,7 +1455,11 @@ impl<'a> Emitter<'a> {
             None => Ty::Void,
             Some(rt) => self.extern_ty(rt.ty, true)?,
         };
-        Ok(Sig { params, ret, tier: f.tier, ext: Some(symbol) })
+        let handle_ret = f.return_type.and_then(|rt| match rt.ty.kind {
+            TypeKind::Named { path: [name], .. } if self.handles.contains(*name) => Some(name.to_string()),
+            _ => None,
+        });
+        Ok(Sig { params, ret, tier: f.tier, ext: Some(symbol), handle_ret })
     }
 
     /// The C symbol of an extern fn: its own name, or the string of `@link_name`. The names the native runtime and
@@ -1641,6 +1722,7 @@ impl<'a> Emitter<'a> {
                 let want = match ty.map(|t| self.ty_of_type(t)) {
                     Some(Ok(w)) => Some(w),
                     // an annotation the emitter cannot lower matters for `List.new()` (its element type): say why
+                    Some(Err(err)) if ty.map_or(false, |t| matches!(t.kind, TypeKind::Optional(inner) if self.is_handle_type(inner))) => return Err(err),
                     Some(Err(err)) if self.is_list_new_call(value) => return Err(err),
                     _ => None,
                 };
@@ -2072,7 +2154,11 @@ impl<'a> Emitter<'a> {
             ExprKind::As { expr: inner, ty } => {
                 let target = self.ty_of_type(ty)?;
                 let v = self.expr(inner)?;
-                self.cast(&v, target, e.span)
+                let r = self.cast(&v, target, e.span)?;
+                if self.is_handle_type(ty) {
+                    self.null_trap(&r.v, r.ty, "a handle that is not optional cannot be NULL (the integer cast to an extern type was 0)");
+                }
+                Ok(r)
             }
             ExprKind::UnaryOp { op, operand } => {
                 let v = self.expr(operand)?;
@@ -2256,6 +2342,9 @@ impl<'a> Emitter<'a> {
         };
         let sid = match self.struct_ids.get(name) {
             Some(&i) => i,
+            None if self.handles.contains(name) => {
+                return unsupported(e.span, "building a value of an extern type with a struct literal (a handle comes from an extern fn, or from an address with `n as Name`)")
+            }
             None => return unsupported(e.span, format!("struct literals of `{name}` (only plain structs declared in this file)")),
         };
         let arena = self.alloc_site(e.span, "a struct literal")?;
@@ -3869,6 +3958,10 @@ impl<'a> Emitter<'a> {
             let t = self.fresh();
             let ret_attr = if sig.ext.is_some() { Self::ext_attr(sig.ret) } else { "" };
             self.inst(&format!("{t} = call {}{} @{}({}){boundary}", ret_attr, sig.ret.ir(), callee_sym, ops.join(", ")));
+            if let Some(h) = &sig.handle_ret {
+                let message = format!("the extern fn `{name}` returned NULL, but its result type `{h}` is not optional");
+                self.null_trap(&t, sig.ret, &message);
+            }
             Ok(Val { v: t, ty: sig.ret })
         }
     }

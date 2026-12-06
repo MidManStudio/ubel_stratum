@@ -60,11 +60,12 @@ extern_type = attrs [ "pub" ] "extern" "type" name
 | D18 | An extern fn is implicitly LOW (confirmed 2026-12-01) | step 1 |
 | D19 | Rust's safety rule: a call needs `unsafe` unless the declaration is `safe` | parser step 1, sema step 2 (built; spelling confirmed) |
 | D20 | `ubel run` refuses an extern program before running anything | step 1 |
-| D21 | Opaque handles are declared with `extern type` | parser step 1, lowering step 5 |
-| D22 | `T?` may be NULL; a plain `T` traps on a NULL return | step 5 |
+| D21 | Opaque handles are declared with `extern type` | parser step 1, lowering built in step 5 (chat 13, provisional) |
+| D22 | `T?` may be NULL; a plain `T` traps on a NULL return | step 5 (the trap is built; `T?` on a handle is refused until its niche is built) |
 | D23 | `--` arguments move after the sources; `@link("name")` becomes `-l<name>` | step 3b (built) |
 | D24 | Tests and demo: Rust tests, an `ffi_` example category, a real-engine demo workflow | steps 3 to 6 |
 | D25 | C's `long` and `unsigned long`: `c_long` and `c_ulong`, a distinct sema type whose width the emitter resolves per target | step 4b (decided 2026-12-01, not built) |
+| D26 | Handle values (chat 13): they live anywhere an integer can, `as` works both ways, `0 as Counter` stops the program, and `println(h)` is refused (write `h as usize`) wherever sema knows the type | step 5 (built, provisional) |
 
 ### D13. The form of the keyword
 Alternatives: a block `extern { fn ... }` (Rust and Go style, could later take a library name), or both.
@@ -172,6 +173,8 @@ represented as the pointer itself with 0 meaning none, so it costs nothing. The 
 `mid_net_player_event_new` returns NULL on a null pointer or invalid UTF-8). The emitter's optionals are
 limited today (pointers and boxes, only `==` and `!=`), so `T?` on a handle is a new niche case there.
 
+Status (chat 13): the plain handle is built (section 17); `T?` on a handle is still refused.
+
 ### D23. Linking
 The driver puts `--` arguments before `program.ll` and the runtime sources. **Verified with GNU ld 2.42 through
 gcc (not through `ubel build`):** a library placed before the source it serves gives "undefined reference";
@@ -220,7 +223,8 @@ Each step is applied before the next is started, and each is verified on a fresh
 | 3b | The driver (step 3b): the `--` arguments after the sources, `@link("name")` to `-l`, the `ffi_` example category with sibling C files and `// out:` lines | **delivered in chat 12** |
 | 4 | Step 4a, pointer width: the clang query, `--ptr-bits` and `--long-bits`, `usize` and `isize` in the emitter (and in extern signatures), the `-m32` tests | **delivered in chat 12** |
 | 4b | `c_long` and `c_ulong` (D25) | not started |
-| 5 | Handles: `extern type` lowering, `T?` NULL | not started |
+| 5 | Handles (step 5): `extern type` lowered as a pointer-width integer, the NULL trap on an extern result and on a cast, `as` both ways, the refusals, the `ffi_05_handle` example, `extern_handles.rs` | **delivered in chat 13** |
+| 5b | `T?` on a handle: the NULL niche of D22 (the pointer itself, 0 for none) | not started |
 | 6 | The demo workflow: the real `mid-ecs` world lifecycle | not started |
 
 ## 6. The slices after the first (proposed, not decided)
@@ -402,4 +406,58 @@ model).
 See the Log entry in `docs/LLVM_POC.md` for the numbers. What was **not** verified: macOS, Windows and wasm32 builds (the
 widths are read from clang's macros for them in `target_width.rs`, but nothing was linked), ARM, GC stress with ASan and
 langbench, a Rust other than 1.85, `lsp` and `wasm_playground`, and the editor grammars.
+
+## 17. Step 5: handles (D21, D22, D26; provisional)
+
+`extern type Name` is lowered. Sema is unchanged and still sees a distinct named type; the emitter keeps the names in
+`Emitter.handles` (no struct id, no layout) and gives every value of such a type the type `handle_ty()`: an unsigned
+integer as wide as a pointer, `i32` on a 32-bit target and `i64` otherwise (the width comes from `Target`, section 14). The
+collector never traces it, and a C pointer travels in the register an integer of that width uses. The owner chose the
+rules one question at a time in chat 13 (D26, all provisional):
+
+| Question | Chosen | The other options |
+|---|---|---|
+| Where may a handle live? | Anywhere an integer can: locals, parameters, results, struct fields, list elements | locals, parameters and results only; fields but not lists |
+| What may `as` do? | Both directions, C style: `h as usize`, `n as Counter` | refuse every cast; handle to integer only |
+| What does `0 as Counter` do? | It stops the program, as a NULL result from C does: a plain handle is never NULL (D22) | let the cast pass 0 through; drop the NULL trap |
+| May a handle be printed? | Refused ("printing a handle"): write `h as usize`. Rust's raw pointers have no `Display` either (only `{:?}` and `{:p}`); Ubel has no format specifiers | print the address as an unsigned number |
+
+What the emitter does, all of it in `crates/ubel_llvm/src/emit.rs` (no change to core or rd_parser, so nothing conflicts
+with the traits chat):
+
+- An extern fn whose declared result is a handle gets a check after every call: `icmp eq` 0 then `ubel_panic` with
+  "the extern fn `f` returned NULL, but its result type `Name` is not optional" (exit status 1). Parameters are not
+  checked: only an extern result or a cast can give a handle, and both are.
+- A cast to a handle type is an ordinary integer cast (zero extension or truncation to the pointer width) followed by
+  the same check: "a handle that is not optional cannot be NULL (the integer cast to an extern type was 0)". A cast
+  from a handle to an integer has no check. A handle is unsigned, so at 32 bits `h as i64` widens by zero extension.
+- `==` and `!=` compare the integers. A handle in a struct field or a list is an integer there (no mask bit for the
+  collector, 4 or 8 bytes).
+- Refused with "not supported yet": a struct literal of an extern type (`Counter {}`, which sema accepts); an
+  attribute on an extern type; `Counter?` written anywhere (parameter, result, field, annotation) or inferred (`pop`
+  and `first` on a list of handles); printing, interpolating or printing a list of handles.
+- Sema keeps two handle types apart, rejects `c + 1` and an integer where a handle is wanted, and accepts every
+  refusal above, so `ubel check` passes where `ubel build` refuses.
+
+Known limits (not fixed):
+
+- **Printing is refused only where sema knows the type.** Sema gives no type (`<unknown>`) to a field read inside
+  `with arena` and to one made through a `&Struct` parameter, so `println(p.h)` there is not refused and prints the
+  address as an unsigned number. Nothing unsafe happens. A total refusal needs a distinct handle type inside the
+  emitter (every `match` on `Ty`, every size and layout site), which is a step of its own.
+- No ownership check: freeing a handle twice or using it after the free is the program's bug, a handle in a dead
+  GC object leaks the C object, and `mid_ecs_world_free(NULL)` is not reachable from a plain handle.
+- `T?` on a handle waits for the niche (the pointer itself, 0 for none); the emitter's boxed optional is not used for
+  it, so the two cannot be mixed up later.
+- Checked at 64 and 32 bits on x86 only; a handle is an integer in the IR, which is the same register as a pointer on
+  x86-64, 32-bit x86 and AArch64, but nothing was linked for aarch64, macOS, Windows or wasm32.
+
+## 18. Verification of step 5
+
+See the Log entry in `docs/LLVM_POC.md` for the numbers. What was **not** verified: the real engine crates (the step 6
+demo is where a real C library is first linked), aarch64, macOS, Windows and wasm32 builds, the whole suite in
+`GC_STRESS` mode, and the printing of a handle through `with arena` and a `&Struct` parameter (a known gap, above).
+Checked beyond the tests: `ffi_05_handle` passes under ASan+UBSan at -O0 and -O2 in `run_equiv.sh` (both widths) and,
+run by hand, with the collector forced before every allocation (`UBEL_GC_STRESS=1`: 5 collections for its 5
+allocations) at 64 and 32 bits, with the same output.
 
