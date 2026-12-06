@@ -1,0 +1,10 @@
+// Not supported on purpose: a struct literal of an extern type (docs/FFI_DESIGN.md, step 5). The declaration has no
+// fields, so there is nothing to build; sema accepts the literal, the native backend refuses it. A handle comes from
+// an extern fn, or from an address with `n as Counter`.
+// expect-refusal: building a value of an extern type
+extern type Counter
+
+fn main() void {
+    let c = Counter {}
+    println(1)
+}

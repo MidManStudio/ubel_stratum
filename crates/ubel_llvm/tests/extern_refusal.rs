@@ -1,5 +1,5 @@
-//! What the native backend still refuses about `extern` (docs/FFI_DESIGN.md): extern types (step 5) and every
-//! signature type beyond the scalars (slices 2 to 5; `usize` and `isize` are scalars since step 4). A body-less function
+//! What the native backend still refuses about `extern` (docs/FFI_DESIGN.md): every
+//! signature type beyond the scalars and handles (slices 2 to 5; `usize` and `isize` are scalars since step 4). A body-less function
 //! must never be built as an ordinary function that traps when it is called, so the refusals are pinned here and not
 //! only by the `u_extern_*` examples (which the shell scripts sweep, but `cargo test` does not). What does compile is
 //! in `extern_calls.rs`.
@@ -12,10 +12,9 @@ fn refusal(source: &str) -> String {
 }
 
 #[test]
-fn an_extern_type_is_refused_as_not_supported_yet() {
-    let msg = refusal("extern type Counter\n\nfn main() void {\n    println(1)\n}\n");
-    assert!(msg.contains("not supported yet"), "{msg}");
-    assert!(msg.contains("extern types"), "{msg}");
+fn an_extern_type_declaration_compiles_since_step_5() {
+    // It was refused as "extern types" until step 5; the refusals that remain are in `extern_handles.rs`.
+    assert!(ubel_llvm::compile("extern type Counter\n\nfn main() void {\n    println(1)\n}\n").is_ok());
 }
 
 #[test]

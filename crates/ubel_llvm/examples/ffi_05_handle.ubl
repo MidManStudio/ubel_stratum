@@ -1,0 +1,52 @@
+// An `extern type` is an opaque C pointer (docs/FFI_DESIGN.md, D21, step 5): a Ubel handle is an unsigned integer as
+// wide as a pointer, so it can sit in a local, a parameter, a result, a struct field and a list. `==` compares the
+// addresses; `as usize` and `n as Counter` cross to an integer and back (a cast that makes a handle from 0 stops the
+// program: a handle that is not optional is never NULL). The same source and the same C file are built at 32 and
+// at 64 bits.
+// out: false
+// out: true
+// out: true
+// out: true
+// out: 11
+// out: 22
+// out: 33
+extern type Counter
+extern fn c_counter_new(start: i64) Counter
+extern fn c_counter_add(c: Counter, by: i64) i64
+extern fn c_counter_get(c: Counter) i64
+extern fn c_counter_free(c: Counter)
+
+struct Pair {
+    left: Counter
+    right: Counter
+    tag: int
+}
+
+fn main() void {
+    unsafe {
+        let a = c_counter_new(1)
+        let b = c_counter_new(2)
+        println(a == b)
+        println(a == a)
+        let address = a as usize
+        let again = address as Counter
+        println(again == a)
+        println(address != 0)
+
+        let p = Pair { left = a, right = b, tag = 3 }
+        println(c_counter_add(p.left, 10))
+        println(c_counter_add(p.right, 20))
+
+        let hs: List<Counter> = List.new()
+        hs.push(a)
+        hs.push(b)
+        let mut total = 0
+        for h in hs {
+            total += c_counter_get(h)
+        }
+        println(total)
+        for h in hs {
+            c_counter_free(h)
+        }
+    }
+}

@@ -1,8 +1,10 @@
-// Not supported yet: extern types (docs/FFI_DESIGN.md, step 5). The declaration parses and passes sema; the
-// native backend refuses it until handles are lowered to pointer-width integers.
-// expect-refusal: extern types
+// Not supported on purpose: printing a handle (docs/FFI_DESIGN.md, step 5). An address differs on every run, so a
+// program that prints one cannot be tested or compared; write `h as usize` if the address is what is meant.
+// expect-refusal: printing a handle
 extern type Counter
+extern fn c_counter_new(start: i64) Counter
 
 fn main() void {
-    println("never built")
+    let c = unsafe { c_counter_new(1) }
+    println(c)
 }

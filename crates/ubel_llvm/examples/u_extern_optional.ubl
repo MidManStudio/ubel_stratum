@@ -1,0 +1,13 @@
+// Not supported yet: an optional handle, `Counter?` (docs/FFI_DESIGN.md, decision D22). The plan is the pointer itself
+// with 0 for none; until that is built a plain handle is the only kind, and it is never NULL.
+// expect-refusal: an optional handle
+extern type Counter
+extern fn c_counter_find(id: i64) Counter
+
+fn show(c: Counter?) void {
+    println(1)
+}
+
+fn main() void {
+    show(null)
+}
