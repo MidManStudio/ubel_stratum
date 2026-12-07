@@ -102,7 +102,9 @@ finish() {
 
 # 1. The engine's static library, and the system libraries it needs.
 say "== 1. building the engine's mid-ecs static library (engine $engine_rev)"
-( cd "$engine" && "$cargo" rustc -p mid-ecs --release --lib --crate-type staticlib \
+# No colour: a runner sets CARGO_TERM_COLOR=always, and the escape codes land inside the note that is parsed below (the
+# first run on a runner saw "-lc" followed by an escape code and reported the library "c" as not declared).
+( cd "$engine" && CARGO_TERM_COLOR=never "$cargo" rustc -p mid-ecs --release --lib --crate-type staticlib \
     --target-dir "$out/engine-target" -- --print native-static-libs ) > "$out/engine-build.log" 2>&1
 status=$?
 if [ "$status" -ne 0 ]; then
@@ -120,7 +122,10 @@ fi
 note "libmid_ecs.a: $(wc -c < "$lib_dir/libmid_ecs.a" | tr -d ' ') bytes"
 
 # 2. Does the demo declare every library rustc named?
-native_line="$(grep 'native-static-libs:' "$out/engine-build.log" | tail -n 1 | sed 's/.*native-static-libs: *//')"
+# Strip terminal escape sequences as well, whatever turned them on (the sed here has to run on BSD and GNU).
+esc="$(printf '\033')"
+native_line="$(grep 'native-static-libs:' "$out/engine-build.log" | tail -n 1 | sed "s/${esc}\[[0-9;]*[A-Za-z]//g" \
+  | sed 's/.*native-static-libs: *//')"
 if [ -z "$native_line" ]; then
   say "rustc printed no native-static-libs line; the end of the log:"
   tail -n 15 "$out/engine-build.log"

@@ -96,3 +96,186 @@ fn the_script_is_valid_bash() {
     };
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
 }
+
+// -- The script itself, with a fake cargo and a fake ubel ------------------------------------------------------------------
+//
+// The first run on a runner failed in the script, not in the engine: the runner sets CARGO_TERM_COLOR=always, an escape
+// code landed after `-lc` in rustc's note, and the script reported the library "c" as not declared. Nothing in these
+// tests could have shown that, because they never ran the script. So they run it here, with a `cargo` that prints rustc's
+// note the way a runner does and a `ubel` whose program prints the demo's `// out:` lines.
+
+#[cfg(target_os = "linux")]
+mod script {
+    use std::fs;
+    use std::os::unix::fs::PermissionsExt;
+    use std::path::{Path, PathBuf};
+    use std::process::Command;
+
+    use super::{DEMO, SCRIPT};
+
+    const DEMO_PATH: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/engine/world_lifecycle.ubl");
+    const ESC: &str = "\u{1b}";
+    const LIBS: &str = "-lgcc_s -lutil -lrt -lpthread -lm -ldl -lc";
+
+    const FAKE_CARGO: &str = "#!/bin/sh\n\
+        td=\"\"\n\
+        while [ $# -gt 0 ]; do\n\
+          if [ \"$1\" = \"--target-dir\" ]; then td=\"$2\"; fi\n\
+          shift\n\
+        done\n\
+        mkdir -p \"$td/release\"\n\
+        printf '%s' \"${CARGO_TERM_COLOR:-unset}\" > \"$td/seen_color\"\n\
+        if [ -f \"@@DIR@@/engine_fails\" ]; then echo \"error: the engine did not build\" >&2; exit 101; fi\n\
+        printf 'archive' > \"$td/release/libmid_ecs.a\"\n\
+        cat \"@@DIR@@/note.txt\" >&2\n";
+
+    const FAKE_UBEL: &str = "#!/bin/sh\n\
+        if [ \"$1\" = \"--version\" ]; then echo \"ubel 0.0.0 (test double)\"; exit 0; fi\n\
+        out=\"\"\n\
+        while [ $# -gt 0 ]; do\n\
+          if [ \"$1\" = \"-o\" ]; then out=\"$2\"; fi\n\
+          shift\n\
+        done\n\
+        printf '#!/bin/sh\\ncat \"@@DIR@@/program_output.txt\"\\n' > \"$out\"\n\
+        chmod +x \"$out\"\n";
+
+    struct Run {
+        status: Option<i32>,
+        text: String,
+        color_seen: String,
+        dir: PathBuf,
+    }
+
+    impl Drop for Run {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.dir);
+        }
+    }
+
+    fn write_script(dir: &Path, name: &str, body: &str) -> PathBuf {
+        let path = dir.join(name);
+        fs::write(&path, body.replace("@@DIR@@", &dir.display().to_string())).unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+        path
+    }
+
+    /// Run the script against a fake engine. `note` is the line the fake cargo prints to stderr; `edit` changes one
+    /// line of what the fake program prints. None when there is no bash.
+    fn run(case: &str, note: &str, engine_fails: bool, edit: Option<(&str, &str)>) -> Option<Run> {
+        let dir = std::env::temp_dir().join(format!("ubel-engine-script-{}-{case}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join("engine/crates/mid-ecs")).unwrap();
+        fs::write(dir.join("engine/crates/mid-ecs/Cargo.toml"), "").unwrap();
+        fs::write(dir.join("note.txt"), format!("{note}\n")).unwrap();
+        if engine_fails {
+            fs::write(dir.join("engine_fails"), "").unwrap();
+        }
+        let mut expected: String = DEMO.lines().filter_map(|l| l.strip_prefix("// out: ")).map(|l| format!("{l}\n")).collect();
+        if let Some((from, to)) = edit {
+            assert!(expected.contains(from), "no `{from}` in the expected lines");
+            expected = expected.replacen(from, to, 1);
+        }
+        fs::write(dir.join("program_output.txt"), expected).unwrap();
+        let cargo = write_script(&dir, "fake_cargo.sh", FAKE_CARGO);
+        let ubel = write_script(&dir, "fake_ubel.sh", FAKE_UBEL);
+        let out = match Command::new("bash")
+            .arg(SCRIPT)
+            .arg("--engine")
+            .arg(dir.join("engine"))
+            .arg("--ubel")
+            .arg(&ubel)
+            .arg("--demo")
+            .arg(DEMO_PATH)
+            .env("CARGO", &cargo)
+            .env("OUT_DIR", dir.join("out"))
+            .env("CARGO_TERM_COLOR", "always")
+            .env_remove("CLANG")
+            .env_remove("ENGINE_DIR")
+            .output()
+        {
+            Ok(o) => o,
+            Err(e) => {
+                eprintln!("skipped: no bash ({e})");
+                let _ = fs::remove_dir_all(&dir);
+                return None;
+            }
+        };
+        let color_seen = fs::read_to_string(dir.join("out/engine-target/seen_color")).unwrap_or_default();
+        Some(Run {
+            status: out.status.code(),
+            text: format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr)),
+            color_seen,
+            dir,
+        })
+    }
+
+    fn note(libs: &str) -> String {
+        format!("note: native-static-libs: {libs}")
+    }
+
+    #[test]
+    fn a_plain_note_passes_and_cargo_is_told_not_to_colour() {
+        let Some(r) = run("plain", &note(LIBS), false, None) else { return };
+        assert_eq!(r.status, Some(0), "{}", r.text);
+        assert!(r.text.contains("**Passed**"), "{}", r.text);
+        // The test sets CARGO_TERM_COLOR=always, as a runner does; the script must not pass it on.
+        assert_eq!(r.color_seen, "never");
+    }
+
+    #[test]
+    fn a_note_with_colour_codes_passes() {
+        // What a runner printed: escape codes around the note, one of them right after the last library.
+        let coloured = format!("{ESC}[1m{ESC}[92mnote{ESC}[0m{ESC}[1m: native-static-libs: {LIBS}{ESC}[0m");
+        let Some(r) = run("colour", &coloured, false, None) else { return };
+        assert_eq!(r.status, Some(0), "{}", r.text);
+        assert!(!r.text.contains("does not declare"), "{}", r.text);
+    }
+
+    #[test]
+    fn a_library_the_demo_does_not_declare_is_named() {
+        let Some(r) = run("extra", &note(&format!("{LIBS} -lfoo")), false, None) else { return };
+        assert_eq!(r.status, Some(1), "{}", r.text);
+        assert!(r.text.contains("does not declare the library \"foo\""), "{}", r.text);
+        assert!(r.text.contains("**Failed**"), "{}", r.text);
+    }
+
+    #[test]
+    fn something_that_is_not_a_library_fails() {
+        let Some(r) = run("framework", &note(&format!("{LIBS} -framework CoreFoundation")), false, None) else { return };
+        assert_eq!(r.status, Some(1), "{}", r.text);
+        assert!(r.text.contains("that are not -l libraries"), "{}", r.text);
+    }
+
+    #[test]
+    fn a_missing_note_fails() {
+        let Some(r) = run("nonote", "", false, None) else { return };
+        assert_eq!(r.status, Some(1), "{}", r.text);
+        assert!(r.text.contains("rustc printed no native-static-libs line"), "{}", r.text);
+    }
+
+    #[test]
+    fn an_engine_that_does_not_build_fails_with_the_end_of_its_log() {
+        let Some(r) = run("nobuild", &note(LIBS), true, None) else { return };
+        assert_eq!(r.status, Some(1), "{}", r.text);
+        assert!(r.text.contains("the engine build failed (exit 101)"), "{}", r.text);
+        assert!(r.text.contains("the engine did not build"), "{}", r.text);
+    }
+
+    #[test]
+    fn a_different_output_fails_with_a_diff() {
+        let Some(r) = run("diff", &note(LIBS), false, Some(("despawn b again: -2", "despawn b again: -3"))) else { return };
+        assert_eq!(r.status, Some(1), "{}", r.text);
+        assert!(r.text.contains("output differs"), "{}", r.text);
+        assert!(r.text.contains("-despawn b again: -2") && r.text.contains("+despawn b again: -3"), "{}", r.text);
+    }
+
+    #[test]
+    fn no_engine_is_a_start_up_error() {
+        let out = match Command::new("bash").arg(SCRIPT).env_remove("ENGINE_DIR").output() {
+            Ok(o) => o,
+            Err(_) => return,
+        };
+        assert_eq!(out.status.code(), Some(2));
+        assert!(String::from_utf8_lossy(&out.stderr).contains("no engine checkout"));
+    }
+}
