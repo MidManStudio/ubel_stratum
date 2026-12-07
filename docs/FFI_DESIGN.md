@@ -229,7 +229,7 @@ Each step is applied before the next is started, and each is verified on a fresh
 | 4b | `c_long` and `c_ulong` (D25) | not started |
 | 5 | Handles (step 5): `extern type` lowered as a pointer-width integer, the NULL trap on an extern result and on a cast, `as` both ways, the refusals, the `ffi_05_handle` example, `extern_handles.rs` | **delivered in chat 13** |
 | 5b | `T?` on a handle: the NULL niche of D22 (the pointer itself, 0 for none) | not started |
-| 6 | The demo: the real `mid-ecs` world lifecycle (`engine/world_lifecycle.ubl`, `run_engine_demo.sh`, `engine_demo.rs`, `ubel-engine-demo.yml`) | **delivered in chat 13**; the script ran against the real engine in the sandbox, the workflow has not run on a runner yet |
+| 6 | The demo: the real `mid-ecs` world lifecycle (`engine/world_lifecycle.ubl`, `run_engine_demo.sh`, `engine_demo.rs`, `ubel-engine-demo.yml`) | **delivered in chat 13**; the script ran against the real engine in the sandbox, the first run on a runner (x86_64 and aarch64) built the engine and failed in the script, on colour codes; fixed in step 6b, and the workflow has not passed yet |
 
 ## 6. The slices after the first (proposed, not decided)
 
@@ -474,7 +474,7 @@ workflow file, which is uploaded by hand like the others:
 |---|---|
 | `crates/ubel_llvm/engine/world_lifecycle.ubl` | the demo: a new world, three spawns, a despawn, `is_alive`, a second despawn, the count, the change tick, free. A folder the example sweeps never read, because it needs the engine's static library |
 | `crates/ubel_llvm/scripts/run_engine_demo.sh` | builds the engine, checks the `@link` list, builds and runs the demo, compares its output with the `// out:` lines |
-| `crates/ubel_llvm/tests/engine_demo.rs` | 7 tests that need no engine (below) |
+| `crates/ubel_llvm/tests/engine_demo.rs` | 15 tests that need no engine: 7 on the demo and 8 that run the script with a fake `cargo` and a fake `ubel` (below) |
 | `.github/workflows/ubel-engine-demo.yml` | manual dispatch; inputs: the engine branch (default `main`), the compiler, the `-O` level; x86_64 and aarch64, like `ubel-build.yml` |
 
 By hand: `cargo build --release -p ubel_stratum_cli`, a checkout of the engine, then
@@ -497,7 +497,11 @@ The tests in `engine_demo.rs` pin what can be checked without an engine: the eig
 is an `i64` handle, `bool` is `zeroext i1`, a count is `size_t`), the same at 32 bits (a world and a count shrink, an
 entity stays 64 bits), the order of the `@link` lines (the engine first, then what it needs), the NULL check on the world
 the engine gives back, that every `println` has its `// out:` line, that every `@link` is alone on its line in the form
-the script reads, and that the script is valid bash.
+the script reads, and that the script is valid bash. Eight more run the script itself, from step 6b: with a `cargo` that prints rustc's note
+the way a runner does (colour codes included) and a `ubel` whose program prints the demo's `// out:` lines, they pin that a
+plain note and a coloured one pass, that cargo is told not to colour, that a library the demo does not declare is named,
+that something that is not a `-l` library fails, that a missing note fails, that an engine that does not build fails with
+the end of its log, that a different output fails with a diff, and that no engine is a start-up error (exit 2).
 
 Measured in the sandbox (Rust 1.85, the scratch copy above): the staticlib builds in about a minute and is 15.8 MB,
 rustc names `-lgcc_s -lutil -lrt -lpthread -lm -ldl -lc`, and the demo prints its nine lines. On glibc 2.39 it also links
@@ -519,4 +523,17 @@ Known limits:
 See the Log entry in `docs/LLVM_POC.md` for the numbers. What was **not** verified: the workflow on a runner (x86_64 or
 aarch64), the demo on a glibc older than 2.34 or on any system but this Ubuntu one, the engine at any commit but
 the one the script ran against, and the real engine crates without the local `is_multiple_of` change on Rust 1.85.
+
+### The first run on a runner (2026-12-07, step 6b)
+
+The owner dispatched the workflow on `a5f27f7` against the engine at `b1a19c1`. On both runners the engine built (the
+runner's Rust was 1.100.1; `libmid_ecs.a` was 8.5 MB on x86_64 and 9.0 MB on aarch64, so no local change to the engine is
+needed there) and rustc named the same libraries on both, `-lgcc_s -lutil -lrt -lpthread -lm -ldl -lc`, which the demo
+declares. Both runs then failed in the script, not in the engine or the compiler: the workflow sets `CARGO_TERM_COLOR=always`,
+an escape code followed the last library in rustc's note (`-lc` and then the code), and the script reported the library
+"c" as not declared. The sandbox runs had no colour. Step 6b fixes it twice over (the script tells cargo not to colour and
+strips escape sequences from the note) and adds the tests that run the script with a fake `cargo` and a fake `ubel`, which
+is what was missing: nothing had run the script's parsing against output the way a runner prints it. The linking and the
+program were not reached on a runner; they are still unverified there. The run also warned that `actions/checkout@v4` and
+`actions/upload-artifact@v4` run on a Node version that is being deprecated; the other workflows use the same versions.
 
