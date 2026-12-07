@@ -1,0 +1,110 @@
+name: Ubel engine demo (a Ubel program against the real mid-ecs)
+
+# Manual only, like the other LLVM workflows. Checks out this repository and the engine (Mid-D-Man/mid-engine), builds the
+# `ubel` command, then runs crates/ubel_llvm/scripts/run_engine_demo.sh: it builds the engine's mid-ecs static library,
+# builds crates/ubel_llvm/engine/world_lifecycle.ubl against it with `ubel build`, runs it, and compares what it prints
+# with the `// out:` lines of the demo (docs/FFI_DESIGN.md, step 6). All the logic is in that script, so it can change
+# without touching this file.
+#
+# Both runners, like ubel-build.yml: the aarch64 one is the first time a handle (a C pointer held as an integer) crosses
+# to C on AArch64. To run it on every push as well, add `push:` and `pull_request:` triggers below.
+on:
+  workflow_dispatch:
+    inputs:
+      engine_ref:
+        description: 'Branch, tag or commit of Mid-D-Man/mid-engine'
+        type: string
+        default: 'main'
+      clang:
+        description: 'Compiler on the runner'
+        type: choice
+        default: 'clang'
+        options: ['clang', 'clang-16', 'clang-17', 'clang-18']
+      opt:
+        description: 'Optimisation level for ubel build'
+        type: choice
+        default: '2'
+        options: ['0', '1', '2', '3', 's']
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  demo:
+    name: engine demo (${{ matrix.arch }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86_64
+            os: ubuntu-24.04
+          - arch: aarch64
+            os: ubuntu-24.04-arm
+    env:
+      CLANG: ${{ inputs.clang }}
+      OPT: ${{ inputs.opt }}
+      OUT_DIR: ${{ github.workspace }}/engine-demo-out
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check out the engine
+        uses: actions/checkout@v4
+        with:
+          repository: Mid-D-Man/mid-engine
+          ref: ${{ inputs.engine_ref }}
+          path: mid-engine
+
+      - name: Toolchain
+        run: |
+          uname -m
+          "$CLANG" --version
+          cargo --version
+          rustc --version
+          git -C mid-engine log --oneline -1
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: ubel-engine-demo-${{ matrix.arch }}
+          cache-on-failure: true
+
+      # The check is about linking against the engine, not about how well the compiler itself is optimised, so build
+      # `ubel` without the workspace release profile (LTO, one codegen unit), as ubel-build.yml does.
+      - name: Build the ubel command
+        shell: bash
+        run: |
+          export CARGO_PROFILE_RELEASE_LTO=false CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16
+          cargo build --release -p ubel_stratum_cli
+          ls -l target/release/ubel
+
+      - name: Ubel against the real mid-ecs
+        shell: bash
+        run: bash crates/ubel_llvm/scripts/run_engine_demo.sh --engine mid-engine --ubel target/release/ubel 2>&1 | tee engine-demo.log
+
+      - name: Job summary
+        if: always()
+        shell: bash
+        run: |
+          if [ -f "$OUT_DIR/summary.md" ]; then cat "$OUT_DIR/summary.md" >> "$GITHUB_STEP_SUMMARY"; fi
+
+      - name: Upload results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: engine-demo-${{ matrix.arch }}
+          path: |
+            engine-demo.log
+            engine-demo-out/summary.md
+            engine-demo-out/expected.txt
+            engine-demo-out/actual.txt
+            engine-demo-out/diff.txt
+            engine-demo-out/stderr.txt
+            engine-demo-out/engine-build.log
+            engine-demo-out/ubel-build.log
+          if-no-files-found: warn
+          retention-days: 30
