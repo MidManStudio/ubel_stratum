@@ -1,0 +1,61 @@
+// tests/fixtures/err_lock_combined.ubl
+// The lock rules beside the other `Send` checks. A `Mutex` and a `RwLock` are `Send` and go to a task
+// without a word, and a guard does not: handed to a task it is `TYPE-147`. A struct without an
+// `impl Send` put in a lock is `TYPE-151`, in a `SyncShared` it is `TYPE-148`, in an atomic it is
+// `TYPE-149`. A guard that is not bound by `using` is `TYPE-152`, a write through a read guard is
+// `TYPE-153`, and an `await` under a guard is `TYPE-154`: seven different mistakes, seven errors.
+// Expected: sema FAIL (TaskNotSend TYPE-147 once, SyncSharedNotSend TYPE-148 once, AtomicNotScalar
+// TYPE-149 once, LockNotSend TYPE-151 once, GuardNotInUsing TYPE-152 once, WriteThroughReadGuard
+// TYPE-153 once, GuardAcrossAwait TYPE-154 once).
+
+struct Counter {
+    n: int,
+}
+
+impl Send for Counter {
+}
+
+struct Plain {
+    n: int,
+}
+
+async fn take_guard(g: MutexGuard<Counter>) Task<int> {
+    return 1
+}
+
+async fn take_locks(m: Mutex<Counter>, rw: RwLock<Counter>) Task<int> {
+    return 1
+}
+
+async fn fetch() Task<int> {
+    return 1
+}
+
+fn fine(m: Mutex<Counter>, rw: RwLock<Counter>) void {
+    let t = Task.spawn(take_locks(m, rw))
+    let a = Mutex.new(Counter { n = 1 })
+    let w = SyncShared.new(m)
+}
+
+fn mistakes(m: Mutex<Counter>, rw: RwLock<Counter>, p: Plain) void {
+    using let g = m.lock() {
+        let t = Task.spawn(take_guard(g))
+    }
+    let lost = Mutex.new(p)
+    let sw = SyncShared.new(p)
+    let at = Atomic.new("text")
+    let leaked = m.lock()
+    using let r = rw.read() {
+        r.n = 5
+    }
+}
+
+async fn across(m: Mutex<Counter>) Task<int> {
+    using let g = m.lock() {
+        let x = await fetch()
+    }
+    return 1
+}
+
+fn main() void {
+}

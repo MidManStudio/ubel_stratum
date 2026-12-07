@@ -14,6 +14,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use super::sync_cell::SyncCell;
+use super::guard::GuardCell;
 use super::sync_prim::SyncObject;
 
 /// Stable index into `Interpreter::functions`.
@@ -213,6 +214,9 @@ pub enum Value {
     /// copied: a clone or a send to a task reaches the same object. Equality and hashing are by
     /// object. See `interpreter/sync_prim.rs`.
     Sync(Arc<SyncObject>),
+    /// The guard of a `Mutex` or a `RwLock` (AS5b): a value of the thread that took the lock, never
+    /// copied to another thread. Equality and hashing are by guard. See `interpreter/guard.rs`.
+    Guard(Rc<GuardCell>),
 }
 
 /// Backing storage for `Value::Linqerizer`. Immutable once built (see
@@ -411,6 +415,7 @@ impl Value {
             Value::Shared(_)     => "Shared",
             Value::SyncShared(_) => "SyncShared",
             Value::Sync(o) => o.type_name(),
+            Value::Guard(g) => g.type_name(),
         }
     }
 
@@ -509,6 +514,7 @@ impl Value {
             (Value::Shared(a), Value::Shared(b)) => Rc::ptr_eq(a, b),
             (Value::SyncShared(a), Value::SyncShared(b)) => Arc::ptr_eq(a, b),
             (Value::Sync(a), Value::Sync(b)) => Arc::ptr_eq(a, b),
+            (Value::Guard(a), Value::Guard(b)) => Rc::ptr_eq(a, b),
             _ => false,
         }
     }
@@ -576,6 +582,7 @@ impl Value {
             (Value::Shared(a), Value::Shared(b)) => a.borrow().partial_cmp(&b.borrow()),
             // Two sync objects are equal when they are one object, and not otherwise ordered.
             (Value::Sync(a), Value::Sync(b)) => if Arc::ptr_eq(a, b) { Some(std::cmp::Ordering::Equal) } else { None },
+            (Value::Guard(a), Value::Guard(b)) => if Rc::ptr_eq(a, b) { Some(std::cmp::Ordering::Equal) } else { None },
             (Value::SyncShared(a), Value::SyncShared(b)) => {
                 // One lock at a time, so two tasks that order the same two cells
                 // from opposite ends cannot wait for each other.
@@ -711,6 +718,7 @@ impl Value {
             Value::Shared(rc) => Rc::as_ptr(rc).hash(hasher),
             Value::SyncShared(rc) => Arc::as_ptr(rc).hash(hasher),
             Value::Sync(o) => Arc::as_ptr(o).hash(hasher),
+            Value::Guard(g) => Rc::as_ptr(g).hash(hasher),
         }
     }
 
@@ -800,6 +808,7 @@ impl Value {
             Value::Shared(rc)     => Value::Shared(Rc::clone(rc)),
             Value::SyncShared(rc) => Value::SyncShared(Arc::clone(rc)),
             Value::Sync(o) => Value::Sync(Arc::clone(o)),
+            Value::Guard(g) => Value::Guard(Rc::clone(g)),
         }
     }
 
@@ -893,6 +902,10 @@ impl Value {
                 "Shared(refs={}, {})", Rc::strong_count(rc), rc.borrow().debug_string()
             ),
             Value::Sync(o) => o.describe(),
+            Value::Guard(g) => match g.value() {
+                Ok(v)  => format!("{}({})", g.type_name(), v.debug_string()),
+                Err(_) => format!("{}(<ended>)", g.type_name()),
+            },
             Value::SyncShared(rc) => format!(
                 "SyncShared(refs={}, {})",
                 Arc::strong_count(rc),
@@ -1085,6 +1098,10 @@ impl fmt::Display for Value {
             Value::Unique(v) => write!(f, "Unique({})", v),
             Value::Shared(rc) => write!(f, "Shared({})", rc.borrow()),
             Value::Sync(o) => write!(f, "{}", o.describe()),
+            Value::Guard(g) => match g.value() {
+                Ok(v)  => write!(f, "{}({})", g.type_name(), v),
+                Err(_) => write!(f, "{}(<ended>)", g.type_name()),
+            },
             Value::SyncShared(rc) => match rc.snapshot() {
                 Some(v) => write!(f, "SyncShared({})", v),
                 None    => write!(f, "SyncShared(<locked>)"),

@@ -1,0 +1,93 @@
+// tests/fixtures/ok_lock_isolated.ubl
+// `Mutex<T>` and `RwLock<T>` (AS5b), on their own. A lock is made with `Mutex.new(v)` or `RwLock.new(v)`
+// in any tier. `m.lock()`, `rw.read()` and `rw.write()` take it and give a guard, which `using` binds
+// and which holds the lock until the block ends. A guard is looked through to what the lock holds: a
+// field, an index and a method work on it, `*g` is the whole value and `*g = v` replaces it. A guard can
+// be handed to a helper. A `return` out of the block keeps the changes and lets the lock go. A read lock
+// can be taken again by the thread that holds one.
+// A statement that starts with `*g` continues the line before it, so that line ends with `;`.
+// Expected: sema OK, interpret OK.
+
+struct Counter {
+    n: int,
+    items: List<int>,
+}
+
+impl Send for Counter {
+}
+
+extend Counter {
+    fn bump(self) int {
+        self.n += 1
+        return self.n
+    }
+}
+
+fn helper(g: MutexGuard<Counter>) int {
+    g.n += 10
+    return g.n
+}
+
+fn bump_plain(m: Mutex<int>) int {
+    using let g = m.lock() {
+        *g += 1;
+        return *g
+    }
+    return 0
+}
+
+fn main() void {
+    let m = Mutex.new(Counter { n = 0, items = List.new() })
+    using let g = m.lock() {
+        g.n = 5
+        g.n += 1
+        assert(g.n == 6, "a field is read, written and combined through the guard")
+        assert(g.bump() == 7, "a method of the contents runs on the copy the guard holds")
+        g.items.push(4)
+        assert(g.items.len() == 1, "and so does a method of a field")
+        let whole = *g
+        assert(whole.n == 7, "*g is the whole value")
+        assert(helper(g) == 17, "a helper takes the guard")
+    }
+    using let again = m.lock() {
+        assert(again.n == 17, "what a guard changed is kept when its block ends")
+        assert(again.items[0] == 4, "an element too")
+    }
+
+    // The whole value of a plain lock.
+    let c = Mutex.new(5)
+    using let h = c.lock() {
+        *h += 1;
+        *h = *h * 2
+        assert(*h == 12, "*g reads and *g = v replaces")
+    }
+    assert(bump_plain(c) == 13, "a return from inside the block keeps the change")
+    assert(bump_plain(c) == 14, "and lets the lock go, so it can be taken again")
+
+    // A RwLock: readers read, a writer writes.
+    let rw = RwLock.new(Counter { n = 1, items = List.new() })
+    using let r = rw.read() {
+        assert(r.n == 1, "a read guard reads")
+        using let r2 = rw.read() {
+            assert(r2.n == 1, "and the thread that holds a read lock can take another")
+        }
+    }
+    using let w = rw.write() {
+        w.n = 9
+    }
+    using let r3 = rw.read() {
+        assert(r3.n == 9, "a write guard writes")
+    }
+
+    // Two guards in one using end in reverse order.
+    let a = Mutex.new(1)
+    let b = RwLock.new(2)
+    using let x = a.lock(), let y = b.write() {
+        *x += 10;
+        *y += 20
+    }
+    using let x2 = a.lock(), let y2 = b.read() {
+        assert(*x2 == 11 && *y2 == 22, "each guard put its change back")
+    }
+    println(c)
+}

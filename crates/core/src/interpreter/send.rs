@@ -240,6 +240,7 @@ impl Encoder {
 
             Value::SyncShared(cell) => SendValue::SyncShared(Arc::clone(cell)),
             Value::Sync(obj) => SendValue::Sync(Arc::clone(obj)),
+            Value::Guard(_) => return Err(cannot("lock guard")),
             Value::Shared(_)     => return Err(cannot("Shared")),
             Value::Task(_)       => return Err(cannot("task")),
             Value::Pool(_)       => return Err(cannot("Pool")),

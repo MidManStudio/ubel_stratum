@@ -94,9 +94,12 @@ impl<'a> InferCtx<'a> {
             SemaType::Sync { kind, args } => (kind, args),
             _ => return None,
         };
-        Some(match kind {
-            SyncKind::Atomic => self.infer_atomic_method(receiver_ty, targs[0], method, args, span),
-        })
+        match kind {
+            SyncKind::Atomic => Some(self.infer_atomic_method(receiver_ty, targs[0], method, args, span)),
+            SyncKind::Mutex | SyncKind::RwLock => Some(self.infer_lock_method(kind, targs[0], method, args, span)),
+            // A guard is looked through to what it holds: its methods are the contents' methods.
+            _ => None,
+        }
     }
 
     fn infer_atomic_method<'ast>(
@@ -181,7 +184,7 @@ impl Access {
     }
 }
 
-fn arg_exprs<'ast>(args: &'ast [Arg<'ast>]) -> Vec<&'ast Expr<'ast>> {
+pub(super) fn arg_exprs<'ast>(args: &'ast [Arg<'ast>]) -> Vec<&'ast Expr<'ast>> {
     args.iter().map(|a| match &a.kind {
         ArgKind::Positional(e)       => *e,
         ArgKind::Named { value, .. } => *value,

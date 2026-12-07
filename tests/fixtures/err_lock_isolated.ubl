@@ -1,0 +1,65 @@
+// tests/fixtures/err_lock_isolated.ubl
+// A lock keeps what it holds as plain data, so what goes in has to be `Send` (`TYPE-151`). A guard has
+// to be bound by `using`, or nothing lets the lock go (`TYPE-152`). A read guard only reads (`TYPE-153`),
+// and a guard may not be live across an `await` (`TYPE-154`). The calls are typed: a `Mutex` has `lock`,
+// a `RwLock` has `read` and `write`, and none takes an argument.
+// Expected: sema FAIL (LockNotSend TYPE-151 three times, GuardNotInUsing TYPE-152 four times,
+// WriteThroughReadGuard TYPE-153 four times, GuardAcrossAwait TYPE-154 once, NoSuchMethod TYPE-104 twice,
+// ArgumentCountMismatch TYPE-102 once).
+
+struct Plain {
+    n: int,
+}
+
+struct Counter {
+    n: int,
+    items: List<int>,
+}
+
+impl Send for Counter {
+}
+
+async fn fetch() Task<int> {
+    return 1
+}
+
+fn not_send(p: Plain, s: Shared<int>) void {
+    let a = Mutex.new(p)
+    let b = RwLock.new(p)
+    let c = Mutex.new(s)
+}
+
+fn not_in_using(m: Mutex<int>, rw: RwLock<int>) void {
+    let g = m.lock()
+    m.lock()
+    let r = rw.read()
+    let w = rw.write()
+}
+
+fn read_only(rw: RwLock<Counter>) void {
+    using let r = rw.read() {
+        r.n = 5
+        r.n += 1
+        r.items[0] = 2;
+        *r = Counter { n = 1, items = List.new() }
+    }
+}
+
+async fn across(m: Mutex<int>) Task<int> {
+    using let g = m.lock() {
+        let x = await fetch()
+    }
+    return 1
+}
+
+fn calls(m: Mutex<int>, rw: RwLock<int>) void {
+    using let a = m.read() {
+    }
+    using let b = rw.lock() {
+    }
+    using let c = rw.write(1) {
+    }
+}
+
+fn main() void {
+}

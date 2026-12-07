@@ -3,8 +3,9 @@
 //!
 //! A program holds one as `Value::Sync(Arc<SyncObject>)`. The handle is shared, not copied: a clone,
 //! or a send to a task, reaches the same object, because a copy of a lock or a counter would not
-//! be the lock or the counter. AS5a has `Atomic`; the locks, `Condvar`, `Semaphore`, `Barrier` and
-//! `Channel` follow in the later slices of AS5 as further variants of `SyncObject`.
+//! be the lock or the counter. AS5a has `Atomic` and AS5b has `Mutex` and `RwLock`; `Condvar`,
+//! `Semaphore`, `Barrier` and `Channel` follow in the later slices of AS5 as further variants of
+//! `SyncObject`.
 //!
 //! # `Atomic`
 //!
@@ -18,6 +19,7 @@
 use std::fmt;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use super::lock::{LockCell, LockKind};
 use super::value::Value;
 
 /// The width and signedness of what an `Atomic` holds.
@@ -215,6 +217,10 @@ fn apply(kind: ScalarKind, op: AtomicOp, cur: u64, rhs: u64) -> u64 {
 /// What a `Value::Sync` handle points at.
 pub enum SyncObject {
     Atomic(AtomicCell),
+    /// `Mutex<T>` (AS5b): a lock around a value, taken by `lock()` for as long as the guard lasts.
+    Mutex(LockCell),
+    /// `RwLock<T>` (AS5b): many readers or one writer, taken by `read()` and `write()`.
+    RwLock(LockCell),
 }
 
 impl SyncObject {
@@ -222,15 +228,25 @@ impl SyncObject {
     pub fn type_name(&self) -> &'static str {
         match self {
             SyncObject::Atomic(_) => "Atomic",
+            SyncObject::Mutex(_)  => "Mutex",
+            SyncObject::RwLock(_) => "RwLock",
         }
     }
-}
 
-impl SyncObject {
-    /// How a print shows it: `Atomic(5)`.
+    /// The lock of a `Mutex` or a `RwLock`.
+    pub fn lock_cell(&self) -> Option<&LockCell> {
+        match self {
+            SyncObject::Mutex(l) | SyncObject::RwLock(l) => Some(l),
+            SyncObject::Atomic(_) => None,
+        }
+    }
+
+    /// How a print shows it: `Atomic(5)`, `Mutex(5)`. A lock shows the contents as the last guard that
+    /// changed them left them, and never waits for the lock.
     pub fn describe(&self) -> String {
         match self {
             SyncObject::Atomic(c) => format!("Atomic({})", c.load()),
+            SyncObject::Mutex(l) | SyncObject::RwLock(l) => format!("{}({})", self.type_name(), l.load()),
         }
     }
 }
@@ -240,6 +256,7 @@ impl fmt::Debug for SyncObject {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             SyncObject::Atomic(c) => write!(f, "Atomic<{}>", c.kind().name()),
+            SyncObject::Mutex(l) | SyncObject::RwLock(l) => write!(f, "{}", l.kind().name()),
         }
     }
 }

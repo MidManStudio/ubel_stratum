@@ -1,0 +1,135 @@
+// tests/fixtures/ok_lock_combined.ubl
+// `Mutex<T>` and `RwLock<T>` beside the features around them: tasks on real threads that update one
+// value under a lock and lose no update (a lock waits through the executor), readers that share a
+// `RwLock` while writers change it, a static that holds a lock (one lock in every worker), a lock that
+// comes back from a task as the same object, a lock that holds an atomic, and a `using` block that
+// holds a guard beside one that disposes a value of the program.
+// Expected: sema OK, interpret OK.
+
+struct Counter {
+    n: int,
+}
+
+impl Send for Counter {
+}
+
+struct Lease {
+    id: int,
+}
+
+impl Dispose for Lease {
+    fn dispose(self) void {
+        println("lease released")
+    }
+}
+
+struct Stats {
+    hits: Atomic<int>,
+}
+
+impl Send for Stats {
+}
+
+static TOTAL: Mutex<int> = Mutex.new(0)
+
+async fn work(m: Mutex<Counter>, k: int) Task<int> {
+    for i in 0 .. k {
+        using let g = m.lock() {
+            g.n += 1
+        }
+    }
+    return k
+}
+
+async fn reader(rw: RwLock<Counter>, k: int) Task<int> {
+    let mut seen = 0
+    for i in 0 .. k {
+        using let r = rw.read() {
+            seen += r.n
+        }
+    }
+    return seen
+}
+
+async fn writer(rw: RwLock<Counter>, k: int) Task<int> {
+    for i in 0 .. k {
+        using let w = rw.write() {
+            w.n += 1
+        }
+    }
+    return k
+}
+
+async fn count_total() Task<int> {
+    using let g = TOTAL.lock() {
+        *g += 1
+    }
+    return 0
+}
+
+async fn make() Task<Mutex<int>> {
+    return Mutex.new(40)
+}
+
+async fn add_one(m: Mutex<int>) Task<int> {
+    using let g = m.lock() {
+        *g += 1
+    }
+    return 0
+}
+
+async fn hit(m: Mutex<Stats>) Task<int> {
+    using let g = m.lock() {
+        return g.hits.fetch_add(1)
+    }
+    return 0
+}
+
+fn main() void {
+    using let lease = Lease { id = 1 } {
+        let m = Mutex.new(Counter { n = 0 })
+        let a = Task.spawn(work(m, 200))
+        let b = Task.spawn(work(m, 200))
+        let c = Task.spawn(work(m, 200))
+        a.join()
+        b.join()
+        c.join()
+        using let g = m.lock() {
+            assert(g.n == 600, "no update is lost between three tasks")
+        }
+
+        let rw = RwLock.new(Counter { n = 0 })
+        let w1 = Task.spawn(writer(rw, 100))
+        let w2 = Task.spawn(writer(rw, 100))
+        let r1 = Task.spawn(reader(rw, 100))
+        let r2 = Task.spawn(reader(rw, 100))
+        w1.join()
+        w2.join()
+        r1.join()
+        r2.join()
+        using let r = rw.read() {
+            assert(r.n == 200, "readers share a RwLock and writers lose no write")
+        }
+
+        let t1 = Task.spawn(count_total())
+        let t2 = Task.spawn(count_total())
+        t1.join()
+        t2.join()
+        using let tg = TOTAL.lock() {
+            assert(*tg == 2, "a static that holds a lock is one lock in every worker")
+        }
+
+        let made = Task.spawn(make()).join()
+        Task.spawn(add_one(made)).join()
+        using let mg = made.lock() {
+            assert(*mg == 41, "a lock handed back by a task is the same object")
+        }
+
+        let shared = Atomic.new(0)
+        let stats = Mutex.new(Stats { hits = shared })
+        Task.spawn(hit(stats)).join()
+        Task.spawn(hit(stats)).join()
+        assert(shared.load() == 2, "an atomic held by a lock is still the one atomic")
+    }
+    println("lock ok")
+}

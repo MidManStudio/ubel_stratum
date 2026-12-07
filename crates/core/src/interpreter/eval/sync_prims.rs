@@ -1,7 +1,10 @@
 // src/interpreter/eval/sync_prims.rs
 //! The calls of the built-in synchronisation objects (docs/ASYNC_SYNC_DESIGN.md, AS5).
 //!
-//! `Atomic.new(v)` makes one; its methods are called on the handle: `load`, `store`, `swap`,
+//! `Mutex.new(v)` and `RwLock.new(v)` make a lock; `m.lock()`, `rw.read()` and `rw.write()` take it and
+//! give a guard (`interpreter/guard.rs`), waiting through the executor while it is taken.
+//!
+//! `Atomic.new(v)` makes an atomic; its methods are called on the handle: `load`, `store`, `swap`,
 //! `compare_exchange` and the `fetch_*` family. Each takes an optional last argument, a
 //! `MemoryOrder`. The interpreter runs every ordering as `SeqCst`, which satisfies all of them, but
 //! it checks that the ordering is one the operation accepts (a load has no `Release`, a store no
@@ -10,6 +13,8 @@
 use std::sync::Arc;
 
 use crate::interpreter::eval::Interpreter;
+use crate::interpreter::guard::GuardCell;
+use crate::interpreter::lock::{GuardMode, LockCell, LockKind};
 use crate::interpreter::sync_prim::{AtomicCell, AtomicOp, SyncObject};
 use crate::interpreter::value::{EvalResult, Signal, Value};
 
@@ -37,13 +42,24 @@ fn check_order(method: &str, access: Access, order: &str) -> Result<(), Signal> 
 }
 
 impl<'ast> Interpreter<'ast> {
-    /// `Atomic.new(v)`.
+    /// `Atomic.new(v)`, `Mutex.new(v)` and `RwLock.new(v)`.
     pub(crate) fn sync_prim_namespace_call(&mut self, namespace: &str, name: &str, args: Vec<Value>) -> EvalResult {
         match (namespace, name, args.as_slice()) {
             ("Atomic", "new", [v]) => AtomicCell::new(v)
                 .map(|c| Value::Sync(Arc::new(SyncObject::Atomic(c))))
                 .map_err(panic),
-            ("Atomic", "new", _) => Err(panic("`Atomic.new` takes one argument".to_string())),
+            ("Mutex" | "RwLock", "new", [v]) => {
+                let kind = if namespace == "Mutex" { LockKind::Mutex } else { LockKind::RwLock };
+                let cell = LockCell::new(kind, v, self.declared_functions).map_err(|e| {
+                    panic(e.replace("cannot be sent to another task", &format!("cannot be kept in a `{namespace}`")))
+                })?;
+                let object = match kind {
+                    LockKind::Mutex  => SyncObject::Mutex(cell),
+                    LockKind::RwLock => SyncObject::RwLock(cell),
+                };
+                Ok(Value::Sync(Arc::new(object)))
+            }
+            ("Atomic" | "Mutex" | "RwLock", "new", _) => Err(panic(format!("`{namespace}.new` takes one argument"))),
             _ => Err(panic(format!("'{namespace}' has no member '{name}'"))),
         }
     }
@@ -52,8 +68,24 @@ impl<'ast> Interpreter<'ast> {
     pub(crate) fn sync_object_method(&mut self, obj: &Arc<SyncObject>, name: &str, args: &[Value]) -> EvalResult {
         match &**obj {
             SyncObject::Atomic(cell) => atomic_method(cell, name, args),
+            SyncObject::Mutex(_)  => lock_method(obj, LockKind::Mutex, name, args),
+            SyncObject::RwLock(_) => lock_method(obj, LockKind::RwLock, name, args),
         }
     }
+}
+
+/// `m.lock()`, `rw.read()` and `rw.write()`: take the lock, and give the guard.
+fn lock_method(obj: &Arc<SyncObject>, kind: LockKind, name: &str, args: &[Value]) -> EvalResult {
+    let mode = match (kind, name) {
+        (LockKind::Mutex, "lock")   => GuardMode::Exclusive,
+        (LockKind::RwLock, "read")  => GuardMode::Read,
+        (LockKind::RwLock, "write") => GuardMode::Write,
+        _ => return Err(panic(format!("no method '{name}' on {}", kind.name()))),
+    };
+    if !args.is_empty() {
+        return Err(panic(format!("`{name}` takes no arguments")));
+    }
+    GuardCell::acquire(obj, mode).map(Value::Guard).map_err(panic)
 }
 
 fn atomic_method(cell: &AtomicCell, name: &str, args: &[Value]) -> EvalResult {
