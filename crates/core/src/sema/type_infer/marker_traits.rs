@@ -58,7 +58,10 @@ impl<'a> InferCtx<'a> {
             SemaType::SyncShared(t) => self.marker_status("Send", t),
             // A built-in sync object (`Atomic`, AS5) is shared on purpose and does its own locking, so
             // sharing it needs only what it holds to be `Send`.
-            SemaType::Sync { args, .. } => self.marker_all("Send", &args),
+            SemaType::Sync { kind, args } => {
+                // A guard belongs to the thread that took the lock: it is neither `Send` nor `Sync`.
+                if kind.is_guard() { Some(false) } else { self.marker_all("Send", &args) }
+            }
             SemaType::Param(_) => {
                 let marker = self.marker_defs.get(name).copied();
                 Some(marker.is_some_and(|d| self.current_bounds.get(&ty)

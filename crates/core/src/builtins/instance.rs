@@ -120,6 +120,7 @@ pub fn resolve_receiver(table: &TypeTable, ty: TypeId) -> Option<(ReceiverWrap, 
     // re-applied, only the tier the method's own receiver already had.
     let ty = match table.get(ty) {
         SemaType::Unique(inner) | SemaType::Shared(inner) | SemaType::SyncShared(inner) => *inner,
+        SemaType::Sync { kind, args } if kind.is_guard() => args[0],
         _ => ty,
     };
     let (wrap, bare) = match table.get(ty) {

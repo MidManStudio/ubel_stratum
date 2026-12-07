@@ -732,6 +732,32 @@ parked because the right behavior is a design choice, not because it is hard.
 - The `ready` condition of a lock wait is true a few instructions before the lock itself is free, so
   a woken waiter can find it taken and park again. It costs a retry and never a wrong answer.
 
+## Found while building AS5b (parked)
+
+- A line that starts with `*` continues the line before it: `*g += 1` after `println(x)` reads as
+  `println(x) * g += 1`. The parser reads a unary `*` at the start of a statement as a binary one, as it
+  does for any operator. A newline rule (a line that starts with a unary operator starts a statement) or a
+  warning would remove the trap; for now the line before ends with `;`.
+- The type recorded for an expression is kept by its span, and a field access and the name it starts with
+  have the same span (`r.n` and `r`), so the later one replaces the earlier. Code that looks the type of
+  such a name up by span gets the type of the field. `TYPE-153` finds the guard through the binding of the
+  name instead. Other lookups of that kind would need the same care, or distinct spans.
+- A method that changes its receiver, called through a read guard, changes the copy that the guard holds
+  and the change is thrown away without a word, as for a read of a `SyncShared`. A lint for a method that
+  changes `self`, called through a read guard, would catch the common case.
+- `TYPE-153` refuses every write that starts at a read guard, including one that goes through a handle in
+  the contents (`r.h.n = 1` where `h` is a `SyncShared`), which would not touch the guard's copy.
+- Two locks taken in opposite order by two tasks can still wait for each other, and so can a task that
+  holds a guard and joins a task that needs the lock. Neither is found. A fixed order of locks, or
+  deadlock detection, is a later step.
+- A `RwLock` that writers keep busy can starve its readers once a writer waits, and one that readers
+  keep busy can starve a writer only until the writer waits. Neither has a bound.
+- A guard that is used after its block is a run-time panic. A check that a guard does not leave its
+  block (a return, a store in a longer-lived value) needs a notion of where a value may go.
+- The cost of taking a lock grows with the size of what it holds: the contents are decoded for each
+  guard and encoded again when a guard that writes ends.
+- There is no `try_lock`, `try_read`, `try_write` or timeout. They wait for AS5e and a time type.
+
 ## Built
 
 **Unsuffixed integer literals: full context-driven typing (Rust style).**

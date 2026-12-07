@@ -1624,3 +1624,132 @@ fn main() {
 ```
 
 **Fix:** Use `Relaxed`, `Acquire` or `SeqCst` for a load, and `Relaxed`, `Release` or `SeqCst` for a store.
+
+### TYPE-151
+
+**LockNotSend** — `` `Mutex.new` needs a value that is `Send`, but the value has type `Plain`, which is not `Send` ``
+
+A `Mutex<T>` or a `RwLock<T>` keeps what it holds as plain data, so a value that cannot cross to a task cannot be kept in one. `Mutex.new(v)` and `RwLock.new(v)` need a value that is `Send`: a number, text, a collection of such values, or a struct or an enum with an `impl Send`. A type that is not settled yet at the call is let through, and a program that declares its own trait `Send` is not asked.
+
+<!-- ubel-test: error TYPE-151 -->
+```ubel
+struct Plain {
+    n: int,
+}
+
+fn go(p: Plain) {
+    let m = Mutex.new(p)
+}
+
+fn main() {
+}
+```
+
+```text
+>>> error[TYPE-151]: `Mutex.new` needs a value that is `Send`, but the value has type `Plain`, which is not `Send`
+  --> 6:13
+    |
+  6 |     let m = Mutex.new(p)
+    |             ^^^^^^^^^^^^
+  ~> help: a lock holds plain data: put a value in that is `Send` (an `impl Send` for a struct or an enum), or share the value some other way
+  <~
+<<<
+```
+
+**Fix:** Give the struct or the enum an `impl Send`, or put a value in that is `Send`.
+
+### TYPE-152
+
+**GuardNotInUsing** — `` `lock` gives a lock guard, which has to be bound by `using`, or the lock is never let go ``
+
+`m.lock()`, `rw.read()` and `rw.write()` take a lock and give a guard that holds it until its `using` block ends. Bound any other way, as a plain `let` or as a statement, nothing would ever let the lock go.
+
+<!-- ubel-test: error TYPE-152 -->
+```ubel
+fn go(m: Mutex<int>) {
+    let g = m.lock()
+}
+
+fn main() {
+}
+```
+
+```text
+>>> error[TYPE-152]: `lock` gives a lock guard, which has to be bound by `using`, or the lock is never let go
+  --> 2:13
+    |
+  2 |     let g = m.lock()
+    |             ^^^^^^^^
+  ~> help: bind the guard with `using`: `using let g = m.lock() { ... }`
+  <~
+<<<
+```
+
+**Fix:** Write `using let g = m.lock() { ... }`.
+
+### TYPE-153
+
+**WriteThroughReadGuard** — `` cannot write through a `RwLockReadGuard<int>`: a read guard only reads ``
+
+A guard from `rw.read()` holds a copy of the contents that is never put back. A write to something inside it, `g.n = 5`, `g.n += 1`, `g.items[0] = 2` or `*g = v`, would change a copy that is thrown away, so it is refused.
+
+<!-- ubel-test: error TYPE-153 -->
+```ubel
+fn go(rw: RwLock<int>) {
+    using let r = rw.read() {
+        *r = 2
+    }
+}
+
+fn main() {
+}
+```
+
+```text
+>>> error[TYPE-153]: cannot write through a `RwLockReadGuard<int>`: a read guard only reads
+  --> 3:9
+    |
+  3 |         *r = 2
+    |         ^^^^^^
+  ~> help: take `rw.write()` for a guard that can change the contents
+  <~
+<<<
+```
+
+**Fix:** Take `rw.write()` for a guard that changes the contents.
+
+### TYPE-154
+
+**GuardAcrossAwait** — `` a lock guard is held across `await`: the task can resume on another thread while the lock stays held ``
+
+An `await` inside a `using` block that holds a lock guard would keep the lock while the task waits, and the task can resume on another thread. The `await` has to come before the block or after it.
+
+<!-- ubel-test: error TYPE-154 -->
+```ubel
+async fn fetch() Task<int> {
+    return 1
+}
+
+async fn go(m: Mutex<int>) Task<int> {
+    using let g = m.lock() {
+        let x = await fetch()
+    }
+    return 1
+}
+
+fn main() {
+}
+```
+
+```text
+>>> error[TYPE-154]: a lock guard is held across `await`: the task can resume on another thread while the lock stays held
+  --> 7:17
+    |
+  7 |         let x = await fetch()
+    |                 ^^^^^^^^^^^^^
+  ~> help: end the `using` block before the `await`, and take the lock again after it
+  <~
+<<<
+```
+
+**Fix:** End the `using` block before the `await`, and take the lock again after it.

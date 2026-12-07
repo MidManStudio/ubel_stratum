@@ -103,6 +103,19 @@ and the methods of an atomic, and checks the `MemoryOrder`. `sema/type_infer/ato
 (`TYPE-149`, `TYPE-150`) and `SemaType::Sync { kind, args }` is the type. `crates/rd_parser/tests/atomics.rs`
 covers it, and `sync_prim.rs` and `park.rs` have unit tests.
 
+`interpreter/lock.rs` (AS5b) is the lock behind `Mutex` and `RwLock`: a `LockCell` holds the contents as
+`Sent` behind a mutex that is held only to read or replace them, and the lock itself as a state taken by a
+compare-exchange, with the owner, a count of waiters and a count of waiting writers. `acquire` parks through
+`park.rs` and tells a thread that holds the lock that it does; `release` wakes when someone waits.
+`interpreter/guard.rs` is `Value::Guard`: a `GuardCell` takes the lock, holds a private copy, and ends by
+putting the copy back or discarding it; `eval_using` ends each guard it bound, with the discard flag set when
+a panic is unwinding, and `Drop` lets a lock go that a guard never ended. `get_field`, `set_field`,
+`index_read`, `index_write`, `eval_method_call` and the `Deref` arms of `eval_expr` and `write_lvalue` look
+through a guard. `interpreter/eval/sync_prims.rs` runs `Mutex.new`, `RwLock.new` and the calls that give a
+guard. `sema/type_infer/locks.rs` types them (`TYPE-151` to `TYPE-154`); `SyncKind` has the lock and guard
+kinds, and `using_inits` and `guards_live` carry the two guard rules. `crates/rd_parser/tests/locks.rs` covers
+it, and `lock.rs` and `guard.rs` have unit tests.
+
 **Tests:** `sema/tests.rs`,
 `test_sema_discard_param_type_is_enforced_at_call_site`.
 

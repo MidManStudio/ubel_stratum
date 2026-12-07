@@ -396,7 +396,89 @@ fn main() void {
 }
 ```
 
-## The decided design (the async core, real threads, `SyncShared` and `Atomic` are built, the other lock types are not)
+### Locks and guards
+
+A `Mutex<T>` holds a `T` that one task at a time can use, and a `RwLock<T>` lets many tasks read or one
+task write. Both are made with `Mutex.new(v)` and `RwLock.new(v)` in every tier, and a copy of the handle
+is the same lock, so it can be given to every task, held by a struct or kept in a static. What goes in has
+to be `Send` ([TYPE-151](../errors/type.md#type-151)).
+
+`m.lock()`, `rw.read()` and `rw.write()` take the lock and give a **guard**. The guard holds the lock until
+the `using` block that binds it ends, so it has to be bound that way ([TYPE-152](../errors/type.md#type-152)):
+
+<!-- ubel-test: run -->
+```ubel
+struct Counter {
+    n: int,
+}
+
+impl Send for Counter {
+}
+
+async fn work(m: Mutex<Counter>, k: int) Task<int> {
+    for i in 0 .. k {
+        using let g = m.lock() {
+            g.n += 1
+        }
+    }
+    return k
+}
+
+fn main() void {
+    let m = Mutex.new(Counter { n = 0 })
+    let a = Task.spawn(work(m, 500))
+    let b = Task.spawn(work(m, 500))
+    a.join()
+    b.join()
+    using let g = m.lock() {
+        println(g.n)
+    }
+}
+```
+
+```text
+1000
+```
+
+A guard holds a private copy of what the lock holds, and the program works on the copy: a field, an index
+and a method of `T` look through the guard, `*g` is the whole value, and `*g = v` and `*g += 1` change it.
+When the block ends, a `Mutex` guard or a `RwLock` write guard puts the copy back and lets the lock go. A
+panic that unwinds through the block throws the copy away instead, and there is no poisoning. A read guard
+never writes ([TYPE-153](../errors/type.md#type-153)).
+
+<!-- ubel-test: ok -->
+```ubel
+fn peek(r: RwLockReadGuard<int>) int {
+    return *r
+}
+
+fn main() void {
+    let total = Mutex.new(5)
+    using let g = total.lock() {
+        *g += 1;
+        *g = *g * 2
+        println(*g)
+    }
+    let rw = RwLock.new(7)
+    using let r = rw.read() {
+        println(peek(r))
+    }
+    using let w = rw.write() {
+        *w = 8
+    }
+}
+```
+
+A statement that starts with `*g` continues the line before it, because statements need no terminator, so
+that line ends with `;`.
+
+A guard belongs to the thread that took the lock: it cannot be given to a task ([TYPE-147](../errors/type.md#type-147)),
+and it may not be live across an `await` ([TYPE-154](../errors/type.md#type-154)). A task that asks for a lock it
+already holds is stopped with a panic that says so, where waiting would never end. A `RwLock` lets a reader
+in while no writer holds it and none waits, so a steady stream of readers cannot keep a writer out. Two
+locks taken in opposite order by two tasks can still wait for each other.
+
+## The decided design (the async core, real threads, `SyncShared`, `Atomic`, `Mutex` and `RwLock` are built, the other lock types are not)
 
 The record is `docs/ASYNC_SYNC_DESIGN.md`. In brief, the decisions are:
 
@@ -423,6 +505,6 @@ The record is `docs/ASYNC_SYNC_DESIGN.md`. In brief, the decisions are:
 
 The async core, the `using` cleanup and tasks on real threads, on a pool an engine can replace, are built (see
 [Generics and traits](./generics-traits.md#cleanup-with-using-and-dispose) for `using`). Delivery
-continues with `Mutex`, `RwLock` and their guards, channels, condition variables, semaphores and barriers. The sharing rule (`Send`, `Sync`, the
+continues with channels, condition variables, semaphores and barriers. The sharing rule (`Send`, `Sync`, the
 `Task.spawn` check) and `SyncShared` are built. [Project Status](../project-status.md) tracks it, and this guide
 grows as those land.

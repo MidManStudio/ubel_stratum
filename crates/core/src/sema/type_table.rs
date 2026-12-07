@@ -68,29 +68,53 @@ pub enum ScopeKind { Arena, Pool }
 pub enum SyncKind {
     /// `Atomic<T>`: an integer or a `bool` that threads read and change without a lock.
     Atomic,
+    /// `Mutex<T>` (AS5b): one holder at a time, through a guard.
+    Mutex,
+    /// `RwLock<T>` (AS5b): many readers or one writer, through guards.
+    RwLock,
+    /// What `m.lock()` gives: the lock, held until the `using` block that binds it ends.
+    MutexGuard,
+    /// What `rw.read()` gives.
+    RwLockReadGuard,
+    /// What `rw.write()` gives.
+    RwLockWriteGuard,
 }
 
 impl SyncKind {
     /// The name the program writes.
     pub fn name(self) -> &'static str {
         match self {
-            SyncKind::Atomic => "Atomic",
+            SyncKind::Atomic            => "Atomic",
+            SyncKind::Mutex             => "Mutex",
+            SyncKind::RwLock            => "RwLock",
+            SyncKind::MutexGuard        => "MutexGuard",
+            SyncKind::RwLockReadGuard   => "RwLockReadGuard",
+            SyncKind::RwLockWriteGuard  => "RwLockWriteGuard",
         }
     }
 
     /// How many type arguments the name takes: `Atomic<T>` takes one, `Barrier` takes none.
     pub fn arity(self) -> usize {
-        match self {
-            SyncKind::Atomic => 1,
-        }
+        1
     }
 
     /// The kind that the written name stands for.
     pub fn from_name(name: &str) -> Option<SyncKind> {
         match name {
-            "Atomic" => Some(SyncKind::Atomic),
+            "Atomic"           => Some(SyncKind::Atomic),
+            "Mutex"            => Some(SyncKind::Mutex),
+            "RwLock"           => Some(SyncKind::RwLock),
+            "MutexGuard"       => Some(SyncKind::MutexGuard),
+            "RwLockReadGuard"  => Some(SyncKind::RwLockReadGuard),
+            "RwLockWriteGuard" => Some(SyncKind::RwLockWriteGuard),
             _ => None,
         }
+    }
+
+    /// A guard: it holds a lock, belongs to the thread that took it, and is looked through to what the
+    /// lock holds.
+    pub fn is_guard(self) -> bool {
+        matches!(self, SyncKind::MutexGuard | SyncKind::RwLockReadGuard | SyncKind::RwLockWriteGuard)
     }
 }
 

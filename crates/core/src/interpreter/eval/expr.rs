@@ -257,7 +257,14 @@ pub fn eval_expr<'ast>(interp: &mut Interpreter<'ast>, expr: &Expr<'ast>) -> Eva
 
         // ── Dereference: *place / deref place ──────────────────────
         // Read side only — see the write-through-deref note above.
-        ExprKind::Deref(inner) => eval_expr(interp, inner),
+        // `*g` of a lock guard (AS5b) is the whole contents, as a copy.
+        ExprKind::Deref(inner) => {
+            let v = eval_expr(interp, inner)?;
+            match &v {
+                Value::Guard(g) => g.snapshot().map_err(Signal::Panic),
+                _ => Ok(v),
+            }
+        }
 
         // ── Type cast: expr as Type ───────────────────────────────
         ExprKind::As { expr: inner, ty } => {
@@ -1068,10 +1075,14 @@ fn write_lvalue<'ast>(
         // clear, loud "not yet" until that representation exists —
         // naturally pairs with the CFG/loan-tracking work ahead, not
         // separate follow-up.
-        ExprKind::Deref(_) => Err(Signal::Panic(
-            "assignment through a dereferenced reference isn't implemented yet \
-             — needs the borrow checker's runtime reference-cell representation".into()
-        )),
+        ExprKind::Deref(inner) => match eval_expr(interp, inner)? {
+            // `*g = v` on a write guard (AS5b) replaces the copy of the contents it holds.
+            Value::Guard(g) => g.assign(value).map(|_| Value::Void).map_err(Signal::Panic),
+            _ => Err(Signal::Panic(
+                "assignment through a dereferenced reference isn't implemented yet \
+                 — needs the borrow checker's runtime reference-cell representation".into()
+            )),
+        },
         _ => Err(Signal::Panic("invalid assignment target".into())),
     }
 }
@@ -1106,6 +1117,8 @@ pub(crate) fn get_field(obj: Value, field: &str) -> EvalResult {
             let root = cell.lock().map_err(Signal::Panic)?.load();
             get_field(root, field)
         }
+        // A guard (AS5b) is looked through to the copy of the contents that it holds.
+        Value::Guard(g) => get_field(g.value().map_err(Signal::Panic)?, field),
         other => Err(Signal::Panic(format!(
             "cannot access field '{}' on {}", field, other.type_name()
         ))),
@@ -1125,6 +1138,10 @@ pub(crate) fn set_field(obj: Value, field: &str, value: Value) -> EvalResult {
             let inner = rc.borrow().clone();
             set_field(inner, field, value)
         }
+        Value::Guard(g) => {
+            g.check_writable().map_err(Signal::Panic)?;
+            set_field(g.value().map_err(Signal::Panic)?, field, value)
+        }
         other => Err(Signal::Panic(format!(
             "cannot assign to field '{}' on {}", field, other.type_name()
         ))),
@@ -1143,6 +1160,7 @@ pub(crate) fn index_read<'ast>(interp: &mut Interpreter<'ast>, coll: Value, idx:
             let inner = rc.borrow().clone();
             return index_read(interp, inner, idx);
         }
+        Value::Guard(g) => return index_read(interp, g.value().map_err(Signal::Panic)?, idx),
         _ => {}
     }
     if let Some(v) = interp.user_index(&coll, &idx)? { return Ok(v); }
@@ -1168,6 +1186,10 @@ pub(crate) fn index_write<'ast>(interp: &mut Interpreter<'ast>, coll: Value, idx
         Value::Shared(rc) => {
             let inner = rc.borrow().clone();
             return index_write(interp, inner, idx, value);
+        }
+        Value::Guard(g) => {
+            g.check_writable().map_err(Signal::Panic)?;
+            return index_write(interp, g.value().map_err(Signal::Panic)?, idx, value);
         }
         _ => {}
     }
@@ -1305,10 +1327,11 @@ fn eval_call_with_receiver<'ast>(
             let args = eval_args(interp, raw_args)?;
             return interp.sync_namespace_call(method_name, args);
         }
-        // `Atomic.new(v)` (AS5a): the other built-in sync objects follow in AS5.
-        if canon_name == "Atomic" {
+        // `Atomic.new(v)`, `Mutex.new(v)` and `RwLock.new(v)` (AS5): the other built-in sync objects follow.
+        if matches!(canon_name, "Atomic" | "Mutex" | "RwLock") {
+            let namespace = canon_name.to_string();
             let args = eval_args(interp, raw_args)?;
-            return interp.sync_prim_namespace_call("Atomic", method_name, args);
+            return interp.sync_prim_namespace_call(&namespace, method_name, args);
         }
         if canon_name == "Pool" && method_name == "new" {
             let cap = interp.pool_capacity_stack.last().copied().ok_or_else(|| {
@@ -1682,6 +1705,11 @@ fn eval_method_call(
             return eval_method_call(interp, inner_val, method_name, args);
         }
         Value::Sync(obj) => return interp.sync_object_method(obj, method_name, args),
+        // A method called on a guard (AS5b) runs on the copy of the contents that it holds.
+        Value::Guard(g) => {
+            let inner_val = g.value().map_err(Signal::Panic)?;
+            return eval_method_call(interp, inner_val, method_name, args);
+        }
         Value::SyncShared(cell) => {
             // A call that did not come through `eval_call_with_receiver` (an optional chain, a
             // trait call): still one locked step.

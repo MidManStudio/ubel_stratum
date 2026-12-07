@@ -92,6 +92,57 @@ those choices cost.
   cleaned up at the end, `fail` is accepted in a function that is not fallible (so a `dispose` can
   fail at run time), and the native backend reports `using` as unsupported.
 
+### AS5b decisions (2026-12-03)
+
+- Decided with the user:
+  - The contents are reached through a guard by a field, an index and a method of `T` (each looks
+    through the guard, as through a `Unique<T>`), and `*g` is the whole value: `let v = *g` reads it,
+    `*g = v` and `*g += 1` change it (as recommended).
+  - A panic that unwinds through a `using` block that holds a guard discards the changes made under it,
+    and there is no poisoning (as recommended). It is the rule of a method called through a
+    `SyncShared`.
+  - The guard types are `MutexGuard<T>`, `RwLockReadGuard<T>` and `RwLockWriteGuard<T>`, as in Rust. The
+    recommendation was `ReadGuard` and `WriteGuard`. The cost is longer names in the signature of a
+    helper that takes a guard.
+- Settled without a question:
+  - A `Mutex<T>` and a `RwLock<T>` are shared handles: a clone, a field or a send to a task reaches the
+    same lock. They are `Send` and `Sync` when `T` is `Send`, and can be made in every tier. A guard
+    is neither `Send` nor `Sync`.
+  - The calls are methods of the handle, `m.lock()`, `rw.read()` and `rw.write()`. They cannot hide a
+    method of `T`, because the methods of `T` are reached through the guard and not through the lock.
+  - The lock is a state, not an operating-system guard, because it is held across statements and calls
+    (`interpreter/lock.rs`). A `Mutex` is 0 or 1, a `RwLock` is 0, a count of readers or -1 for a writer,
+    taken by a compare-exchange. The contents are plain data (`Sent`) behind an ordinary mutex that is
+    held only to read or replace them. A lock that is taken parks the caller through the executor, the
+    waiters are counted, and letting go clears the owner, frees the state and wakes when someone waits.
+  - A thread that asks for a lock it holds is told, as for a `SyncShared`: a second `Mutex` lock, a second
+    write lock, a write lock while it holds a read lock, a read lock while it holds the write lock. A
+    thread that holds a read lock may take another. A `RwLock` prefers writers: a reader that arrives while
+    a writer waits waits behind it, unless the thread already holds a read lock, which would wait for a
+    writer that waits for it.
+  - A guard is its own kind of value, `Value::Guard`, of the thread that took the lock, and `send::encode`
+    refuses it. It holds a private copy of the contents, built when the lock was taken. A read guard
+    never writes, and a write through one is `TYPE-153`. `*g` is a deep copy, so changing what was read
+    does not change the guard's copy, while a field or a method works on the copy itself.
+  - The guard ends when its `using` block ends (`eval_using` calls it, as it calls `dispose`): a `Mutex` or
+    write guard puts its copy back and lets the lock go. A `return`, `break`, `continue` or `fail` keeps the
+    changes. A panic discards them. A copy that cannot be put back (a closure was stored in it) is a panic
+    that says so, and the lock is still let go. A guard that is dropped without ever ending lets the lock
+    go and keeps nothing, so a lock is never held for good by a guard nobody can reach.
+  - A guard that is used after its block is a run-time panic that says it has ended. The type checker
+    does not follow a guard out of its block.
+  - `m.lock()`, `rw.read()` and `rw.write()` have to be the initializer of a `using` binding (`TYPE-152`),
+    because a guard bound any other way would never end. A guard may not be live across an `await`
+    (`TYPE-154`), by the lexical rule: an `await` inside the block, not one in a closure or an async
+    block written inside it.
+  - `Mutex.new(v)` and `RwLock.new(v)` need a `Send` value (`TYPE-151`), as `SyncShared.new` does.
+  - `try_lock`, `try_read`, `try_write` and every timeout wait for AS5e with the other timed waits: there
+    is no time type yet.
+  - A `using` can bind several guards, each with its own `let`: they end in the reverse order.
+  - A statement that starts with `*g` continues the line before it, because statements need no
+    terminator, so the line before ends with `;`. This is how the parser has always read a line that
+    starts with `*`.
+
 ### AS5a decisions (2026-11-30)
 
 - Decided with the user (every recommendation accepted):
@@ -785,7 +836,7 @@ for traits.
 | **AS4a** | **Done 2026-11-24.** `Send` and `Sync` as prelude marker traits, `unsafe impl`, impls checked against the fields (`TYPE-145`, `TYPE-146`), the rules for built-in types. | AS3 |
 | **AS4b** | **Done 2026-11-27.** The `Task.spawn` check (`TYPE-147`): a task is sendable by where it was built, and a function of the program has a type of its own that is `Send`. | AS4a |
 | **AS4c** | **Done 2026-11-29.** A real `SyncShared`: an `Arc` of a lock around plain data, a lock for each access, `TIER-014` lifted for it, `TYPE-148` for what cannot go in, and field access through `Unique`, `Shared` and `SyncShared`. | AS4a |
-| **AS5** | Delivered in slices. **AS5a, done 2026-11-30:** parking through the executor and `Atomic` with `MemoryOrder`. Next: AS5b `Mutex`, `RwLock`, the guards and the guard rules; AS5c `Channel`; AS5d `Condvar`, `Semaphore`, `Barrier`; AS5e the async-aware lock and timeouts. | AS1, AS3, AS4 |
+| **AS5** | Delivered in slices. **AS5a, done 2026-11-30:** parking through the executor and `Atomic` with `MemoryOrder`. **AS5b, done 2026-12-03:** `Mutex`, `RwLock`, the guards and the guard rules. Next: AS5c `Channel`; AS5d `Condvar`, `Semaphore`, `Barrier`; AS5e the async-aware lock and timeouts. | AS1, AS3, AS4 |
 | **AS6** | Scopes, cancellation, failure capture. | AS1, AS3, AS5 |
 | **AS7** | `async` methods in traits and boxed `dyn` calls. | AS2 |
 | **AS8** | Native backend items: thread-aware collector, coroutine lowering. Planned in the backend's own documents. | AS2 and the backend |

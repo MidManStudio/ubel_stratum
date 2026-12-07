@@ -139,6 +139,10 @@ written. `TIER-002`, `TIER-003` and `TIER-007` are retired and their numbers are
 | [TYPE-148](./type.md#type-148) | SyncSharedNotSend |
 | [TYPE-149](./type.md#type-149) | AtomicNotScalar |
 | [TYPE-150](./type.md#type-150) | AtomicOrderNotAllowed |
+| [TYPE-151](./type.md#type-151) | LockNotSend |
+| [TYPE-152](./type.md#type-152) | GuardNotInUsing |
+| [TYPE-153](./type.md#type-153) | WriteThroughReadGuard |
+| [TYPE-154](./type.md#type-154) | GuardAcrossAwait |
 
 ## For contributors
 

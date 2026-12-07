@@ -115,6 +115,18 @@ fn eval_using<'ast>(
     // on its way out is kept; a panic in a cleanup otherwise replaces whatever
     // the block was leaving with (a `return`, a `break`, a `fail`).
     for val in bound.iter().rev() {
+        // A lock guard (AS5b) ends here: it puts back what it changed, unless a panic is on its way
+        // out of the block, and lets the lock go. A guard cannot be told apart by a `Dispose` impl:
+        // it is built in.
+        if let Value::Guard(g) = val {
+            let unwinding = matches!(outcome, Err(Signal::Panic(_)));
+            if let Err(msg) = g.release(unwinding, interp.declared_functions) {
+                if !unwinding {
+                    outcome = Err(Signal::Panic(msg));
+                }
+            }
+            continue;
+        }
         let Some((func, receiver)) = interp.dispose_target(val) else { continue; };
         if let Err(sig) = interp.run_method(func, receiver, &[]) {
             if !matches!(outcome, Err(Signal::Panic(_))) {

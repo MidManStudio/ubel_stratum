@@ -100,7 +100,7 @@ pub struct BuiltinSignature {
 /// `eval_call_with_receiver` before that table is ever consulted.
 pub const BUILTIN_NAMESPACES: &[&str] = &[
     "Math", "List", "Dictionary", "Queue", "Stack", "Pool", "InlineList",
-    "Unique", "Shared", "SyncShared", "Task", "Atomic",
+    "Unique", "Shared", "SyncShared", "Task", "Atomic", "Mutex", "RwLock",
 ];
 
 pub fn is_builtin_namespace(name: &str) -> bool {
@@ -166,6 +166,8 @@ pub fn namespace_member_names(namespace: &str) -> &'static [&'static str] {
         "Shared"      => &["new"],
         "SyncShared"  => &["new", "load", "store", "update"],
         "Atomic"      => &["new"],
+        "Mutex"       => &["new"],
+        "RwLock"      => &["new"],
         "Task"        => &["spawn"],
         _ => &[],
     }

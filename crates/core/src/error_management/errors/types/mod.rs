@@ -131,6 +131,32 @@ pub enum TypeError {
         span:   Span,
     },
 
+    /// `Mutex.new(v)` or `RwLock.new(v)` of a value that is not `Send`: the lock keeps plain data.
+    /// `what` is `Mutex.new` or `RwLock.new`; `reason` finishes the sentence.
+    LockNotSend {
+        what:   String,
+        reason: String,
+        span:   Span,
+    },
+
+    /// `m.lock()`, `rw.read()` or `rw.write()` that is not the initializer of a `using` binding: the
+    /// guard would hold the lock for good.
+    GuardNotInUsing {
+        method: String,
+        span:   Span,
+    },
+
+    /// A write to something that lies inside a read guard.
+    WriteThroughReadGuard {
+        guard: String,
+        span:  Span,
+    },
+
+    /// An `await` inside a `using` block that holds a lock guard.
+    GuardAcrossAwait {
+        span: Span,
+    },
+
     /// `*`/`deref` used on a non-reference type.
     DerefOnNonReference {
         found: String,
@@ -576,6 +602,10 @@ impl TypeError {
             TypeError::SyncSharedNotSend          { span, .. } => *span,
             TypeError::AtomicNotScalar            { span, .. } => *span,
             TypeError::AtomicOrderNotAllowed      { span, .. } => *span,
+            TypeError::LockNotSend                { span, .. } => *span,
+            TypeError::GuardNotInUsing            { span, .. } => *span,
+            TypeError::WriteThroughReadGuard      { span, .. } => *span,
+            TypeError::GuardAcrossAwait           { span, .. } => *span,
             TypeError::DerefOnNonReference        { span, .. } => *span,
             TypeError::InvalidFormatSpec          { span, .. } => *span,
             TypeError::AlternateFormatWithoutBase { span, .. } => *span,
@@ -658,6 +688,18 @@ impl TypeError {
 
             TypeError::AtomicOrderNotAllowed { method, order, .. } =>
                 format!("`{}` does not take `MemoryOrder.{}`", method, order),
+
+            TypeError::LockNotSend { what, reason, .. } =>
+                format!("`{}` needs a value that is `Send`, but {}", what, reason),
+
+            TypeError::GuardNotInUsing { method, .. } =>
+                format!("`{}` gives a lock guard, which has to be bound by `using`, or the lock is never let go", method),
+
+            TypeError::WriteThroughReadGuard { guard, .. } =>
+                format!("cannot write through a `{}`: a read guard only reads", guard),
+
+            TypeError::GuardAcrossAwait { .. } =>
+                "a lock guard is held across `await`: the task can resume on another thread while the lock stays held".to_string(),
 
             TypeError::DerefOnNonReference { found, .. } =>
                 format!("`*`/`deref` requires a reference type (`&T`/`ref T`), found `{}`", found),
@@ -858,6 +900,20 @@ impl TypeError {
             TypeError::AtomicOrderNotAllowed { .. } =>
                 Some("a load takes `Relaxed`, `Acquire` or `SeqCst`, a store takes `Relaxed`, `Release` or `SeqCst`, and the other operations take every ordering".to_string()),
 
+            TypeError::LockNotSend { .. } =>
+                Some("a lock holds plain data: put a value in that is `Send` (an `impl Send` for a struct or an enum), or share the value some other way".to_string()),
+
+            TypeError::GuardNotInUsing { method, .. } => {
+                let lock = if method == "lock" { "m" } else { "rw" };
+                Some(format!("bind the guard with `using`: `using let g = {}.{}() {{ ... }}`", lock, method))
+            }
+
+            TypeError::WriteThroughReadGuard { .. } =>
+                Some("take `rw.write()` for a guard that can change the contents".to_string()),
+
+            TypeError::GuardAcrossAwait { .. } =>
+                Some("end the `using` block before the `await`, and take the lock again after it".to_string()),
+
             TypeError::AlternateFormatWithoutBase { .. } =>
                 Some("add a trailing base, e.g. `{value:#x}`, or drop the `#`".to_string()),
 
@@ -1024,6 +1080,10 @@ impl crate::error_management::render::Diagnosable for TypeError {
             TypeError::SyncSharedNotSend { .. }          => "TYPE-148",
             TypeError::AtomicNotScalar { .. }            => "TYPE-149",
             TypeError::AtomicOrderNotAllowed { .. }      => "TYPE-150",
+            TypeError::LockNotSend { .. }                => "TYPE-151",
+            TypeError::GuardNotInUsing { .. }            => "TYPE-152",
+            TypeError::WriteThroughReadGuard { .. }      => "TYPE-153",
+            TypeError::GuardAcrossAwait { .. }           => "TYPE-154",
             TypeError::CannotInferType { .. }            => "TYPE-107",
             TypeError::GenericArgCountMismatch { .. }    => "TYPE-108",
             TypeError::UnknownVariant { .. }             => "TYPE-109",

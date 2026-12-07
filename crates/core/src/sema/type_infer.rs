@@ -132,6 +132,7 @@ mod marker_traits;
 mod task_send;
 mod sync_shared;
 mod atomics;
+mod locks;
 use self::impl_patterns::{ImplGuard, ImplPattern};
 use std::rc::Rc;
 
@@ -632,6 +633,11 @@ struct InferCtx<'a> {
     capture_frames:   Vec<task_send::CaptureFrame>,
     /// An immutable local bound to a task: the expressions that built it.
     task_origins:     HashMap<DefId, Vec<Span>>,
+    /// The initializers of `using` bindings: the only place a lock guard may be made (AS5b).
+    using_inits:      HashSet<Span>,
+    /// How many `using` blocks that hold a lock guard are being inferred; an `await` inside one is
+    /// refused (AS5b).
+    guards_live:      usize,
     /// The prelude's operator traits (`Add`, `Neg`, ...) by definition, and
     /// back by name; present only for one the program did not shadow. Like
     /// `Iterator`, ordinary generic traits to bounds and impls.
@@ -804,6 +810,8 @@ impl<'a> InferCtx<'a> {
             async_methods:     HashSet::new(),
             capture_frames:    Vec::new(),
             task_origins:      HashMap::new(),
+            using_inits:       HashSet::new(),
+            guards_live:       0,
             operator_traits:   HashMap::new(),
             operator_defs:     HashMap::new(),
             operator_impls:    HashMap::new(),
@@ -2350,6 +2358,8 @@ impl<'a> InferCtx<'a> {
                 | SemaType::PoolRef { inner, .. }
                 | SemaType::OwnedRef { inner, .. }
                 | SemaType::Reference { inner, .. } => *inner,
+                // A lock guard (AS5b) is looked through to what it holds.
+                SemaType::Sync { kind, args } if kind.is_guard() => args[0],
                 _ => return cur,
             };
             cur = self.apply(inner);
@@ -4931,14 +4941,20 @@ impl<'a> InferCtx<'a> {
                 self.void_ty()
             }
             StmtKind::Using { bindings, body } => {
+                let mut guard_held = false;
                 for b in bindings.iter() {
+                    // The one place a lock guard may be made (AS5b).
+                    self.using_inits.insert(b.value.span);
                     let ty = self.infer_expr(b.value);
                     if let Some(def_id) = self.ctx.resolutions.get(b.span) {
                         self.ctx.set_def_type(def_id, ty);
                         self.ctx.set_binding_type(b.span, ty);
                     }
+                    if self.is_guard_type(ty) { guard_held = true; }
                 }
+                if guard_held { self.guards_live += 1; }
                 self.infer_block(body);
+                if guard_held { self.guards_live -= 1; }
                 self.void_ty()
             }
             StmtKind::Extract { value, .. } => { self.infer_expr(value); self.void_ty() }
@@ -5279,6 +5295,8 @@ impl<'a> InferCtx<'a> {
                     }
                     _ => self.infer_expr(target),
                 };
+                // A write to something inside a read guard changes a copy that is thrown away (AS5b).
+                self.check_write_through_guard(target, expr.span);
                 let value_ty  = self.infer_expr(value);
                 // `a += b` is `a = a + b`: where the operator goes through an
                 // operator trait, its result has to be the type of `a`.
@@ -5571,8 +5589,13 @@ impl<'a> InferCtx<'a> {
                 if let ExprKind::Field { target, field } = callee.kind {
                     if field == "new" {
                         if let ExprKind::Ident(ns) = target.kind {
-                            if self.builtin_ns_name(target.span, ns) == "Atomic" {
+                            let namespace = self.builtin_ns_name(target.span, ns).to_string();
+                            if namespace == "Atomic" {
                                 return self.infer_atomic_new(args, expr.span);
+                            }
+                            // `Mutex.new(v)` and `RwLock.new(v)` (AS5b).
+                            if namespace == "Mutex" || namespace == "RwLock" {
+                                return self.infer_lock_new(&namespace, args, expr.span);
                             }
                         }
                     }
@@ -5991,6 +6014,7 @@ impl<'a> InferCtx<'a> {
                             SemaType::Unique(inner)
                             | SemaType::Shared(inner)
                             | SemaType::SyncShared(inner) => *inner,
+                            SemaType::Sync { kind, args } if kind.is_guard() => args[0],
                             _ => receiver_ty,
                         };
                         if let SemaType::Named { def, args: recv_args } =
@@ -6165,8 +6189,13 @@ impl<'a> InferCtx<'a> {
                 if receiver_ty == TypeId::ERROR { return TypeId::ERROR; }
                 // A field is reached through `Unique`, `Shared` and `SyncShared` as a method is (AS4c).
                 let mut receiver_ty = receiver_ty;
-                while let SemaType::Unique(t) | SemaType::Shared(t) | SemaType::SyncShared(t) = self.ctx.types.get(receiver_ty).clone() {
-                    receiver_ty = self.apply(t);
+                loop {
+                    match self.ctx.types.get(receiver_ty).clone() {
+                        SemaType::Unique(t) | SemaType::Shared(t) | SemaType::SyncShared(t) => receiver_ty = self.apply(t),
+                        // A lock guard (AS5b) is looked through to what it holds.
+                        SemaType::Sync { kind, args } if kind.is_guard() => receiver_ty = self.apply(args[0]),
+                        _ => break,
+                    }
                 }
                 if let SemaType::Named { def, args } = self.ctx.types.get(receiver_ty).clone() {
                     if let Some(fields) = self.struct_fields.get(&def).cloned() {
@@ -6241,6 +6270,10 @@ impl<'a> InferCtx<'a> {
             ExprKind::Await(inner) => {
                 if !self.in_async {
                     self.errors.add_type_error(TypeError::AwaitOutsideAsync { span: expr.span });
+                }
+                // A task can resume on another thread, and the lock would stay held while it waits (AS5b).
+                if self.guards_live > 0 {
+                    self.errors.add_type_error(TypeError::GuardAcrossAwait { span: expr.span });
                 }
                 let inner_ty = self.infer_expr(inner);
                 self.unwrap_task(inner_ty, expr.span)
@@ -6449,6 +6482,8 @@ impl<'a> InferCtx<'a> {
                 self.current_fallible = false;
                 if lambda.is_async_block { self.begin_capture(expr.span); }
                 let prev_async = std::mem::replace(&mut self.in_async, lambda.is_async_block);
+                // A guard of the code around the lambda is not live in it: it runs somewhere else, later.
+                let prev_guards = std::mem::replace(&mut self.guards_live, 0);
                 let body_ty = match &lambda.body {
                     LambdaBody::Block(b) => self.infer_block(b),
                     LambdaBody::Expr(e)  => self.infer_expr(e),
@@ -6457,6 +6492,7 @@ impl<'a> InferCtx<'a> {
                 self.current_return   = prev_ret;
                 self.current_fallible = prev_fallible;
                 self.in_async         = prev_async;
+                self.guards_live      = prev_guards;
                 let ret_resolved = self.apply(ret_var);
                 if lambda.is_async_block { self.end_capture(expr.span, ret_resolved); }
                 let fn_ty = self.ctx.types.insert(SemaType::Function {
@@ -7519,6 +7555,8 @@ impl<'a> InferCtx<'a> {
         let resolved = self.apply(ty);
         match self.ctx.types.get(resolved) {
             SemaType::Reference { inner, .. } => *inner,
+            // `*g` of a lock guard (AS5b) is the whole value it holds.
+            SemaType::Sync { kind, args } if kind.is_guard() => args[0],
             SemaType::Var(_) => {
                 let inner = self.fresh_var();
                 let reference = self.ctx.types.intern(SemaType::Reference {
