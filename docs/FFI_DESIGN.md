@@ -66,6 +66,7 @@ extern_type = attrs [ "pub" ] "extern" "type" name
 | D24 | Tests and demo: Rust tests, an `ffi_` example category, a real-engine demo workflow | steps 3 to 6 |
 | D25 | C's `long` and `unsigned long`: `c_long` and `c_ulong`, a distinct sema type whose width the emitter resolves per target | step 4b (decided 2026-12-01, not built) |
 | D26 | Handle values (chat 13): they live anywhere an integer can, `as` works both ways, `0 as Counter` stops the program, and `println(h)` is refused (write `h as usize`) wherever sema knows the type | step 5 (built, provisional) |
+| D27 | The engine demo (chat 13): it lives in this repository (one tarball, the workflow checks the engine out), and it declares the engine's system libraries itself with `@link`, the script checking that list against rustc | step 6 (built, provisional) |
 
 ### D13. The form of the keyword
 Alternatives: a block `extern { fn ... }` (Rust and Go style, could later take a library name), or both.
@@ -189,7 +190,10 @@ All three: Rust integration tests (`crates/ubel_llvm/tests/build.rs` with a tiny
 `ffi_NN_name.ubl` example category in `run_equiv.sh` (a sibling `.c` file and the expected output in
 comments, so FFI runs under `-m32`, ASan and GC stress), and a manual-dispatch GitHub Actions workflow that
 builds the real `mid-ecs` staticlib and runs a Ubel world-lifecycle demo. The real engine crates cannot be
-built in the development sandbox (the `FfiSpan` source needs Rust 1.87 and the sandbox has 1.85).
+built in the development sandbox (the `FfiSpan` source needs Rust 1.87 and the sandbox has 1.85). Chat 13 measured that
+again: with `is_multiple_of` replaced by a remainder test in the two places of `mid-collections/src/ffi_span.rs`, on a
+scratch copy, the real `mid-ecs` builds on 1.85, so the demo script was run against the real engine in the sandbox
+(section 19); the Actions runner has a current Rust and needs no change.
 
 ## 4. How an extern is represented (the contract for later steps)
 
@@ -225,7 +229,7 @@ Each step is applied before the next is started, and each is verified on a fresh
 | 4b | `c_long` and `c_ulong` (D25) | not started |
 | 5 | Handles (step 5): `extern type` lowered as a pointer-width integer, the NULL trap on an extern result and on a cast, `as` both ways, the refusals, the `ffi_05_handle` example, `extern_handles.rs` | **delivered in chat 13** |
 | 5b | `T?` on a handle: the NULL niche of D22 (the pointer itself, 0 for none) | not started |
-| 6 | The demo workflow: the real `mid-ecs` world lifecycle | not started |
+| 6 | The demo: the real `mid-ecs` world lifecycle (`engine/world_lifecycle.ubl`, `run_engine_demo.sh`, `engine_demo.rs`, `ubel-engine-demo.yml`) | **delivered in chat 13**; the script ran against the real engine in the sandbox, the workflow has not run on a runner yet |
 
 ## 6. The slices after the first (proposed, not decided)
 
@@ -460,4 +464,59 @@ demo is where a real C library is first linked), aarch64, macOS, Windows and was
 Checked beyond the tests: `ffi_05_handle` passes under ASan+UBSan at -O0 and -O2 in `run_equiv.sh` (both widths) and,
 run by hand, with the collector forced before every allocation (`UBEL_GC_STRESS=1`: 5 collections for its 5
 allocations) at 64 and 32 bits, with the same output.
+
+## 19. Step 6: the engine demo (D24 stage 3, D27; provisional)
+
+A Ubel program linked against the REAL `mid-ecs` of Mid-D-Man/mid-engine. Three files in this repository and one
+workflow file, which is uploaded by hand like the others:
+
+| File | What |
+|---|---|
+| `crates/ubel_llvm/engine/world_lifecycle.ubl` | the demo: a new world, three spawns, a despawn, `is_alive`, a second despawn, the count, the change tick, free. A folder the example sweeps never read, because it needs the engine's static library |
+| `crates/ubel_llvm/scripts/run_engine_demo.sh` | builds the engine, checks the `@link` list, builds and runs the demo, compares its output with the `// out:` lines |
+| `crates/ubel_llvm/tests/engine_demo.rs` | 7 tests that need no engine (below) |
+| `.github/workflows/ubel-engine-demo.yml` | manual dispatch; inputs: the engine branch (default `main`), the compiler, the `-O` level; x86_64 and aarch64, like `ubel-build.yml` |
+
+By hand: `cargo build --release -p ubel_stratum_cli`, a checkout of the engine, then
+`bash crates/ubel_llvm/scripts/run_engine_demo.sh --engine PATH_TO_ENGINE`. Exit status 0 when the program printed what
+the demo says, 1 for an engine, link or output problem, 2 when the script was not started properly (no engine, no ubel,
+not Linux). The engine build is kept in `OUT_DIR`, so a second run only builds the demo.
+
+The owner decided two things, one question at a time (D27, provisional): the demo and its script live in this
+repository (one tarball; the workflow clones the engine), over the engine repository or a split; and the demo declares
+the system libraries itself with `@link` (`gcc_s`, `util`, `rt`, `pthread`, `dl`, after `mid_ecs`), over having the script
+derive them from rustc or passing none. The script keeps that list honest: it takes `native-static-libs` from the same
+`cargo rustc` build that makes `libmid_ecs.a` and names, before the linker has the chance, a library the demo does not
+declare (`m` and `c` are always linked). A library declared but not named is only noted.
+
+What the demo prints is nine lines, each of them something the engine documents: the counts 0, 3 and 2, `is_alive` true
+and false, `despawn` 0 (`Ok`) and -2 (`NotAlive`), both survivors alive, and the change tick advancing by one. The entity
+numbers are not printed: how an entity is packed into its `u64` is the engine's business.
+
+The tests in `engine_demo.rs` pin what can be checked without an engine: the eight `declare` lines the demo makes (a world
+is an `i64` handle, `bool` is `zeroext i1`, a count is `size_t`), the same at 32 bits (a world and a count shrink, an
+entity stays 64 bits), the order of the `@link` lines (the engine first, then what it needs), the NULL check on the world
+the engine gives back, that every `println` has its `// out:` line, that every `@link` is alone on its line in the form
+the script reads, and that the script is valid bash.
+
+Measured in the sandbox (Rust 1.85, the scratch copy above): the staticlib builds in about a minute and is 15.8 MB,
+rustc names `-lgcc_s -lutil -lrt -lpthread -lm -ldl -lc`, and the demo prints its nine lines. On glibc 2.39 it also links
+with none of those libraries or with all of them, since `libutil`, `librt`, `libpthread` and `libdl` live inside libc
+since glibc 2.34: the declared list is what keeps an older glibc working, and that was not tried.
+
+Known limits:
+
+- `mid_ecs_world_free(NULL)`, a documented no-op, cannot be shown: a plain handle is never NULL (D22) and `T?` on a
+  handle is refused until step 5b.
+- Linux only. On another system the script says so and exits 2; the demo's `@link` list is the Linux one.
+- Components and queries need byte buffers, struct pointers and out-pointers (slices 2 and 3), so the demo stays at the
+  world lifecycle, the entity calls and the change tick.
+- The script cannot tell what the engine needs at run time from what rustc names for linking; it checks the list, not the
+  engine.
+
+## 20. Verification of step 6
+
+See the Log entry in `docs/LLVM_POC.md` for the numbers. What was **not** verified: the workflow on a runner (x86_64 or
+aarch64), the demo on a glibc older than 2.34 or on any system but this Ubuntu one, the engine at any commit but
+the one the script ran against, and the real engine crates without the local `is_multiple_of` change on Rust 1.85.
 
