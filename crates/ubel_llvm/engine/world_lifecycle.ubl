@@ -1,0 +1,74 @@
+// The mid-ecs world lifecycle, written in Ubel Stratum and linked against the REAL engine (docs/FFI_DESIGN.md, step 6).
+// It is not one of the examples (the sweeps in run_equiv.sh and run_ubel_build.sh never see this folder): it needs the
+// engine's static library, so it runs through crates/ubel_llvm/scripts/run_engine_demo.sh, which
+// .github/workflows/ubel-engine-demo.yml starts by hand.
+//
+// The engine side is Mid-D-Man/mid-engine, crates/mid-ecs/src/ffi.rs. A world is an opaque pointer, so a handle (D21);
+// an entity is a plain u64; `despawn` gives 0 for ok and -2 for "not alive" (the engine's MidEcsStatus); `is_alive` is a
+// C bool and `entity_count` a size_t. The entity numbers are never printed: how they are packed is the engine's
+// business, and this prints only what the engine promises.
+//
+// The @link lines name what the Rust static library needs from the system, as rustc reports it
+// (rustc --print native-static-libs: gcc_s util rt pthread m dl c; m and c are always linked). The script checks this
+// list against what rustc says for the engine it just built, and names a library that is missing here.
+//
+// out: entities in a new world: 0
+// out: entities after three spawns: 3
+// out: b is alive: true
+// out: despawn b: 0
+// out: b is alive after despawn: false
+// out: despawn b again: -2
+// out: entities now: 2
+// out: a and c are alive: true true
+// out: change tick advanced by one: true
+extern type World
+
+@link("mid_ecs")
+@link("gcc_s")
+@link("util")
+@link("rt")
+@link("pthread")
+@link("dl")
+extern fn mid_ecs_world_new() World
+extern fn mid_ecs_world_free(w: World)
+extern fn mid_ecs_world_spawn(w: World) u64
+extern fn mid_ecs_world_despawn(w: World, entity: u64) i32
+extern fn mid_ecs_world_is_alive(w: World, entity: u64) bool
+extern fn mid_ecs_world_entity_count(w: World) usize
+extern fn mid_ecs_world_change_tick(w: World) u32
+extern fn mid_ecs_world_increment_change_tick(w: World) u32
+
+fn main() void {
+    unsafe {
+        let w = mid_ecs_world_new()
+        let empty = mid_ecs_world_entity_count(w)
+        println($"entities in a new world: {empty}")
+
+        let a = mid_ecs_world_spawn(w)
+        let b = mid_ecs_world_spawn(w)
+        let c = mid_ecs_world_spawn(w)
+        let three = mid_ecs_world_entity_count(w)
+        println($"entities after three spawns: {three}")
+
+        let alive_b = mid_ecs_world_is_alive(w, b)
+        println($"b is alive: {alive_b}")
+        let first = mid_ecs_world_despawn(w, b)
+        println($"despawn b: {first}")
+        let gone = mid_ecs_world_is_alive(w, b)
+        println($"b is alive after despawn: {gone}")
+        let second = mid_ecs_world_despawn(w, b)
+        println($"despawn b again: {second}")
+
+        let two = mid_ecs_world_entity_count(w)
+        println($"entities now: {two}")
+        let alive_a = mid_ecs_world_is_alive(w, a)
+        let alive_c = mid_ecs_world_is_alive(w, c)
+        println($"a and c are alive: {alive_a} {alive_c}")
+
+        let before = mid_ecs_world_change_tick(w)
+        let after = mid_ecs_world_increment_change_tick(w)
+        println($"change tick advanced by one: {after == before + 1}")
+
+        mid_ecs_world_free(w)
+    }
+}
