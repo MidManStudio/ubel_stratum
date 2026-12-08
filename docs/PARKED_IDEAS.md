@@ -747,6 +747,7 @@ parked because the right behavior is a design choice, not because it is hard.
   changes `self`, called through a read guard, would catch the common case.
 - `TYPE-153` refuses every write that starts at a read guard, including one that goes through a handle in
   the contents (`r.h.n = 1` where `h` is a `SyncShared`), which would not touch the guard's copy.
+- `TYPE-153` follows a read guard kept in a struct field, a list, a dictionary or a tuple. The AS5b mutation pass found that `h.g.n = 5` passed sema and panicked when the program ran. A path through any other type is not followed, and the interpreter refuses that write when the program runs.
 - Two locks taken in opposite order by two tasks can still wait for each other, and so can a task that
   holds a guard and joins a task that needs the lock. Neither is found. A fixed order of locks, or
   deadlock detection, is a later step.

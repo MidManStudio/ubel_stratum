@@ -1691,7 +1691,7 @@ fn main() {
 
 **WriteThroughReadGuard** — `` cannot write through a `RwLockReadGuard<int>`: a read guard only reads ``
 
-A guard from `rw.read()` holds a copy of the contents that is never put back. A write to something inside it, `g.n = 5`, `g.n += 1`, `g.items[0] = 2` or `*g = v`, would change a copy that is thrown away, so it is refused.
+A guard from `rw.read()` holds a copy of the contents that is never put back. A write to something inside it, `g.n = 5`, `g.n += 1`, `g.items[0] = 2` or `*g = v`, would change a copy that is thrown away, so it is refused. A guard kept in a field, a list, a dictionary or a tuple is followed as well: `h.g.n = 5` is refused when `h.g` is a read guard. Replacing the guard itself, `h = r` or `h.g = r`, is not a write through it.
 
 <!-- ubel-test: error TYPE-153 -->
 ```ubel

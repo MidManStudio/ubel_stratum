@@ -122,7 +122,7 @@ those choices cost.
     writer that waits for it.
   - A guard is its own kind of value, `Value::Guard`, of the thread that took the lock, and `send::encode`
     refuses it. It holds a private copy of the contents, built when the lock was taken. A read guard
-    never writes, and a write through one is `TYPE-153`. `*g` is a deep copy, so changing what was read
+    never writes, and a write through one is `TYPE-153`, also when the guard is kept in a field, a list, a dictionary or a tuple. `*g` is a deep copy, so changing what was read
     does not change the guard's copy, while a field or a method works on the copy itself.
   - The guard ends when its `using` block ends (`eval_using` calls it, as it calls `dispose`): a `Mutex` or
     write guard puts its copy back and lets the lock go. A `return`, `break`, `continue` or `fail` keeps the
