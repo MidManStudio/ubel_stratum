@@ -1748,6 +1748,8 @@ fn eval_method_call(
                 "find"     => return m::find(interp, rc, args),
                 "find_all" => return m::find_all(interp, rc, args),
                 "query"    => return Ok(m::query(rc)),
+                // A raw pointer exists only in a native build (docs/FFI_DESIGN.md, slice 2).
+                "as_ptr"   => return Err(Signal::Panic("as_ptr gives a raw pointer, which exists only in a native build: use ubel build".into())),
                 _ => {}
             }
         }

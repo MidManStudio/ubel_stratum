@@ -67,6 +67,7 @@ extern_type = attrs [ "pub" ] "extern" "type" name
 | D25 | C's `long` and `unsigned long`: `c_long` and `c_ulong`, a distinct sema type whose width the emitter resolves per target | step 4b (decided 2026-12-01, not built) |
 | D26 | Handle values (chat 13): they live anywhere an integer can, `as` works both ways, `0 as Counter` stops the program, and `println(h)` is refused (write `h as usize`) wherever sema knows the type | step 5 (built, provisional) |
 | D27 | The engine demo (chat 13): it lives in this repository (one tarball, the workflow checks the engine out), and it declares the engine's system libraries itself with `@link`, the script checking that list against rustc | step 6 (built, provisional) |
+| D28 | C pointers (chat 13): written `Ptr<T>`, a type of its own; made by `List<T>.as_ptr()`, a real builtin with methods; any `Ptr<T>` may be NULL, raw C style (`is_null()`, `0 as Ptr<T>`), no traps | slice 2a (2a-1 built, provisional) |
 
 ### D13. The form of the keyword
 Alternatives: a block `extern { fn ... }` (Rust and Go style, could later take a library name), or both.
@@ -229,12 +230,15 @@ Each step is applied before the next is started, and each is verified on a fresh
 | 4b | `c_long` and `c_ulong` (D25) | not started |
 | 5 | Handles (step 5): `extern type` lowered as a pointer-width integer, the NULL trap on an extern result and on a cast, `as` both ways, the refusals, the `ffi_05_handle` example, `extern_handles.rs` | **delivered in chat 13** |
 | 5b | `T?` on a handle: the NULL niche of D22 (the pointer itself, 0 for none) | not started |
-| 6 | The demo: the real `mid-ecs` world lifecycle (`engine/world_lifecycle.ubl`, `run_engine_demo.sh`, `engine_demo.rs`, `ubel-engine-demo.yml`) | **delivered in chat 13**; the script ran against the real engine in the sandbox, the first run on a runner (x86_64 and aarch64) built the engine and failed in the script, on colour codes; fixed in step 6b, and the workflow has not passed yet |
+| 6 | The demo: the real `mid-ecs` world lifecycle (`engine/world_lifecycle.ubl`, `run_engine_demo.sh`, `engine_demo.rs`, `ubel-engine-demo.yml`) | **delivered in chat 13**; the script ran against the real engine in the sandbox, the first run on a runner (x86_64 and aarch64) built the engine and failed in the script, on colour codes; fixed in step 6b, and the second run passed on both runners (run #2 on `516a2b5`) |
+| 7a | Slice 2a-1 (D28): `Ptr<T>`, a raw C pointer, in sema: the type, `List<T>.as_ptr()`, `is_null()`, the interpreter's message, `ptr_type.rs` | **delivered in chat 13** |
+| 7b | Slice 2a-2: the emitter lowers `Ptr<T>` (extern signatures, `as_ptr`, `is_null`, casts, printing refused), an `ffi_06` example with a C file, and the engine demo grows the two-call `children` listing | not started |
+| 7c | Slice 2b: C strings (a Ubel string has no NUL terminator, so this needs an allocation story) | not started |
 
 ## 6. The slices after the first (proposed, not decided)
 
 1. Scalars and handles (steps 1 to 6 above). Demo: create a world, spawn and despawn entities, count, free.
-2. Raw buffers (pointer plus length, in and out) and C strings. Needs a LOW allocation story first.
+2. Raw buffers (pointer plus length, in and out) and C strings. In progress (chat 13, section 21): the pointer type first (2a-1, built), then the emitter (2a-2), then C strings (2b, which needs an allocation story).
 3. Pointers to `repr(C)` structs, including reading `FfiSpan` data.
 4. By-value structs for mid-math, through clang-compiled C shims generated from headers (hand-written IR
    cannot get the per-target ABI classification right). The engine has hand-written headers for ecs, net, log,
@@ -536,4 +540,72 @@ strips escape sequences from the note) and adds the tests that run the script wi
 is what was missing: nothing had run the script's parsing against output the way a runner prints it. The linking and the
 program were not reached on a runner; they are still unverified there. The run also warned that `actions/checkout@v4` and
 `actions/upload-artifact@v4` run on a Node version that is being deprecated; the other workflows use the same versions.
+
+### The second run (2026-12-07, step 6b applied): passed
+
+Run #2, on `516a2b5` with the same engine commit `b1a19c1` and the same runner Rust 1.100.1, passed on x86_64
+(`libmid_ecs.a` 8.5 MB) and on aarch64 (9.0 MB), each job in about a minute, with the nine lines of the demo equal on both.
+So a Ubel program has called the real `mid-ecs` on two architectures, and a handle (a C pointer held as an integer) has
+crossed to C on AArch64, which step 5 had listed as not verified. Still not verified: a glibc older than 2.34, any system
+but Ubuntu, the engine on the sandbox's Rust 1.85 without the local `is_multiple_of` change, and the engine demo under
+the sanitizers. The two Node deprecation warnings remain.
+
+## 21. Slice 2a-1: `Ptr<T>` in sema (D28; provisional)
+
+The first of three parts of slice 2 (raw buffers of scalars): the type, in sema, with no change to the emitter, which still
+refuses it ("generic types" in an extern signature) until 2a-2.
+
+**What the engine needs** (measured on the 77 exports of `mid-ecs/src/ffi.rs`): an out-buffer with a capacity (`uint64_t
+*out_buf, size_t cap`), an in-buffer with a length (`const uint8_t *bytes, size_t len`), id arrays (`const uint32_t *ids,
+size_t count`), an out-pointer to one scalar (`uint64_t *out_parent`), and C strings in and out. Its buffer functions use the
+two-call idiom, a NULL buffer first to learn the count (`mid_ecs_world_children` and the entity listings say so in their
+docs), so a pointer has to be able to be NULL.
+
+**Decisions** (D28, the owner, one question at a time, all provisional):
+
+| Question | Chosen | The other options |
+|---|---|---|
+| How is a C pointer written? | `Ptr<T>`, a type of its own | by the Ubel type (`List<T>` as the data pointer, `string` as a C string); Rust spelling `*mut T` |
+| How is one made? | A real sema builtin with methods: `xs.as_ptr()` | by cast only, in the emitter alone; the cast now and the methods later |
+| May it be NULL? | Yes, raw C style: any `Ptr<T>` may be NULL (`0 as Ptr<T>`, `p.is_null()`), no traps | a plain pointer never NULL with `Ptr<T>?` nullable (needs the niche, step 5b); no NULL in slice 2 |
+
+**What Ubel had.** No raw pointer. It has safe references `&T` and `&mut T` (with lifetimes), arrays `[N]T`, slices `[]T` and
+`InlineList<T>`. Sema accepts them in an extern signature, but the native backend lowers none of them for scalars or lists, a
+slice is a pointer and a length (two C parameters for one Ubel parameter, against the one-to-one rule of D14) and none can be
+NULL. And sema turned every unresolved generic name into `Unknown`, which unifies with anything, so `Ptr<u8>` was accepted
+with no checking at all: `f(5)` where a `Ptr<u8>` was wanted passed.
+
+**What is built, all in core** (five files edited by anchored patch, one new file, plus the tests): `SemaType::Ptr(TypeId)` and
+its display; `Ptr<T>` as a builtin name beside `Unique<T>` in `ast_type_to_sema` (exactly one type argument, TYPE-108
+otherwise); `List<T>.as_ptr()` giving a `Ptr<T>` (`MethodReturn::PtrOfElem`); `ReceiverKind::Ptr` with `is_null()` giving
+`bool`, listed with the other receivers for move analysis; the structural places a wrapper type needs, `unify`, `substitute`
+and `zonk`; the arena borrow rules (`can_carry_ref` and `count_ref_lifetime` look through a pointer to its pointee, as for a
+list, so a `Ptr<u8>` result is no way for a lent reference to escape and a `Ptr<&T>` is; the second of the two cannot be
+observed, because rules R3 and R4 reject a pointer that holds a reference before R2 counts anything, and it is there
+because the match is exhaustive); and a plain message from the
+interpreter, which has no pointers: "as_ptr gives a raw pointer, which exists only in a native build: use ubel build".
+
+**What it cost, measured** by adding the variant on a scratch clone and letting the compiler list the places: 3 matches that
+are exhaustive, 1 more for the method return shape. The compiler finds nothing else, and that is where the danger is:
+`unify`, `substitute` and `zonk` have wildcard arms, and without the `unify` arm two `Ptr<u32>` were reported as a mismatch
+of `Ptr<u32>` with `Ptr<u32>`. The tests and the mutants (below) are what found those.
+
+**Behaviour** (`crates/rd_parser/tests/ptr_type.rs`, 17 tests): a pointer is a type of its own and `f(5)` is TYPE-101;
+`as_ptr` gives a pointer to the element type; two pointers of one type unify and compare, a cast makes or reads one; pointers
+to different types do not compare; exactly one type argument (TYPE-108); `is_null` is the only method and gives a `bool`;
+only a list has `as_ptr`; a pointer goes in a field, a list, a parameter and a result; a generic function sees the
+pointee; the pointee may be found out after the pointer is made, and the types sema records say so (what the emitter
+reads); a reference to an arena value may be lent to a function that gives back a plain pointer but not a `Ptr<&T>`, and a
+pointer to a lent reference is no place to keep it (rule R4); the method names are registered; the interpreter's message.
+
+**Known limits:**
+
+- `Ptr` is a reserved name, like `Unique`: a user type of that name is shadowed and reported as TYPE-108.
+- `xs.len()` is an `int`, so a `usize` extern parameter takes `xs.len() as usize`. That is an old sema rule, not new.
+- Sema accepts every `as` cast (`p as bool`, `p as i64`); the emitter will refuse the ones that mean nothing.
+- A pointer does not keep what it points to alive, and `push` on the list may move its storage: a pointer is good until the
+  list is next used. A hazard of raw pointers, documented and not checked.
+- `as_ptr` is only on `List<T>`. Strings and C strings (2b), reading and writing through a pointer, and pointers to structs
+  (slice 3) are not here.
+- `List.new()` is refused in `@tier(low)` by sema itself, so pointers into LOW lists cannot be written yet.
 

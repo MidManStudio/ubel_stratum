@@ -982,6 +982,7 @@ impl<'a> InferCtx<'a> {
             SemaType::Slice(e) => { let e = self.substitute(e, args); self.ctx.types.insert(SemaType::Slice(e)) }
             SemaType::Pool(e)  => { let e = self.substitute(e, args); self.ctx.types.insert(SemaType::Pool(e)) }
             SemaType::Handle(e) => { let e = self.substitute(e, args); self.ctx.types.insert(SemaType::Handle(e)) }
+            SemaType::Ptr(e)    => { let e = self.substitute(e, args); self.ctx.types.insert(SemaType::Ptr(e)) }
             SemaType::Fallible(e) => { let e = self.substitute(e, args); self.ctx.types.insert(SemaType::Fallible(e)) }
             SemaType::Task(e) => { let e = self.substitute(e, args); self.ctx.types.insert(SemaType::Task(e)) }
             SemaType::Optional(e) => { let e = self.substitute(e, args); self.ctx.types.insert(SemaType::Optional(e)) }
@@ -1393,6 +1394,15 @@ impl<'a> InferCtx<'a> {
             // `List<T>.query()` — `Linqerizer<T>`. `T` comes from the
             // receiver `List<T>`, same pull-the-elem-out shape as
             // `NewListOfKey`/`NewListOfValue` pull from `Dictionary`.
+            // `List<T>.as_ptr()` is a `Ptr<T>`: `T` comes from the receiver. Not an allocation, and no tier wrap: a pointer is a
+            // plain address.
+            MethodReturn::PtrOfElem => {
+                let elem = match self.ctx.types.get(bare_ty) {
+                    SemaType::List(e) => *e,
+                    _ => self.fresh_var(),
+                };
+                self.ctx.types.insert(SemaType::Ptr(elem))
+            }
             MethodReturn::NewLinqerizerOfElem => {
                 let elem = match self.ctx.types.get(bare_ty) {
                     SemaType::List(e) => *e,
@@ -1575,6 +1585,20 @@ impl<'a> InferCtx<'a> {
                         "Shared" => SemaType::Shared(inner),
                         _        => SemaType::SyncShared(inner), // exhaustive via the outer matches! guard
                     });
+                }
+                // A raw C pointer (docs/FFI_DESIGN.md, slice 2): `Ptr<T>` is a compiler builtin, like `Unique<T>` above, so that it
+                // is a type of its own and not the `Unknown` an unresolved name becomes (which unifies with anything).
+                if path.len() == 1 && root == "Ptr" {
+                    if arg_ids.len() != 1 {
+                        self.errors.add_type_error(TypeError::GenericArgCountMismatch {
+                            type_name: root.to_string(),
+                            expected:  1,
+                            found:     arg_ids.len(),
+                            span:      ty.span,
+                        });
+                        return self.unknown();
+                    }
+                    return self.ctx.types.insert(SemaType::Ptr(arg_ids[0]));
                 }
                 match self.ctx.top_level_def(root) {
                     Some(def_id) => {
@@ -6726,6 +6750,7 @@ impl<'a> InferCtx<'a> {
             SemaType::Slice(e)      => self.zonk_wrap(e, d, SemaType::Slice),
             SemaType::Pool(e)       => self.zonk_wrap(e, d, SemaType::Pool),
             SemaType::Handle(e)     => self.zonk_wrap(e, d, SemaType::Handle),
+            SemaType::Ptr(e)        => self.zonk_wrap(e, d, SemaType::Ptr),
             SemaType::Fallible(e)   => self.zonk_wrap(e, d, SemaType::Fallible),
             SemaType::Task(e)       => self.zonk_wrap(e, d, SemaType::Task),
             SemaType::Optional(e)   => self.zonk_wrap(e, d, SemaType::Optional),
@@ -7615,6 +7640,8 @@ impl<'a> InferCtx<'a> {
     /// new `SemaType` variant has to say here whether it can hold a reference.
     fn count_ref_lifetime(&self, ty: TypeId, name: &str) -> usize {
         match self.ctx.types.get(ty).clone() {
+            // A raw pointer holds a lifetime only if what it points to does, as a `List<&'a T>` does.
+            SemaType::Ptr(a) => self.count_ref_lifetime(a, name),
             SemaType::Reference { lifetime, inner, .. } => {
                 let here = (lifetime.as_deref() == Some(name)) as usize;
                 here + self.count_ref_lifetime(inner, name)
@@ -7649,6 +7676,8 @@ impl<'a> InferCtx<'a> {
     /// one)? Struct fields and enum payloads are followed; anything not yet known counts as yes.
     fn can_carry_ref(&self, ty: TypeId, seen: &mut HashSet<DefId>) -> bool {
         match self.ctx.types.get(ty).clone() {
+            // A raw pointer carries a borrow only if what it points to is one.
+            SemaType::Ptr(a) => self.can_carry_ref(a, seen),
             SemaType::Reference { .. } | SemaType::Function { .. } | SemaType::Task(_)
             | SemaType::Param(_) | SemaType::Var(_) | SemaType::Unknown
             // Any implementing type, so any reference it holds.
@@ -8137,6 +8166,7 @@ impl<'a> InferCtx<'a> {
                 (SemaType::Linqerizer(ia), SemaType::Linqerizer(ib)) => Some((*ia, *ib)),
                 (SemaType::Pool(ia),       SemaType::Pool(ib))       => Some((*ia, *ib)),
                 (SemaType::Handle(ia),     SemaType::Handle(ib))     => Some((*ia, *ib)),
+                (SemaType::Ptr(ia),        SemaType::Ptr(ib))        => Some((*ia, *ib)),
                 // Unique/Shared/SyncShared (MEMORY_MODEL.md §9,
                 // DATASTRUCTURES.md) — each only matches its own kind.
                 // No cross-variant arm (e.g. `(Unique, Shared)`) exists on

@@ -15,7 +15,7 @@ use crate::interpreter::value::{EvalResult, Signal, Value};
 
 pub const METHOD_NAMES: &[&str] = &[
     "len", "push", "pop", "contains", "first", "last", "is_empty", "reverse",
-    "get", "set", "find", "find_all", "query",
+    "get", "set", "find", "find_all", "query", "as_ptr",
 ];
 
 /// `query` is HIGH-only — the one real tier gate `Linqerizer<T>` has.
@@ -42,6 +42,7 @@ pub fn signature(name: &str) -> Option<(crate::builtins::instance::MethodReturn,
         "find"     => (R::Elem, 1),
         "find_all" => (R::NewSelf, 1),
         "query"    => (R::NewLinqerizerOfElem, 0),
+        "as_ptr"   => (R::PtrOfElem, 0),
         _ => return None,
     })
 }

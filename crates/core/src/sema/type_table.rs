@@ -162,6 +162,9 @@ pub enum SemaType {
     /// current generation so a stale handle fails safely instead of
     /// silently reading whatever's been written into a reused slot.
     Handle(TypeId),
+    /// A raw C pointer, `Ptr<T>` (docs/FFI_DESIGN.md, slice 2): an address that may be NULL, made by `List<T>.as_ptr()`, by
+    /// a cast or as the result of an extern fn. It does not keep what it points to alive and its tier is not tracked.
+    Ptr(TypeId),
 
     // ── User-defined ─────────────────────────────────────────────
     /// A resolved named type with generic arguments substituted in.
@@ -467,6 +470,8 @@ impl SemaType {
                 format!("Pool<{}>", table.get(*t).display(table, symbols)),
             SemaType::Handle(t) =>
                 format!("Handle<{}>", table.get(*t).display(table, symbols)),
+            SemaType::Ptr(t) =>
+                format!("Ptr<{}>", table.get(*t).display(table, symbols)),
 
             // `apply_receiver_wrap` never actually constructs this (Gc is
             // the implicit default: "no wrapper" already means GC-tier —

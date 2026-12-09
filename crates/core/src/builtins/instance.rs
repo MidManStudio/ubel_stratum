@@ -23,6 +23,7 @@ pub mod stack_methods;
 pub mod pool_methods;
 pub mod inline_list_methods;
 pub mod linqerizer_methods;
+pub mod ptr_methods;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ReceiverKind {
@@ -35,6 +36,7 @@ pub enum ReceiverKind {
     Pool,
     InlineList,
     Linqerizer,
+    Ptr,
 }
 
 /// Returns the valid method names for a given receiver kind — consulted
@@ -51,6 +53,7 @@ pub fn method_names(kind: ReceiverKind) -> &'static [&'static str] {
         ReceiverKind::Pool  => pool_methods::METHOD_NAMES,
         ReceiverKind::InlineList => inline_list_methods::METHOD_NAMES,
         ReceiverKind::Linqerizer => linqerizer_methods::METHOD_NAMES,
+        ReceiverKind::Ptr => ptr_methods::METHOD_NAMES,
     }
 }
 
@@ -71,7 +74,7 @@ pub fn is_builtin_instance_method_name(name: &str) -> bool {
     [
         ReceiverKind::List, ReceiverKind::Str, ReceiverKind::Dict, ReceiverKind::Tuple,
         ReceiverKind::Queue, ReceiverKind::Stack, ReceiverKind::Pool,
-        ReceiverKind::InlineList, ReceiverKind::Linqerizer,
+        ReceiverKind::InlineList, ReceiverKind::Linqerizer, ReceiverKind::Ptr,
     ].iter().any(|&kind| method_names(kind).contains(&name))
 }
 
@@ -143,6 +146,7 @@ pub fn resolve_receiver(table: &TypeTable, ty: TypeId) -> Option<(ReceiverWrap, 
         SemaType::Pool(_)        => ReceiverKind::Pool,
         SemaType::InlineList(_)  => ReceiverKind::InlineList,
         SemaType::Linqerizer(_)  => ReceiverKind::Linqerizer,
+        SemaType::Ptr(_)         => ReceiverKind::Ptr,
         _ => return None,
     };
     Some((wrap, kind, bare))
@@ -196,6 +200,8 @@ pub enum MethodReturn {
     /// from the receiver `Linqerizer<T>`'s own element type (not a
     /// fixed type the way `NewListOfChar`/`NewListOfStr` are). Allocates.
     NewListOfLinqElem,
+    /// `List<T>.as_ptr()`: a `Ptr<T>`, `T` pulled from the receiver's own element type. Not an allocation.
+    PtrOfElem,
 }
 
 impl MethodReturn {
@@ -225,6 +231,7 @@ pub fn signature(kind: ReceiverKind, name: &str) -> Option<(MethodReturn, usize)
         ReceiverKind::Pool  => pool_methods::signature(name),
         ReceiverKind::InlineList => inline_list_methods::signature(name),
         ReceiverKind::Linqerizer => linqerizer_methods::signature(name),
+        ReceiverKind::Ptr => ptr_methods::signature(name),
     }
 }
 
@@ -246,6 +253,7 @@ pub fn is_high_only(kind: ReceiverKind, name: &str) -> bool {
         ReceiverKind::Pool  => pool_methods::HIGH_ONLY,
         ReceiverKind::InlineList => inline_list_methods::HIGH_ONLY,
         ReceiverKind::Linqerizer => linqerizer_methods::HIGH_ONLY,
+        ReceiverKind::Ptr => ptr_methods::HIGH_ONLY,
     };
     list.contains(&name)
 }
