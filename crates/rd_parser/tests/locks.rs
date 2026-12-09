@@ -58,6 +58,18 @@ fn panic_text(source: &str, workers: usize) -> String {
     run_with(source, workers).1.expect_err("program should panic")
 }
 
+/// Runs a program that has not been through sema, to reach a check the interpreter keeps for what
+/// sema does not see.
+fn run_unchecked(source: &str) -> Result<(), String> {
+    let tokens = ubel_stratum::lexer::tokenize(source).expect("source should lex");
+    let arena = AstArena::new();
+    let program = ubel_stratum_rd::parse(&arena, &tokens, source.to_string())
+        .unwrap_or_else(|_| panic!("source should parse"));
+    let mut interp = Interpreter::new(&arena);
+    interp.set_worker_count(1);
+    interp.run_program(&program).map(|_| ())
+}
+
 const COUNTER: &str = r#"struct Counter {
     n: int,
     items: List<int>,
@@ -261,6 +273,106 @@ fn main() void {
         messages(src)[0],
         "cannot write through a `RwLockReadGuard<C>`: a read guard only reads"
     );
+}
+
+#[test]
+fn a_write_through_a_read_guard_kept_in_a_field_a_list_a_dictionary_or_a_tuple_is_an_error() {
+    let src = r#"struct C {
+    n: int,
+    items: List<int>,
+}
+
+impl Send for C {
+}
+
+struct Holder {
+    g: RwLockReadGuard<C>,
+}
+
+struct Wrap<T> {
+    v: T,
+}
+
+fn go(rw: RwLock<C>) void {
+    using let r = rw.read() {
+        let h = Holder { g = r }
+        h.g.n = 5
+        h.g.items[0] = 2
+        let l = [r]
+        l[0].n = 6
+        let d = { "k" = r }
+        d["k"].n = 7
+        d["k"].items[0] = 8
+        let t = (r, 3)
+        t[0].n = 9
+        let w = Wrap { v = r }
+        w.v.n = 10
+    }
+}
+
+fn main() void {
+}
+"#;
+    assert_eq!(codes(src), (Stage::Sema, vec!["TYPE-153"; 7]));
+    assert_eq!(
+        messages(src)[0],
+        "cannot write through a `RwLockReadGuard<C>`: a read guard only reads"
+    );
+}
+
+#[test]
+fn a_guard_variable_can_be_rebound_and_a_field_that_holds_one_replaced() {
+    // Replacing a guard is not writing through it.
+    let src = r#"struct C {
+    n: int,
+    items: List<int>,
+}
+
+impl Send for C {
+}
+
+struct Holder {
+    g: RwLockReadGuard<C>,
+}
+
+fn main() void {
+    let rw = RwLock.new(C { n = 1, items = List.new() })
+    using let a = rw.read() {
+        using let b = rw.read() {
+            let mut h = a
+            h = b
+            let mut k = Holder { g = a }
+            k.g = b
+            println(h.n + k.g.n)
+        }
+    }
+}
+"#;
+    assert_eq!(run(src, 1), "2\n");
+}
+
+#[test]
+fn a_method_of_a_struct_is_checked_through_the_guard() {
+    let src = counter_main(
+        "    let m = fresh()\n    using let g = m.lock() {\n        g.nope()\n        g.bump(1)\n        let k: string = g.bump()\n    }\n",
+    );
+    assert_eq!(codes(&src), (Stage::Sema, vec!["TYPE-104", "TYPE-102", "TYPE-101"]));
+    assert_eq!(messages(&src)[0], "type `MutexGuard<Counter>` has no method `nope`");
+}
+
+#[test]
+fn a_method_of_a_list_is_checked_through_the_guard() {
+    let src = r#"fn main() void {
+    let m: Mutex<List<int>> = Mutex.new(List.new())
+    using let g = m.lock() {
+        g.push(1)
+        let n: string = g.len()
+        g.nope()
+    }
+}
+"#;
+    assert_eq!(codes(src), (Stage::Sema, vec!["TYPE-101", "TYPE-104"]));
+    assert_eq!(messages(src)[1], "type `MutexGuard<List<int>>` has no method `nope`");
 }
 
 #[test]
@@ -478,6 +590,37 @@ fn a_change_made_by_a_method_through_a_read_guard_is_not_kept() {
         "    let rw = RwLock.new(Counter { n = 0, items = List.new() })\n    using let r = rw.read() {\n        r.items.push(4)\n        println(r.items.len())\n    }\n    using let r2 = rw.read() {\n        println(r2.items.len())\n    }\n",
     );
     assert_eq!(run(&src, 1), "1\n0\n");
+}
+
+#[test]
+fn a_read_guard_is_still_refused_at_run_time_when_sema_did_not_see_the_write() {
+    // Sema refuses a write through a read guard wherever it follows the path (`TYPE-153`); the
+    // interpreter keeps its own refusal for whatever sema did not follow. These programs skip sema,
+    // to reach it.
+    let field = r#"struct C {
+    n: int,
+}
+
+fn main() void {
+    let rw = RwLock.new(C { n = 1 })
+    using let r = rw.read() {
+        let d = { "k" = r }
+        d["k"].n = 5
+    }
+}
+"#;
+    let index = r#"fn main() void {
+    let rw = RwLock.new([1, 2])
+    using let r = rw.read() {
+        let d = { "k" = r }
+        d["k"][0] = 9
+    }
+}
+"#;
+    for src in [field, index] {
+        let text = run_unchecked(src).expect_err("a read guard must refuse the write");
+        assert!(text.contains("cannot write through a `RwLockReadGuard`: a read guard only reads"), "{text}");
+    }
 }
 
 #[test]

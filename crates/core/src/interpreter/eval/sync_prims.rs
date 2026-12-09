@@ -4,6 +4,13 @@
 //! `Mutex.new(v)` and `RwLock.new(v)` make a lock; `m.lock()`, `rw.read()` and `rw.write()` take it and
 //! give a guard (`interpreter/guard.rs`), waiting through the executor while it is taken.
 //!
+//! `Channel.new()` makes a channel that holds any number of values and `Channel.bounded(n)` one that holds
+//! at most `n`. Its methods are on the handle: `send(v)` gives `true` when the value was queued and
+//! `false` when the channel is closed, `recv()` gives the oldest value or `null` once the channel is
+//! closed and empty, `try_recv()` is `recv` that never waits, `close()` ends the channel, `len()` and
+//! `is_closed()` look at it. `send` on a full channel and `recv` on an empty one wait through the
+//! executor.
+//!
 //! `Atomic.new(v)` makes an atomic; its methods are called on the handle: `load`, `store`, `swap`,
 //! `compare_exchange` and the `fetch_*` family. Each takes an optional last argument, a
 //! `MemoryOrder`. The interpreter runs every ordering as `SeqCst`, which satisfies all of them, but
@@ -12,6 +19,7 @@
 
 use std::sync::Arc;
 
+use crate::interpreter::channel::ChannelCell;
 use crate::interpreter::eval::Interpreter;
 use crate::interpreter::guard::GuardCell;
 use crate::interpreter::lock::{GuardMode, LockCell, LockKind};
@@ -59,6 +67,15 @@ impl<'ast> Interpreter<'ast> {
                 };
                 Ok(Value::Sync(Arc::new(object)))
             }
+            ("Channel", "new", []) => Ok(Value::Sync(Arc::new(SyncObject::Channel(ChannelCell::unbounded())))),
+            ("Channel", "new", _) => Err(panic("`Channel.new` takes no arguments".to_string())),
+            ("Channel", "bounded", [Value::Int(n)]) => ChannelCell::bounded(*n)
+                .map(|c| Value::Sync(Arc::new(SyncObject::Channel(c))))
+                .map_err(panic),
+            ("Channel", "bounded", [other]) => {
+                Err(panic(format!("`Channel.bounded` takes an int capacity, got {}", other.type_name())))
+            }
+            ("Channel", "bounded", _) => Err(panic("`Channel.bounded` takes one argument, the capacity".to_string())),
             ("Atomic" | "Mutex" | "RwLock", "new", _) => Err(panic(format!("`{namespace}.new` takes one argument"))),
             _ => Err(panic(format!("'{namespace}' has no member '{name}'"))),
         }
@@ -70,7 +87,36 @@ impl<'ast> Interpreter<'ast> {
             SyncObject::Atomic(cell) => atomic_method(cell, name, args),
             SyncObject::Mutex(_)  => lock_method(obj, LockKind::Mutex, name, args),
             SyncObject::RwLock(_) => lock_method(obj, LockKind::RwLock, name, args),
+            SyncObject::Channel(cell) => channel_method(cell, self.declared_functions, name, args),
         }
+    }
+}
+
+/// A method called on a channel.
+fn channel_method(cell: &ChannelCell, declared_functions: usize, name: &str, args: &[Value]) -> EvalResult {
+    let needed = match name {
+        "send" => 1,
+        "recv" | "try_recv" | "close" | "len" | "is_closed" => 0,
+        _ => return Err(panic(format!("no method '{name}' on Channel"))),
+    };
+    if args.len() != needed {
+        return Err(panic(format!(
+            "`{name}` takes {needed} argument{}",
+            if needed == 1 { "" } else { "s" }
+        )));
+    }
+    match (name, args) {
+        ("send", [v]) => cell.send(v, declared_functions).map(Value::Bool).map_err(panic),
+        // An optional with nothing in it is `null`.
+        ("recv", []) => Ok(cell.recv().unwrap_or(Value::Null)),
+        ("try_recv", []) => Ok(cell.try_recv().unwrap_or(Value::Null)),
+        ("close", []) => {
+            cell.close();
+            Ok(Value::Void)
+        }
+        ("len", []) => Ok(Value::Int(cell.len() as i64)),
+        ("is_closed", []) => Ok(Value::Bool(cell.is_closed())),
+        _ => unreachable!("the argument count was checked"),
     }
 }
 

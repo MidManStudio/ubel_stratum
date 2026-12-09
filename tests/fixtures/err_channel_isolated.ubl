@@ -1,0 +1,45 @@
+// tests/fixtures/err_channel_isolated.ubl
+// A channel copies what it carries, so what is sent has to be `Send` (`TYPE-155`). The calls are
+// typed: what goes in has to be what the channel carries, the capacity of a bounded channel is an
+// `int`, the methods are `send`, `recv`, `try_recv`, `close`, `len` and `is_closed`, and the type
+// takes one argument.
+// Expected: sema FAIL (ChannelNotSend TYPE-155 twice, TypeMismatch TYPE-101 three times,
+// NoSuchMethod TYPE-104 once, ArgumentCountMismatch TYPE-102 twice, GenericArgCountMismatch TYPE-108 twice).
+
+struct Plain {
+    n: int,
+}
+
+struct Okay {
+    n: int,
+}
+
+impl Send for Okay {
+}
+
+fn mistakes(p: Plain, s: Shared<int>) void {
+    let a = Channel.new()
+    a.send(p)
+    let b = Channel.new()
+    b.send(s)
+    let c: Channel<int> = Channel.new()
+    c.send("text")
+    c.nope()
+    c.send(1, 2)
+    c.recv(1)
+    let d = Channel.bounded("three")
+    let n: string = c.len()
+}
+
+fn fine(o: Okay) void {
+    let a = Channel.new()
+    a.send(o)
+    let b = Channel.bounded(2)
+    b.send(1)
+}
+
+fn shapes(a: Channel<int, int>, b: Channel) void {
+}
+
+fn main() void {
+}

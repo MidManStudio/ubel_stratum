@@ -1,0 +1,54 @@
+// tests/fixtures/err_channel_combined.ubl
+// The channel rule beside the other rules about what can leave a task or be shared. A channel of
+// something that is not `Send` is not `Send` itself (`TYPE-147` when a task takes it), and sending a
+// value that is not `Send` is `TYPE-155`. Beside them: a lock that holds a value that is not `Send`
+// (`TYPE-151`), a `SyncShared` of one (`TYPE-148`), an `Atomic` of text (`TYPE-149`), a guard that
+// is not bound by `using` (`TYPE-152`) and a guard held across an `await` (`TYPE-154`).
+// Expected: sema FAIL (TaskNotSend TYPE-147 once, SyncSharedNotSend TYPE-148 once, AtomicNotScalar
+// TYPE-149 once, LockNotSend TYPE-151 once, GuardNotInUsing TYPE-152 once, GuardAcrossAwait
+// TYPE-154 once, ChannelNotSend TYPE-155 once).
+
+struct Counter {
+    n: int,
+}
+
+impl Send for Counter {
+}
+
+struct Plain {
+    n: int,
+}
+
+async fn take(c: Channel<Plain>) Task<int> {
+    return 1
+}
+
+async fn fetch() Task<int> {
+    return 1
+}
+
+fn fine(m: Mutex<Counter>) void {
+    let c: Channel<Counter> = Channel.new()
+    c.send(Counter { n = 1 })
+    let a = Mutex.new(Counter { n = 1 })
+}
+
+fn mistakes(m: Mutex<Counter>, p: Plain, pc: Channel<Plain>) void {
+    let c = Channel.new()
+    c.send(p)
+    let t = Task.spawn(take(pc))
+    let lost = Mutex.new(p)
+    let sw = SyncShared.new(p)
+    let at = Atomic.new("text")
+    let leaked = m.lock()
+}
+
+async fn across(m: Mutex<Counter>) Task<int> {
+    using let g = m.lock() {
+        let x = await fetch()
+    }
+    return 1
+}
+
+fn main() void {
+}

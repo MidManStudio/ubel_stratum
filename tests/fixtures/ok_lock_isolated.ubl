@@ -4,7 +4,8 @@
 // and which holds the lock until the block ends. A guard is looked through to what the lock holds: a
 // field, an index and a method work on it, `*g` is the whole value and `*g = v` replaces it. A guard can
 // be handed to a helper. A `return` out of the block keeps the changes and lets the lock go. A read lock
-// can be taken again by the thread that holds one.
+// can be taken again by the thread that holds one. A guard variable can be rebound to another guard,
+// which writes the variable and not the contents.
 // A statement that starts with `*g` continues the line before it, so that line ends with `;`.
 // Expected: sema OK, interpret OK.
 
@@ -88,6 +89,14 @@ fn main() void {
     }
     using let x2 = a.lock(), let y2 = b.read() {
         assert(*x2 == 11 && *y2 == 22, "each guard put its change back")
+    }
+    // Rebinding a guard variable is not a write through the guard.
+    using let first = rw.read() {
+        using let second = rw.read() {
+            let mut held = first
+            held = second
+            assert(held.n == 9, "a guard variable can be rebound")
+        }
     }
     println(c)
 }

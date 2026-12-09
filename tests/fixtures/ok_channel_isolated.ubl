@@ -1,0 +1,77 @@
+// tests/fixtures/ok_channel_isolated.ubl
+// `Channel<T>` on its own. `Channel.new()` holds any number of values and `Channel.bounded(n)` at most
+// `n`. `send` puts a copy in and says whether it was queued, `recv` takes the oldest out (nothing once
+// the channel is closed and empty), `try_recv` never waits, `close` ends the channel and what was queued
+// before it can still be received. A value that is sent is copied, a channel can carry a channel, and a
+// task that fills a bounded channel waits until the reader makes room.
+// Expected: sema OK, interpret OK.
+
+struct Item {
+    n: int,
+    tags: List<int>,
+}
+
+impl Send for Item {
+}
+
+async fn produce(c: Channel<int>, k: int) Task<int> {
+    for i in 0 .. k {
+        c.send(i)
+    }
+    c.close()
+    return k
+}
+
+fn main() void {
+    // Order, length, try_recv, close.
+    let c: Channel<int> = Channel.new()
+    assert(c.send(1), "a send on an open channel is queued")
+    assert(c.send(2), "and so is the next")
+    assert(c.len() == 2, "two values are queued")
+    assert(c.recv() == 1, "the oldest comes out first")
+    assert(c.try_recv() == 2, "try_recv takes one when there is one")
+    assert(c.try_recv() == null, "and gives nothing when there is none")
+    c.send(3)
+    c.close()
+    assert(c.is_closed(), "a closed channel says so")
+    assert(!c.send(4), "a send on a closed channel is not queued")
+    assert(c.recv() == 3, "what was queued before the close is still there")
+    assert(c.recv() == null, "closed and empty gives nothing, without waiting")
+
+    // A copy is a copy.
+    let items: Channel<Item> = Channel.new()
+    let mut it = Item { n = 1, tags = [1, 2] }
+    items.send(it)
+    it.n = 99
+    it.tags.push(3)
+    let got = items.recv()
+    assert(got.n == 1, "the receiver has the value as it was sent")
+    assert(got.tags.len() == 2, "and its own list")
+
+    // A channel carries a channel, and a handle is the same object.
+    let outer: Channel<Channel<int>> = Channel.new()
+    let inner: Channel<int> = Channel.new()
+    outer.send(inner)
+    let again = outer.recv()
+    again.send(7)
+    assert(inner.recv() == 7, "the channel that came out is the one that went in")
+    assert(inner == again, "a handle compares by identity")
+
+    // A producer on a bounded channel waits for the reader.
+    let b: Channel<int> = Channel.bounded(2)
+    let p = Task.spawn(produce(b, 10))
+    let mut sum = 0
+    let mut next = 0
+    while true {
+        let v = b.recv()
+        if v == null {
+            break
+        }
+        assert(v == next, "values arrive in the order they were sent")
+        next += 1
+        sum += v
+    }
+    p.join()
+    assert(sum == 45, "nothing is lost")
+    println(sum)
+}

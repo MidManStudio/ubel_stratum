@@ -3,9 +3,9 @@
 //!
 //! A program holds one as `Value::Sync(Arc<SyncObject>)`. The handle is shared, not copied: a clone,
 //! or a send to a task, reaches the same object, because a copy of a lock or a counter would not
-//! be the lock or the counter. AS5a has `Atomic` and AS5b has `Mutex` and `RwLock`; `Condvar`,
-//! `Semaphore`, `Barrier` and `Channel` follow in the later slices of AS5 as further variants of
-//! `SyncObject`.
+//! be the lock or the counter. AS5a has `Atomic`, AS5b has `Mutex` and `RwLock` and AS5c has
+//! `Channel`; `Condvar`, `Semaphore` and `Barrier` follow in the later slices of AS5 as further
+//! variants of `SyncObject`.
 //!
 //! # `Atomic`
 //!
@@ -19,7 +19,8 @@
 use std::fmt;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use super::lock::{LockCell, LockKind};
+use super::channel::ChannelCell;
+use super::lock::LockCell;
 use super::value::Value;
 
 /// The width and signedness of what an `Atomic` holds.
@@ -221,6 +222,8 @@ pub enum SyncObject {
     Mutex(LockCell),
     /// `RwLock<T>` (AS5b): many readers or one writer, taken by `read()` and `write()`.
     RwLock(LockCell),
+    /// `Channel<T>` (AS5c): a queue that tasks send values into and receive values from.
+    Channel(ChannelCell),
 }
 
 impl SyncObject {
@@ -230,6 +233,7 @@ impl SyncObject {
             SyncObject::Atomic(_) => "Atomic",
             SyncObject::Mutex(_)  => "Mutex",
             SyncObject::RwLock(_) => "RwLock",
+            SyncObject::Channel(_) => "Channel",
         }
     }
 
@@ -237,7 +241,7 @@ impl SyncObject {
     pub fn lock_cell(&self) -> Option<&LockCell> {
         match self {
             SyncObject::Mutex(l) | SyncObject::RwLock(l) => Some(l),
-            SyncObject::Atomic(_) => None,
+            SyncObject::Atomic(_) | SyncObject::Channel(_) => None,
         }
     }
 
@@ -247,6 +251,9 @@ impl SyncObject {
         match self {
             SyncObject::Atomic(c) => format!("Atomic({})", c.load()),
             SyncObject::Mutex(l) | SyncObject::RwLock(l) => format!("{}({})", self.type_name(), l.load()),
+            SyncObject::Channel(c) => {
+                format!("Channel({} queued{})", c.len(), if c.is_closed() { ", closed" } else { "" })
+            }
         }
     }
 }
@@ -257,6 +264,7 @@ impl fmt::Debug for SyncObject {
         match self {
             SyncObject::Atomic(c) => write!(f, "Atomic<{}>", c.kind().name()),
             SyncObject::Mutex(l) | SyncObject::RwLock(l) => write!(f, "{}", l.kind().name()),
+            SyncObject::Channel(_) => write!(f, "Channel"),
         }
     }
 }

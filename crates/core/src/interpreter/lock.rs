@@ -223,6 +223,7 @@ impl LockCell {
 mod tests {
     use super::*;
     use crate::interpreter::executor::{DefaultExecutor, Executor};
+    use std::sync::atomic::AtomicBool;
     use std::sync::Arc;
     use std::thread;
     use std::time::Duration;
@@ -315,6 +316,30 @@ mod tests {
         l.release(GuardMode::Read);
         l.release(GuardMode::Read);
         writer.join().unwrap();
+        park::detach();
+    }
+
+    #[test]
+    fn a_reader_waits_while_another_thread_holds_the_write_lock() {
+        // A write lock is exclusive: a reader on another thread gets in only once it is let go.
+        let l = rwlock(0);
+        let exec: Arc<dyn Executor> = Arc::new(DefaultExecutor::new());
+        park::attach(exec.clone());
+        l.acquire(GuardMode::Write).unwrap();
+        let in_now = Arc::new(AtomicBool::new(false));
+        let (r, e2, flag) = (Arc::clone(&l), exec.clone(), Arc::clone(&in_now));
+        let reader = thread::spawn(move || {
+            park::attach(e2);
+            r.acquire(GuardMode::Read).unwrap();
+            flag.store(true, Ordering::SeqCst);
+            r.release(GuardMode::Read);
+            park::detach();
+        });
+        thread::sleep(Duration::from_millis(80));
+        assert!(!in_now.load(Ordering::SeqCst), "a reader does not get in while a writer holds the lock");
+        l.release(GuardMode::Write);
+        reader.join().unwrap();
+        assert!(in_now.load(Ordering::SeqCst), "and gets in once the writer lets go");
         park::detach();
     }
 

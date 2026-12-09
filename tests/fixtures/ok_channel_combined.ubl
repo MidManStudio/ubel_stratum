@@ -1,0 +1,104 @@
+// tests/fixtures/ok_channel_combined.ubl
+// `Channel<T>` beside the features around it: workers on real threads that take jobs from one channel
+// and put results on another, a request that carries the channel its answer goes back on, an `Atomic`
+// that counts the jobs done, a `Mutex` that keeps a total under a guard, and a `using` block that holds
+// a guard while it sends. The channels never fill, so the program finishes at any worker count.
+// Expected: sema OK, interpret OK.
+
+struct Job {
+    id: int,
+    cost: int,
+}
+
+impl Send for Job {
+}
+
+struct Request {
+    n: int,
+    reply: Channel<int>,
+}
+
+impl Send for Request {
+}
+
+struct Totals {
+    sum: int,
+}
+
+impl Send for Totals {
+}
+
+async fn worker(jobs: Channel<Job>, results: Channel<int>, done: Atomic<int>, totals: Mutex<Totals>) Task<int> {
+    let mut mine = 0
+    while true {
+        let job = jobs.recv()
+        if job == null {
+            break
+        }
+        results.send(job.cost * 2)
+        done.fetch_add(1)
+        using let g = totals.lock() {
+            g.sum += job.cost
+        }
+        mine += 1
+    }
+    return mine
+}
+
+async fn server(requests: Channel<Request>) Task<int> {
+    let mut served = 0
+    while true {
+        let r = requests.recv()
+        if r == null {
+            break
+        }
+        r.reply.send(r.n + 1)
+        served += 1
+    }
+    return served
+}
+
+fn main() void {
+    let jobs: Channel<Job> = Channel.new()
+    let results: Channel<int> = Channel.new()
+    let done = Atomic.new(0)
+    let totals = Mutex.new(Totals { sum = 0 })
+    for i in 1 ..= 20 {
+        jobs.send(Job { id = i, cost = i })
+    }
+    jobs.close()
+    let w1 = Task.spawn(worker(jobs, results, done, totals))
+    let w2 = Task.spawn(worker(jobs, results, done, totals))
+    let handled = w1.join() + w2.join()
+    results.close()
+    assert(handled == 20, "every job is taken by one worker")
+    assert(done.load() == 20, "and counted once")
+    let mut answers = 0
+    while true {
+        let r = results.recv()
+        if r == null {
+            break
+        }
+        answers += r
+    }
+    assert(answers == 420, "the results add up to twice the costs")
+    using let g = totals.lock() {
+        assert(g.sum == 210, "the total kept under the lock is the sum of the costs")
+    }
+
+    // A request carries the channel its answer goes back on.
+    let requests: Channel<Request> = Channel.new()
+    let reply: Channel<int> = Channel.new()
+    requests.send(Request { n = 41, reply = reply })
+    requests.close()
+    let s = Task.spawn(server(requests))
+    assert(s.join() == 1, "one request was served")
+    assert(reply.recv() == 42, "and the answer came back on its own channel")
+
+    // A guard can be held while a value is sent.
+    using let g = totals.lock() {
+        assert(reply.send(g.sum), "a value can be sent while a guard is held")
+    }
+    assert(reply.recv() == 210, "and it comes out")
+    println(handled)
+}
