@@ -759,6 +759,26 @@ parked because the right behavior is a design choice, not because it is hard.
   guard and encoded again when a guard that writes ends.
 - There is no `try_lock`, `try_read`, `try_write` or timeout. They wait for AS5e and a time type.
 
+## Found while building AS5c (parked)
+
+- A wait holds a worker thread, so a program in which every worker waits for something only a queued task
+  can give cannot finish: with `UBEL_WORKERS=1`, a producer on a bounded channel and a consumer that are
+  both tasks hang, and so do two tasks that wait on one another with any number of workers below two. The
+  pool cannot see it. Ways out: start one more thread when every worker waits (as the thread pools of .NET
+  and of tokio's `block_in_place` do), run queued tasks while a worker waits (needs a rule against deep
+  nesting), or an async-aware channel that gives its worker back (AS5e).
+- Nothing detects a deadlock on a channel: `recv` on a channel that nobody will send to or close waits for
+  good, on the main thread too. A channel does not count its senders, so a forgotten `close()` is that
+  case.
+- `recv` gives `null` for nothing, so a channel of an optional type cannot be told apart from a closed one
+  by `recv` alone.
+- A message shows the element type of a channel that nothing has settled as `?T8`.
+- There is no `try_send`, no timeout (AS5e, with a time type), no `select` (parked), no channel of no
+  places that makes a sender and a receiver meet (`Channel.bounded(0)` is a panic), and no way to open a
+  closed channel again.
+- The cost of a send and of a receive grows with the size of the value: it is encoded when sent and
+  decoded when received.
+
 ## Built
 
 **Unsuffixed integer literals: full context-driven typing (Rust style).**

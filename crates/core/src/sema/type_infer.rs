@@ -133,6 +133,7 @@ mod task_send;
 mod sync_shared;
 mod atomics;
 mod locks;
+mod channels;
 use self::impl_patterns::{ImplGuard, ImplPattern};
 use std::rc::Rc;
 
@@ -5609,6 +5610,17 @@ impl<'a> InferCtx<'a> {
                     }
                 }
 
+                // AS5c: `Channel.bounded(n)`. Valid in every tier.
+                if let ExprKind::Field { target, field } = callee.kind {
+                    if field == "bounded" {
+                        if let ExprKind::Ident(ns) = target.kind {
+                            if self.builtin_ns_name(target.span, ns) == "Channel" {
+                                return self.infer_channel_bounded(args, expr.span);
+                            }
+                        }
+                    }
+                }
+
                 // AS5a, docs/ASYNC_SYNC_DESIGN.md: `Atomic.new(v)`. Valid in every tier.
                 if let ExprKind::Field { target, field } = callee.kind {
                     if field == "new" {
@@ -5620,6 +5632,10 @@ impl<'a> InferCtx<'a> {
                             // `Mutex.new(v)` and `RwLock.new(v)` (AS5b).
                             if namespace == "Mutex" || namespace == "RwLock" {
                                 return self.infer_lock_new(&namespace, args, expr.span);
+                            }
+                            // `Channel.new()` (AS5c).
+                            if namespace == "Channel" {
+                                return self.infer_channel_new(args, expr.span);
                             }
                         }
                     }

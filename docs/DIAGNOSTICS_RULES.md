@@ -252,6 +252,7 @@ family in `TierError`.
 | TYPE-152 | GuardNotInUsing |
 | TYPE-153 | WriteThroughReadGuard |
 | TYPE-154 | GuardAcrossAwait |
+| TYPE-155 | ChannelNotSend |
 
 ### TIER-0xx — tier & arena enforcement, `errors/tier/mod.rs`
 
@@ -459,6 +460,7 @@ larger effort, not started.
 - `TYPE-152` `GuardNotInUsing` — *Error*. "`lock` gives a lock guard, which has to be bound by `using`, or the lock is never let go". A call of `lock`, `read` or `write` on a `Mutex` or a `RwLock` whose span is not the initializer of a `using` binding (`using_inits`). Suggestion: "bind the guard with `using`: `using let g = m.lock() { ... }`".
 - `TYPE-153` `WriteThroughReadGuard` — *Error*. "cannot write through a `RwLockReadGuard<C>`: a read guard only reads". An assignment, a compound assignment or an element assignment whose place starts at a name bound to a read guard, or passes through a read guard kept in a field, a list, a dictionary or a tuple (`r.n = 5`, `r.n += 1`, `r.items[0] = 2`, `*r = v`, and `h.g.n = 5` where `h.g` is a read guard). Replacing the guard itself (`h = r`, `h.g = r`) is not a write through it. Suggestion: "take `rw.write()` for a guard that can change the contents".
 - `TYPE-154` `GuardAcrossAwait` — *Error*. "a lock guard is held across `await`: the task can resume on another thread while the lock stays held". An `await` inside a `using` block that binds a guard (`guards_live`); a closure or an async block written inside the block starts with none. Suggestion: "end the `using` block before the `await`, and take the lock again after it".
+- `TYPE-155` `ChannelNotSend` — *Error*. "`Channel.send` needs a value that is `Send`, but the value has type `Plain`, which is not `Send`". The argument of a `send` on a `Channel<T>` whose type is known and is not `Send` (`marker_status("Send", ty) == Some(false)`); a type that is not settled yet is let through, and the run time refuses a value that cannot be copied. Suggestion: "a channel copies what it carries: send a value that is `Send` (an `impl Send` for a struct or an enum), or send a handle that is shared, such as a `SyncShared`".
 
 **TIER-0xx**
 - `TIER-001` `ArenaInWrongTier` — *Error*. "`with arena` is only valid in `@tier(mid)`; this function is `@tier(x)`". Suggestion: annotate with `@tier(mid)` or remove the arena block.

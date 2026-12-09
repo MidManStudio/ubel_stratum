@@ -139,6 +139,13 @@ pub enum TypeError {
         span:   Span,
     },
 
+    /// `c.send(v)` of a value that is not `Send`: a channel copies what it carries. `reason` finishes the
+    /// sentence.
+    ChannelNotSend {
+        reason: String,
+        span:   Span,
+    },
+
     /// `m.lock()`, `rw.read()` or `rw.write()` that is not the initializer of a `using` binding: the
     /// guard would hold the lock for good.
     GuardNotInUsing {
@@ -603,6 +610,7 @@ impl TypeError {
             TypeError::AtomicNotScalar            { span, .. } => *span,
             TypeError::AtomicOrderNotAllowed      { span, .. } => *span,
             TypeError::LockNotSend                { span, .. } => *span,
+            TypeError::ChannelNotSend             { span, .. } => *span,
             TypeError::GuardNotInUsing            { span, .. } => *span,
             TypeError::WriteThroughReadGuard      { span, .. } => *span,
             TypeError::GuardAcrossAwait           { span, .. } => *span,
@@ -691,6 +699,9 @@ impl TypeError {
 
             TypeError::LockNotSend { what, reason, .. } =>
                 format!("`{}` needs a value that is `Send`, but {}", what, reason),
+
+            TypeError::ChannelNotSend { reason, .. } =>
+                format!("`Channel.send` needs a value that is `Send`, but {}", reason),
 
             TypeError::GuardNotInUsing { method, .. } =>
                 format!("`{}` gives a lock guard, which has to be bound by `using`, or the lock is never let go", method),
@@ -903,6 +914,9 @@ impl TypeError {
             TypeError::LockNotSend { .. } =>
                 Some("a lock holds plain data: put a value in that is `Send` (an `impl Send` for a struct or an enum), or share the value some other way".to_string()),
 
+            TypeError::ChannelNotSend { .. } =>
+                Some("a channel copies what it carries: send a value that is `Send` (an `impl Send` for a struct or an enum), or send a handle that is shared, such as a `SyncShared`".to_string()),
+
             TypeError::GuardNotInUsing { method, .. } => {
                 let lock = if method == "lock" { "m" } else { "rw" };
                 Some(format!("bind the guard with `using`: `using let g = {}.{}() {{ ... }}`", lock, method))
@@ -1081,6 +1095,7 @@ impl crate::error_management::render::Diagnosable for TypeError {
             TypeError::AtomicNotScalar { .. }            => "TYPE-149",
             TypeError::AtomicOrderNotAllowed { .. }      => "TYPE-150",
             TypeError::LockNotSend { .. }                => "TYPE-151",
+            TypeError::ChannelNotSend { .. }             => "TYPE-155",
             TypeError::GuardNotInUsing { .. }            => "TYPE-152",
             TypeError::WriteThroughReadGuard { .. }      => "TYPE-153",
             TypeError::GuardAcrossAwait { .. }           => "TYPE-154",

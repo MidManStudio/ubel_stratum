@@ -92,6 +92,34 @@ those choices cost.
   cleaned up at the end, `fail` is accepted in a function that is not fallible (so a `dispose` can
   fail at run time), and the native backend reports `using` as unsupported.
 
+### AS5c decisions (2026-12-08)
+
+- Decided with the user:
+  - A channel ends with an explicit `close()` (as recommended). One handle type is shared by every sender
+    and every receiver, so the channel cannot count its senders and end by itself.
+  - `recv` on a channel that is closed and empty gives `T?`, nothing at the end (as recommended). `T!` and a
+    panic were the alternatives.
+  - `send` on a closed channel returns `false` and queues nothing (as recommended).
+- Settled without a question:
+  - `Channel.new()` holds any number of values and `Channel.bounded(n)` at most `n`. A `send` on a full
+    channel waits through the executor until a receiver makes room or the channel is closed. A capacity
+    below 1 is a run-time panic: a channel of no places would need a sender and a receiver to meet, which a
+    queue cannot give.
+  - A `Channel<T>` is a shared handle, as a `Mutex<T>` is: a clone, a field or a send to a task reaches the
+    same queue. It is `Send` and `Sync` when `T` is `Send`, and can be made in every tier. What goes in is
+    copied as plain data and each receiver builds its own copy. A value that is not `Send` is `TYPE-155`
+    where its type is known, and a panic where it is not.
+  - The methods are `send`, `recv`, `try_recv` (never waits, `T?`), `close`, `len` and `is_closed`. Closing
+    twice is fine, and what was queued before the close can still be received.
+  - `recv` gives `null` for nothing, so an element type that is optional itself cannot be told from the end
+    of the channel by `recv` alone; `is_closed` and `len` can.
+  - A print shows `Channel(2 queued)` and `Channel(2 queued, closed)`.
+  - A wait parks through the executor and holds a worker thread of the default pool, as every other wait
+    does. A program in which more tasks wait on one another than there are workers cannot finish: one
+    producer on a bounded channel with the main thread as the reader needs one worker, and four tasks that
+    wait on one another need four.
+  - Timeouts need a time type and wait for AS5e. `select` stays parked.
+
 ### AS5b decisions (2026-12-03)
 
 - Decided with the user:
@@ -573,7 +601,7 @@ waits for its children before it returns. A scope is never an awaitable value in
   every operation sequentially consistent, so a weaker ordering is only observable in native code,
   for example on ARM.
 - `Channel<T>`: multi-producer multi-consumer, bounded (with backpressure) and unbounded (A21).
-  `try_recv` and timeouts are included. `select` is deferred.
+  `try_recv` is built (AS5c); timeouts need a time type and wait for AS5e. `select` is deferred.
 - These are compiler built-ins in the same way as `SyncShared.new` today, and move into a
   `std.sync` namespace when the module system exists.
 
@@ -836,7 +864,7 @@ for traits.
 | **AS4a** | **Done 2026-11-24.** `Send` and `Sync` as prelude marker traits, `unsafe impl`, impls checked against the fields (`TYPE-145`, `TYPE-146`), the rules for built-in types. | AS3 |
 | **AS4b** | **Done 2026-11-27.** The `Task.spawn` check (`TYPE-147`): a task is sendable by where it was built, and a function of the program has a type of its own that is `Send`. | AS4a |
 | **AS4c** | **Done 2026-11-29.** A real `SyncShared`: an `Arc` of a lock around plain data, a lock for each access, `TIER-014` lifted for it, `TYPE-148` for what cannot go in, and field access through `Unique`, `Shared` and `SyncShared`. | AS4a |
-| **AS5** | Delivered in slices. **AS5a, done 2026-11-30:** parking through the executor and `Atomic` with `MemoryOrder`. **AS5b, done 2026-12-03:** `Mutex`, `RwLock`, the guards and the guard rules. Next: AS5c `Channel`; AS5d `Condvar`, `Semaphore`, `Barrier`; AS5e the async-aware lock and timeouts. | AS1, AS3, AS4 |
+| **AS5** | Delivered in slices. **AS5a, done 2026-11-30:** parking through the executor and `Atomic` with `MemoryOrder`. **AS5b, done 2026-12-03:** `Mutex`, `RwLock`, the guards and the guard rules. **AS5c, done 2026-12-08:** `Channel` with `bounded`, `close` and `T?` from `recv`. Next: AS5d `Condvar`, `Semaphore`, `Barrier`; AS5e the async-aware lock and timeouts. | AS1, AS3, AS4 |
 | **AS6** | Scopes, cancellation, failure capture. | AS1, AS3, AS5 |
 | **AS7** | `async` methods in traits and boxed `dyn` calls. | AS2 |
 | **AS8** | Native backend items: thread-aware collector, coroutine lowering. Planned in the backend's own documents. | AS2 and the backend |

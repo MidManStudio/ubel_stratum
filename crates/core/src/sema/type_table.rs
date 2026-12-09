@@ -72,6 +72,8 @@ pub enum SyncKind {
     Mutex,
     /// `RwLock<T>` (AS5b): many readers or one writer, through guards.
     RwLock,
+    /// `Channel<T>` (AS5c): a queue that tasks send values into and receive values from.
+    Channel,
     /// What `m.lock()` gives: the lock, held until the `using` block that binds it ends.
     MutexGuard,
     /// What `rw.read()` gives.
@@ -87,6 +89,7 @@ impl SyncKind {
             SyncKind::Atomic            => "Atomic",
             SyncKind::Mutex             => "Mutex",
             SyncKind::RwLock            => "RwLock",
+            SyncKind::Channel           => "Channel",
             SyncKind::MutexGuard        => "MutexGuard",
             SyncKind::RwLockReadGuard   => "RwLockReadGuard",
             SyncKind::RwLockWriteGuard  => "RwLockWriteGuard",
@@ -104,6 +107,7 @@ impl SyncKind {
             "Atomic"           => Some(SyncKind::Atomic),
             "Mutex"            => Some(SyncKind::Mutex),
             "RwLock"           => Some(SyncKind::RwLock),
+            "Channel"          => Some(SyncKind::Channel),
             "MutexGuard"       => Some(SyncKind::MutexGuard),
             "RwLockReadGuard"  => Some(SyncKind::RwLockReadGuard),
             "RwLockWriteGuard" => Some(SyncKind::RwLockWriteGuard),

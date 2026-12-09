@@ -1753,3 +1753,37 @@ fn main() {
 ```
 
 **Fix:** End the `using` block before the `await`, and take the lock again after it.
+
+### TYPE-155
+
+**ChannelNotSend** — `` `Channel.send` needs a value that is `Send`, but the value has type `Plain`, which is not `Send` ``
+
+A channel copies what it carries and each receiver builds its own copy, so a value sent through it has to be `Send`. A struct or an enum says so with an `impl Send`. A handle that is shared, such as a `SyncShared` or a `Mutex`, is `Send` when what it holds is.
+
+<!-- ubel-test: error TYPE-155 -->
+```ubel
+struct Plain {
+    n: int,
+}
+
+fn go(p: Plain) {
+    let c = Channel.new()
+    c.send(p)
+}
+
+fn main() {
+}
+```
+
+```text
+>>> error[TYPE-155]: `Channel.send` needs a value that is `Send`, but the value has type `Plain`, which is not `Send`
+  --> 7:12
+    |
+  7 |     c.send(p)
+    |            ^
+  ~> help: a channel copies what it carries: send a value that is `Send` (an `impl Send` for a struct or an enum), or send a handle that is shared, such as a `SyncShared`
+  <~
+<<<
+```
+
+**Fix:** Add `impl Send for Plain { }` when the value is plain data, or send a handle that is shared.

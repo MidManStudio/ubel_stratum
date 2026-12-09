@@ -478,7 +478,52 @@ already holds is stopped with a panic that says so, where waiting would never en
 in while no writer holds it and none waits, so a steady stream of readers cannot keep a writer out. Two
 locks taken in opposite order by two tasks can still wait for each other.
 
-## The decided design (the async core, real threads, `SyncShared`, `Atomic`, `Mutex` and `RwLock` are built, the other lock types are not)
+### Channels
+
+A `Channel<T>` is a queue that tasks put values into and take values out of. `Channel.new()` holds any
+number of values, and `Channel.bounded(n)` holds at most `n`: a `send` on a full one waits until a receiver
+makes room. The handle is shared, as a lock is, so a copy of it is the same channel and can be given to every
+task. What is sent is copied and each receiver gets its own copy, so it has to be `Send`
+([TYPE-155](../errors/type.md#type-155)).
+
+<!-- ubel-test: run -->
+```ubel
+async fn produce(c: Channel<int>, k: int) Task<int> {
+    for i in 0 .. k {
+        c.send(i)
+    }
+    c.close()
+    return k
+}
+
+fn main() {
+    let c: Channel<int> = Channel.bounded(2)
+    let p = Task.spawn(produce(c, 10))
+    let mut sum = 0
+    while true {
+        let v = c.recv()
+        if v == null {
+            break
+        }
+        sum += v
+    }
+    p.join()
+    println(sum)
+}
+```
+
+`send(v)` gives `true` when the value was queued and `false` when the channel is closed. `recv()` gives the
+oldest value, waiting while the channel is empty, and `null` once the channel is closed and empty, which is
+how a loop knows to stop. `try_recv()` is `recv` that never waits. `close()` ends the channel: what was
+queued before it can still be received, and a `send` after it queues nothing. A channel does not count its
+senders, so somebody has to call `close()`, or a receiver waits for good. `len()` and `is_closed()` look at
+the channel.
+
+A task that waits on a channel holds its worker thread while it waits, as every wait does. A program in
+which more tasks wait on one another than there are workers cannot finish: the producer above needs one
+worker, and four tasks that wait on one another need four. There are no timeouts and no `select` yet.
+
+## The decided design (the async core, real threads, `SyncShared`, `Atomic`, `Mutex`, `RwLock` and `Channel` are built, `Condvar`, `Semaphore` and `Barrier` are not)
 
 The record is `docs/ASYNC_SYNC_DESIGN.md`. In brief, the decisions are:
 

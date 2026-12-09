@@ -116,6 +116,15 @@ guard. `sema/type_infer/locks.rs` types them (`TYPE-151` to `TYPE-154`); `SyncKi
 kinds, and `using_inits` and `guards_live` carry the two guard rules. `crates/rd_parser/tests/locks.rs` covers
 it, and `lock.rs` and `guard.rs` have unit tests.
 
+`interpreter/channel.rs` (AS5c) is the queue behind `Channel`: a `ChannelCell` holds `Sent` items in a
+`VecDeque` behind a mutex that is held only to push or pop, with the length, the closed flag and a count of
+waiters kept in atomics, because the condition a waiter parks on may only read atomics. `send` waits on a full
+bounded channel and gives `false` once the channel is closed, and `close` takes the same mutex that `send`
+checks under, so nothing is queued after it returns. `interpreter/eval/sync_prims.rs` runs `Channel.new`,
+`Channel.bounded` and the methods. `sema/type_infer/channels.rs` types them (`TYPE-155`), and
+`SyncKind::Channel` is the type. `crates/rd_parser/tests/channels.rs` covers it, and `channel.rs` has unit
+tests.
+
 **Tests:** `sema/tests.rs`,
 `test_sema_discard_param_type_is_enforced_at_call_site`.
 

@@ -41,6 +41,7 @@ pub mod sync_prim;
 pub mod park;
 pub mod lock;
 pub mod guard;
+pub mod channel;
 pub mod pool;
 pub mod executor;
 pub mod env;

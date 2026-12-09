@@ -143,6 +143,7 @@ written. `TIER-002`, `TIER-003` and `TIER-007` are retired and their numbers are
 | [TYPE-152](./type.md#type-152) | GuardNotInUsing |
 | [TYPE-153](./type.md#type-153) | WriteThroughReadGuard |
 | [TYPE-154](./type.md#type-154) | GuardAcrossAwait |
+| [TYPE-155](./type.md#type-155) | ChannelNotSend |
 
 ## For contributors
 
