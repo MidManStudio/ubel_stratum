@@ -523,7 +523,107 @@ A task that waits on a channel holds its worker thread while it waits, as every 
 which more tasks wait on one another than there are workers cannot finish: the producer above needs one
 worker, and four tasks that wait on one another need four. There are no timeouts and no `select` yet.
 
-## The decided design (the async core, real threads, `SyncShared`, `Atomic`, `Mutex`, `RwLock` and `Channel` are built, `Condvar`, `Semaphore` and `Barrier` are not)
+### Condition variables, semaphores and barriers
+
+A `Condvar` lets a task that holds a `Mutex` guard wait until another task says the data has changed.
+`cv.wait(g)` puts the changes of the guard back, lets the mutex go, waits, takes the mutex again and
+refreshes the guard, so `*g` shows what other tasks put in meanwhile. `cv.notify_one()` releases the oldest
+waiter and `cv.notify_all()` releases every task that waits now. A notification with nobody waiting is lost,
+and another task may take what a notification was about before the waiter has the mutex again, so the wait
+goes in a loop that checks the condition.
+
+<!-- ubel-test: run -->
+```ubel
+async fn publish(m: Mutex<int>, cv: Condvar) Task<int> {
+    using let g = m.lock() {
+        *g = 42
+    }
+    cv.notify_all()
+    return 1
+}
+
+fn main() {
+    let m = Mutex.new(0)
+    let cv = Condvar.new()
+    let t = Task.spawn(publish(m, cv))
+    using let g = m.lock() {
+        while *g == 0 {
+            cv.wait(g)
+        }
+        println(*g)
+    }
+    t.join()
+}
+```
+
+Only a `MutexGuard` can wait. A guard of a `RwLock` is a type mismatch ([TYPE-101](../errors/type.md#type-101)).
+
+<!-- ubel-test: error TYPE-101 -->
+```ubel
+fn main() {
+    let cv = Condvar.new()
+    let rw = RwLock.new(1)
+    using let w = rw.write() {
+        cv.wait(w)
+    }
+}
+```
+
+A `Semaphore` counts permits. `Semaphore.new(n)` starts with `n`. `acquire()` takes one and waits while there
+is none, `release()` gives one back, `try_acquire()` takes one when there is one and says whether it did, and
+`available()` looks at the count. A `release` may take the count above `n`, and a permit is not tied to the
+task that took it.
+
+<!-- ubel-test: run -->
+```ubel
+async fn work(s: Semaphore, done: Atomic<int>) Task<int> {
+    s.acquire()
+    done.fetch_add(1)
+    s.release()
+    return 1
+}
+
+fn main() {
+    let s = Semaphore.new(2)
+    let done = Atomic.new(0)
+    let a = Task.spawn(work(s, done))
+    let b = Task.spawn(work(s, done))
+    let c = Task.spawn(work(s, done))
+    println(a.join() + b.join() + c.join())
+    println(done.load())
+}
+```
+
+A `Barrier` made with `Barrier.new(n)` holds each task at `wait()` until `n` tasks have called it, and then lets
+them all go. `wait()` gives `true` to the last task to arrive in the round and `false` to the others, and the
+barrier is ready for the next round at once, which is what a frame lock-step needs. A count below 1 is a
+panic.
+
+<!-- ubel-test: run -->
+```ubel
+async fn part(b: Barrier, total: Atomic<int>) Task<int> {
+    total.fetch_add(1)
+    b.wait()
+    return total.load()
+}
+
+fn main() {
+    let b = Barrier.new(2)
+    let total = Atomic.new(0)
+    let t = Task.spawn(part(b, total))
+    total.fetch_add(1)
+    b.wait()
+    println(t.join())
+}
+```
+
+Each of these waits holds the worker thread of the task that waits, as a wait on a channel does. A `Barrier`
+for `n` tasks needs `n` workers when all `n` are tasks: three tasks at a barrier of 3 never finish on a pool
+of two. The main thread is a party that needs no worker, as in the example above. The pools of Rust do not
+make up for a worker that waits either, and an engine that wants that supplies its own executor. There are no
+timeouts yet.
+
+## The decided design (the async core, real threads, `SyncShared`, `Atomic`, `Mutex`, `RwLock`, `Channel`, `Condvar`, `Semaphore` and `Barrier` are built)
 
 The record is `docs/ASYNC_SYNC_DESIGN.md`. In brief, the decisions are:
 
@@ -550,6 +650,6 @@ The record is `docs/ASYNC_SYNC_DESIGN.md`. In brief, the decisions are:
 
 The async core, the `using` cleanup and tasks on real threads, on a pool an engine can replace, are built (see
 [Generics and traits](./generics-traits.md#cleanup-with-using-and-dispose) for `using`). Delivery
-continues with channels, condition variables, semaphores and barriers. The sharing rule (`Send`, `Sync`, the
+continues with the async-aware lock, timeouts, scopes and cancellation. The sharing rule (`Send`, `Sync`, the
 `Task.spawn` check) and `SyncShared` are built. [Project Status](../project-status.md) tracks it, and this guide
 grows as those land.

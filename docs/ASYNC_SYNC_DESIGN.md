@@ -92,6 +92,47 @@ those choices cost.
   cleaned up at the end, `fail` is accepted in a function that is not fallible (so a `dispose` can
   fail at run time), and the native backend reports `using` as unsupported.
 
+### AS5d decisions (2026-12-09)
+
+- Decided with the user:
+  - `cv.wait(g)` works in place (as recommended): it puts the changes of the guard back, lets the mutex go,
+    waits, takes the mutex again and refreshes the guard, so every handle to the guard shows what other
+    tasks put in meanwhile. A `wait` that returns the guard and a `wait_while` form were the alternatives.
+  - A `Semaphore` takes and gives permits with plain `acquire()` and `release()` and an `int` count (as
+    recommended). A permit that `using` releases was the alternative.
+  - `Barrier.wait()` gives a `bool`, `true` for one task per round (as recommended, as in Rust), and
+    `Barrier.new(n)` with `n` below 1 is a run-time panic (as recommended), as `Channel.bounded(0)` is.
+  - Worker starvation was answered with "use what rust does", and is read as: keep the pool and document
+    the hazard. The pools of Rust do not make up for a worker that waits (the documentation of rayon warns
+    against blocking inside a pool), and tokio adds a thread only when asked, through `block_in_place` and
+    `spawn_blocking`. A host that wants that supplies an executor (AS3b). The options offered were to
+    document it and keep the pool, to start one more thread when every worker waits, and to run queued
+    tasks while a worker waits. If the intent was the second, it can be added with AS5e.
+- Settled without a question:
+  - `Condvar`, `Semaphore` and `Barrier` take no type argument and hold no value of the program, so each
+    is `Send` and `Sync` with no condition and can be made in every tier. They are shared handles, as a
+    lock is. `SyncKind::arity` is 0 for the three, which the type table was prepared for.
+  - AS5d adds no diagnostic. A `wait` with a value that is not a `MutexGuard` is `TYPE-101`, and a wrong
+    argument count, a method that does not exist and a type argument are `TYPE-102`, `TYPE-104` and
+    `TYPE-108`.
+  - `Condvar` has `wait(g)`, `notify_one()` and `notify_all()`. A waiter takes a ticket while it still
+    holds the mutex, so a notification sent the moment the mutex is free is not missed. `notify_one`
+    releases the oldest waiter, `notify_all` releases every task that waits now, and a notification with
+    nobody waiting is lost, as in Rust. `wait` returns only after a notification, but another task may
+    take what the notification was about before the waiter has the mutex again, so a program checks its
+    condition in a loop. Only a `MutexGuard` can wait: a guard of a `RwLock` is refused. A condvar is not
+    tied to one mutex.
+  - `Semaphore.new(n)` takes an `n` of at least 0 (below 0 is a run-time panic). `release()` may take the
+    count above `n`, and a permit is not tied to the task that took it. Two methods beyond what was asked:
+    `try_acquire()` (never waits, `bool`) and `available()` (`int`).
+  - A `Barrier` is reusable: once a round is over the next `n` calls make the next round, which is what a
+    frame lock-step needs (2.9). The last task to arrive does not wait.
+  - A print shows `Condvar(2 waiting)`, `Semaphore(2 available)` and `Barrier(1 of 3 waiting)`.
+  - Every wait holds a worker thread, so a `Barrier` for `n` tasks needs `n` workers when all `n` are
+    tasks: with 2 workers, 3 tasks at a barrier of 3 never finish. The main thread is a party that needs
+    no worker.
+  - Timeouts (`wait_timeout`, a timed `acquire`) need the time type and wait for AS5e.
+
 ### AS5c decisions (2026-12-08)
 
 - Decided with the user:
@@ -594,8 +635,10 @@ waits for its children before it returns. A scope is never an awaitable value in
 - `SyncShared<T>`: shared ownership with a built-in lock (A16). Cloning the handle shares it. Built in AS4c:
   an `Arc` of a lock around plain data, reached by a field, an index, a method, `SyncShared.load`,
   `SyncShared.store` and `SyncShared.update`.
-- `Condvar`, `Semaphore`, `Barrier`: as in Rust's standard library and the usual semaphore.
-  `Barrier` together with a scope is the frame lock-step primitive (2.9).
+- `Condvar`, `Semaphore`, `Barrier`: built in AS5d. A `Condvar` waits with a `MutexGuard` (`wait(g)` in
+  place, `notify_one`, `notify_all`), a `Semaphore` counts permits (`acquire`, `release`, `try_acquire`,
+  `available`) and a `Barrier` is reusable and gives `true` to the last task of a round. `Barrier` together
+  with a scope is the frame lock-step primitive (2.9).
 - `Atomic<T>` for integers and `bool`. Operations take an optional ordering (`Relaxed`,
   `Acquire`, `Release`, `AcqRel`, `SeqCst`) and default to `SeqCst` (A20). The interpreter makes
   every operation sequentially consistent, so a weaker ordering is only observable in native code,
@@ -864,7 +907,7 @@ for traits.
 | **AS4a** | **Done 2026-11-24.** `Send` and `Sync` as prelude marker traits, `unsafe impl`, impls checked against the fields (`TYPE-145`, `TYPE-146`), the rules for built-in types. | AS3 |
 | **AS4b** | **Done 2026-11-27.** The `Task.spawn` check (`TYPE-147`): a task is sendable by where it was built, and a function of the program has a type of its own that is `Send`. | AS4a |
 | **AS4c** | **Done 2026-11-29.** A real `SyncShared`: an `Arc` of a lock around plain data, a lock for each access, `TIER-014` lifted for it, `TYPE-148` for what cannot go in, and field access through `Unique`, `Shared` and `SyncShared`. | AS4a |
-| **AS5** | Delivered in slices. **AS5a, done 2026-11-30:** parking through the executor and `Atomic` with `MemoryOrder`. **AS5b, done 2026-12-03:** `Mutex`, `RwLock`, the guards and the guard rules. **AS5c, done 2026-12-08:** `Channel` with `bounded`, `close` and `T?` from `recv`. Next: AS5d `Condvar`, `Semaphore`, `Barrier`; AS5e the async-aware lock and timeouts. | AS1, AS3, AS4 |
+| **AS5** | Delivered in slices. **AS5a, done 2026-11-30:** parking through the executor and `Atomic` with `MemoryOrder`. **AS5b, done 2026-12-03:** `Mutex`, `RwLock`, the guards and the guard rules. **AS5c, done 2026-12-08:** `Channel` with `bounded`, `close` and `T?` from `recv`. **AS5d, done 2026-12-09:** `Condvar`, `Semaphore`, `Barrier`. Next: AS5e the async-aware lock and timeouts. | AS1, AS3, AS4 |
 | **AS6** | Scopes, cancellation, failure capture. | AS1, AS3, AS5 |
 | **AS7** | `async` methods in traits and boxed `dyn` calls. | AS2 |
 | **AS8** | Native backend items: thread-aware collector, coroutine lowering. Planned in the backend's own documents. | AS2 and the backend |

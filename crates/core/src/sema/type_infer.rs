@@ -134,6 +134,7 @@ mod sync_shared;
 mod atomics;
 mod locks;
 mod channels;
+mod waits;
 use self::impl_patterns::{ImplGuard, ImplPattern};
 use std::rc::Rc;
 
@@ -5636,6 +5637,13 @@ impl<'a> InferCtx<'a> {
                             // `Channel.new()` (AS5c).
                             if namespace == "Channel" {
                                 return self.infer_channel_new(args, expr.span);
+                            }
+                            // `Condvar.new()`, `Semaphore.new(n)` and `Barrier.new(n)` (AS5d).
+                            if namespace == "Condvar" {
+                                return self.infer_condvar_new(args, expr.span);
+                            }
+                            if namespace == "Semaphore" || namespace == "Barrier" {
+                                return self.infer_counted_new(&namespace, args, expr.span);
                             }
                         }
                     }

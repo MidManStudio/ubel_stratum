@@ -101,7 +101,7 @@ pub struct BuiltinSignature {
 pub const BUILTIN_NAMESPACES: &[&str] = &[
     "Math", "List", "Dictionary", "Queue", "Stack", "Pool", "InlineList",
     "Unique", "Shared", "SyncShared", "Task", "Atomic", "Mutex", "RwLock",
-    "Channel",
+    "Channel", "Condvar", "Semaphore", "Barrier",
 ];
 
 pub fn is_builtin_namespace(name: &str) -> bool {
@@ -170,6 +170,9 @@ pub fn namespace_member_names(namespace: &str) -> &'static [&'static str] {
         "Mutex"       => &["new"],
         "RwLock"      => &["new"],
         "Channel"     => &["new", "bounded"],
+        "Condvar"     => &["new"],
+        "Semaphore"   => &["new"],
+        "Barrier"     => &["new"],
         "Task"        => &["spawn"],
         _ => &[],
     }

@@ -779,6 +779,39 @@ parked because the right behavior is a design choice, not because it is hard.
 - The cost of a send and of a receive grows with the size of the value: it is encoded when sent and
   decoded when received.
 
+## Found while building AS5d (parked)
+
+- Every wait holds its worker thread, so a `Barrier` for `n` tasks needs `n` workers when all `n` are
+  tasks: with `UBEL_WORKERS=1` or `2`, three tasks at a barrier of 3 never finish, and with 3 or 4 they do.
+  The main thread counts as a party without a worker. The same holds for a task that waits on a `Condvar`
+  or a `Semaphore` for something only a queued task can give. The ways out are those of AS5c.
+- Nothing detects a deadlock: a `wait` that nobody will notify, an `acquire` that nobody will release and a
+  barrier that fewer than `n` tasks reach wait for good, on the main thread too. A notification sent
+  before the waiter took its ticket is lost, as in Rust, so the loop that checks the condition is the
+  program's job and nothing lints a `wait` that is not in a loop.
+- A `Condvar` is not tied to one mutex: two tasks may wait on it with different mutexes. Rust documents
+  that as allowed to panic. Nothing here refuses it, and it works.
+- The default executor wakes every parked caller on any wake, so a `notify_one` or a `release` wakes
+  every parked task, and all but one go back to waiting.
+- A `Semaphore` has no upper bound (`release` may pass the start count), no `acquire_many`, no permit that
+  `using` releases, and no promise about who gets a permit: a task that arrives just after a `release` may
+  take it ahead of one that has waited. `Barrier` and `Condvar` have no timeout (AS5e, with a time type),
+  and a `Barrier` has no `parties()` or count of waiting tasks apart from the print.
+- The changes of a guard are put back when it starts to wait, so they are in the mutex for every other
+  task while it waits. A `fail` or a panic after the wait discards only what was changed since.
+
+`interpreter/condvar.rs`, `semaphore.rs` and `barrier.rs` (AS5d) are the state behind the three types. A
+`CondvarCell` is two counters: a task takes the next ticket while it holds the mutex, and `notify_one`
+raises the number served by one while `notify_all` raises it to the number of tickets, so a notification is
+never stored for a later waiter. A `SemaphoreCell` is one atomic count with a count of waiters, and a
+`BarrierCell` is a count of arrivals behind a small mutex with the round number in an atomic, because the
+condition a waiter parks on may only read atomics. `GuardCell::wait_on` in `guard.rs` does the work of
+`cv.wait(g)`: it stores the copy, takes a ticket, lets the lock go, parks, takes the lock again and loads a
+fresh copy, and holds nothing in between so that a drop in that time lets nothing go twice.
+`interpreter/eval/sync_prims.rs` runs the constructors and the methods, `sema/type_infer/waits.rs` types
+them, and `SyncKind::Condvar`, `Semaphore` and `Barrier` are the types (arity 0). `crates/rd_parser/tests/
+waits.rs` covers them, and the three cells and `guard.rs` have unit tests.
+
 ## Built
 
 **Unsuffixed integer literals: full context-driven typing (Rust style).**

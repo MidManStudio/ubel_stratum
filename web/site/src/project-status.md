@@ -214,7 +214,8 @@ verified safe.
   task that is `Send` (2026-11-27). `SyncShared<T>` has a lock of its own and can be made in every tier
   (2026-11-29), and `Atomic<T>` with the `MemoryOrder` orderings exists, with every wait going through the
   executor (2026-11-30), and `Mutex<T>` and `RwLock<T>` exist, with guards that `using` binds (2026-12-03), and `Channel<T>` exists, bounded or not, ended by `close()`
-  (2026-12-08). Next: `Condvar`, `Semaphore` and `Barrier`
+  (2026-12-08), and `Condvar`, `Semaphore` and `Barrier` exist (2026-12-09). Next: the async-aware lock and
+  timeouts
 - Modules (`summon`) are designed and not built (`docs/MODULE_DESIGN.md`, decided 2026-11-15): a
   module is a file named by its path, cycles between modules are allowed, everything is private
   unless marked `pub`, impls apply program-wide, and a whole module can set a default tier.
@@ -244,7 +245,7 @@ verified safe.
   cleaned up at the end
 - `fail` is accepted in a function whose result is not fallible, and the failure propagates when
   the program runs (`fn f() void { fail "x" }` checks clean)
-- There are no `Condvar`, `Semaphore`, `Barrier` or channels, and a lock has no `try_lock` or timeout. A
+- A lock has no `try_lock` and no wait has a timeout. A
   task that waits for a lock waits through the executor, and two locks taken in opposite order by two
   tasks can still wait for each other. A statement that starts with `*g` continues the line before it,
   so that line ends with `;`

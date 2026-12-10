@@ -125,6 +125,13 @@ checks under, so nothing is queued after it returns. `interpreter/eval/sync_prim
 `SyncKind::Channel` is the type. `crates/rd_parser/tests/channels.rs` covers it, and `channel.rs` has unit
 tests.
 
+`interpreter/condvar.rs`, `semaphore.rs` and `barrier.rs` (AS5d) are the state behind `Condvar`, `Semaphore`
+and `Barrier`. `GuardCell::wait_on` in `guard.rs` is `cv.wait(g)`: it puts the copy back, takes a ticket, lets
+the lock go, parks, takes the lock again and refreshes the copy. `interpreter/eval/sync_prims.rs` runs the
+constructors and methods, `sema/type_infer/waits.rs` types them, and `SyncKind::Condvar`, `Semaphore` and
+`Barrier` (arity 0) are the types. `crates/rd_parser/tests/waits.rs` covers them, and the three cells have
+unit tests.
+
 **Tests:** `sema/tests.rs`,
 `test_sema_discard_param_type_is_enforced_at_call_site`.
 

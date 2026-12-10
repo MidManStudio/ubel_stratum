@@ -74,6 +74,12 @@ pub enum SyncKind {
     RwLock,
     /// `Channel<T>` (AS5c): a queue that tasks send values into and receive values from.
     Channel,
+    /// `Condvar` (AS5d): the queue of tasks that wait for a change under a `Mutex`.
+    Condvar,
+    /// `Semaphore` (AS5d): a count of permits that tasks acquire and release.
+    Semaphore,
+    /// `Barrier` (AS5d): holds each task until a number of them have arrived.
+    Barrier,
     /// What `m.lock()` gives: the lock, held until the `using` block that binds it ends.
     MutexGuard,
     /// What `rw.read()` gives.
@@ -90,6 +96,9 @@ impl SyncKind {
             SyncKind::Mutex             => "Mutex",
             SyncKind::RwLock            => "RwLock",
             SyncKind::Channel           => "Channel",
+            SyncKind::Condvar           => "Condvar",
+            SyncKind::Semaphore         => "Semaphore",
+            SyncKind::Barrier           => "Barrier",
             SyncKind::MutexGuard        => "MutexGuard",
             SyncKind::RwLockReadGuard   => "RwLockReadGuard",
             SyncKind::RwLockWriteGuard  => "RwLockWriteGuard",
@@ -98,7 +107,10 @@ impl SyncKind {
 
     /// How many type arguments the name takes: `Atomic<T>` takes one, `Barrier` takes none.
     pub fn arity(self) -> usize {
-        1
+        match self {
+            SyncKind::Condvar | SyncKind::Semaphore | SyncKind::Barrier => 0,
+            _ => 1,
+        }
     }
 
     /// The kind that the written name stands for.
@@ -108,6 +120,9 @@ impl SyncKind {
             "Mutex"            => Some(SyncKind::Mutex),
             "RwLock"           => Some(SyncKind::RwLock),
             "Channel"          => Some(SyncKind::Channel),
+            "Condvar"          => Some(SyncKind::Condvar),
+            "Semaphore"        => Some(SyncKind::Semaphore),
+            "Barrier"          => Some(SyncKind::Barrier),
             "MutexGuard"       => Some(SyncKind::MutexGuard),
             "RwLockReadGuard"  => Some(SyncKind::RwLockReadGuard),
             "RwLockWriteGuard" => Some(SyncKind::RwLockWriteGuard),
