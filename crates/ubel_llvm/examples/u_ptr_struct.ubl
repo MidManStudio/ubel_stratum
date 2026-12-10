@@ -1,0 +1,15 @@
+// Not supported yet: a pointer to a struct (docs/FFI_DESIGN.md, D29). A `Ptr<T>` may point to numbers, `bool`, other
+// pointers and extern types; the layout of a Ubel struct is not C's until slice 3, so the emitter refuses the pointee.
+// expect-refusal: a pointer to this type
+struct Point {
+    x: int
+    y: int
+}
+
+fn is_none(p: Ptr<Point>) bool {
+    return p.is_null()
+}
+
+fn main() void {
+    println(1)
+}

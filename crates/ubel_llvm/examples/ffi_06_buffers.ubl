@@ -1,0 +1,117 @@
+// A `Ptr<T>` is a raw C pointer (docs/FFI_DESIGN.md, D28 and D29): `xs.as_ptr()` gives the address of a list's first
+// element, a list of `u8` is a `uint8_t *`, a list of `f64` a `double *`, and the length goes in a `usize`. A pointer may
+// be NULL (`0 as Ptr<u32>`, `p.is_null()`), which is how the two-call idiom asks C for a count first, and a list that
+// never held an element has no array yet, so its pointer is NULL. A pointer may point to a pointer (`Ptr<Ptr<u8>>`) and
+// to a handle (`Ptr<Box>`), and a cast turns one pointer into another (`Ptr<u32>` into `Ptr<u8>`). The same source and
+// the same C file are built at 32 and at 64 bits.
+// out: 60
+// out: 3.75
+// out: 5
+// out: 4
+// out: 16
+// out: -1
+// out: 5
+// out: 5
+// out: 0
+// out: 8
+// out: true
+// out: false
+// out: 3
+// out: 2
+// out: 3
+// out: true
+// out: 50
+// out: 10
+// out: 6
+extern type Box
+extern fn buf_sum_bytes(bytes: Ptr<u8>, len: usize) u64
+extern fn buf_sum_doubles(xs: Ptr<f64>, n: usize) f64
+extern fn buf_squares(out: Ptr<u64>, capacity: usize, n: usize) i64
+extern fn buf_evens(limit: u32, out: Ptr<u32>, capacity: usize) i64
+extern fn buf_divmod(a: i64, b: i64, rem: Ptr<i64>) i64
+extern fn buf_fill_ptrs(out: Ptr<Ptr<u8>>, n: usize, base: Ptr<u8>, step: usize)
+extern fn buf_box_new(v: i64) Box
+extern fn buf_boxes_sum(boxes: Ptr<Box>, n: usize) i64
+extern fn buf_box_free(b: Box)
+
+fn main() void {
+    // An in-buffer: a list of bytes and its length.
+    let bytes: List<u8> = List.new()
+    bytes.push(10 as u8)
+    bytes.push(20 as u8)
+    bytes.push(30 as u8)
+    let doubles: List<f64> = List.new()
+    doubles.push(1.5)
+    doubles.push(2.25)
+    unsafe {
+        println(buf_sum_bytes(bytes.as_ptr(), bytes.len() as usize))
+        println(buf_sum_doubles(doubles.as_ptr(), doubles.len() as usize))
+    }
+
+    // An out-buffer with a capacity: C writes into the list's storage; -1 is its "too small".
+    let squares: List<u64> = List.new()
+    for i in 0 .. 5 {
+        squares.push(0 as u64)
+    }
+    unsafe {
+        println(buf_squares(squares.as_ptr(), squares.len() as usize, 5))
+        println(squares[2])
+        println(squares[4])
+        println(buf_squares(squares.as_ptr(), 3, 5))
+    }
+
+    // The two-call idiom: NULL first to learn the count, then a buffer of that size.
+    let count = unsafe { buf_evens(10, 0 as Ptr<u32>, 0) }
+    println(count)
+    let evens: List<u32> = List.new()
+    for i in 0 .. count {
+        evens.push(0 as u32)
+    }
+    let written = unsafe { buf_evens(10, evens.as_ptr(), evens.len() as usize) }
+    println(written)
+    println(evens[0])
+    println(evens[4])
+    let none: List<u32> = List.new()
+    println(none.as_ptr().is_null())
+    println(evens.as_ptr().is_null())
+
+    // A scalar out-pointer: a list of one element, and NULL when the remainder is not wanted.
+    let rem: List<i64> = List.new()
+    rem.push(0 as i64)
+    unsafe {
+        println(buf_divmod(17, 5, rem.as_ptr()))
+        println(rem[0])
+        println(buf_divmod(17, 5, 0 as Ptr<i64>))
+    }
+
+    // A pointer to pointers: C fills a list of `Ptr<u8>` with addresses inside `bytes`.
+    let slots: List<Ptr<u8>> = List.new()
+    for i in 0 .. 3 {
+        slots.push(0 as Ptr<u8>)
+    }
+    unsafe {
+        buf_fill_ptrs(slots.as_ptr(), 3, bytes.as_ptr(), 1)
+        println(slots[0] == bytes.as_ptr())
+        println(buf_sum_bytes(slots[1], 2))
+    }
+
+    // A cast between pointer types: the bytes of a `u32` (1 + 2 + 3 + 4 whatever the byte order).
+    let words: List<u32> = List.new()
+    words.push(16909060 as u32)
+    let raw = words.as_ptr() as Ptr<u8>
+    unsafe {
+        println(buf_sum_bytes(raw, 4))
+    }
+
+    // A pointer to handles: a list of `Box` is a `Box *const *`.
+    let boxes: List<Box> = List.new()
+    unsafe {
+        boxes.push(buf_box_new(1))
+        boxes.push(buf_box_new(2))
+        boxes.push(buf_box_new(3))
+        println(buf_boxes_sum(boxes.as_ptr(), boxes.len() as usize))
+        for b in boxes {
+            buf_box_free(b)
+        }
+    }
+}
