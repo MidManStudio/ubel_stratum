@@ -234,7 +234,7 @@ Each step is applied before the next is started, and each is verified on a fresh
 | 6 | The demo: the real `mid-ecs` world lifecycle (`engine/world_lifecycle.ubl`, `run_engine_demo.sh`, `engine_demo.rs`, `ubel-engine-demo.yml`) | **delivered in chat 13**; the script ran against the real engine in the sandbox, the first run on a runner (x86_64 and aarch64) built the engine and failed in the script, on colour codes; fixed in step 6b, and the second run passed on both runners (run #2 on `516a2b5`) |
 | 7a | Slice 2a-1 (D28): `Ptr<T>`, a raw C pointer, in sema: the type, `List<T>.as_ptr()`, `is_null()`, the interpreter's message, `ptr_type.rs` | **delivered in chat 13** |
 | 7b | Slice 2a-2 (D28, D29): the emitter lowers `Ptr<T>` (extern signatures, `as_ptr`, `is_null`, pointer casts; printing, an optional pointer and a pointer to a struct, string, list or `void` refused), the `ffi_06_buffers` example with a C file, three `u_ptr_` refusals, `ptr_native.rs` | **delivered in chat 14** |
-| 7b2 | The engine demo grows the two-call `children` listing (a parent and three children, `set_parent`, `children` with a NULL buffer, then a `List<u64>` of the size it returned) | not started |
+| 7b2 | The engine demo grows the two-call `children` listing (a parent and three children, `set_parent`, `children` with a NULL buffer, then a `List<u64>` of the size it returned), and `parent` through an out-pointer | **delivered in chat 14** (section 23): passes against the real engine in the sandbox; the workflow has not run it yet |
 | 7c | Slice 2b: C strings (a Ubel string has no NUL terminator, so this needs an allocation story) | not started |
 
 ## 6. The slices after the first (proposed, not decided)
@@ -478,9 +478,9 @@ workflow file, which is uploaded by hand like the others:
 
 | File | What |
 |---|---|
-| `crates/ubel_llvm/engine/world_lifecycle.ubl` | the demo: a new world, three spawns, a despawn, `is_alive`, a second despawn, the count, the change tick, free. A folder the example sweeps never read, because it needs the engine's static library |
+| `crates/ubel_llvm/engine/world_lifecycle.ubl` | the demo: a new world, three spawns, a despawn, `is_alive`, a second despawn, the count, the change tick, then (slice 2a-2, section 23) a parent with three children, the two-call `children` listing into a `List<u64>`, the engine's too-small status and `parent` through a one-element list, free. A folder the example sweeps never read, because it needs the engine's static library |
 | `crates/ubel_llvm/scripts/run_engine_demo.sh` | builds the engine, checks the `@link` list, builds and runs the demo, compares its output with the `// out:` lines |
-| `crates/ubel_llvm/tests/engine_demo.rs` | 15 tests that need no engine: 7 on the demo and 8 that run the script with a fake `cargo` and a fake `ubel` (below) |
+| `crates/ubel_llvm/tests/engine_demo.rs` | 17 tests that need no engine: 9 on the demo and 8 that run the script with a fake `cargo` and a fake `ubel` (below) |
 | `.github/workflows/ubel-engine-demo.yml` | manual dispatch; inputs: the engine branch (default `main`), the compiler, the `-O` level; x86_64 and aarch64, like `ubel-build.yml` |
 
 By hand: `cargo build --release -p ubel_stratum_cli`, a checkout of the engine, then
@@ -495,14 +495,14 @@ derive them from rustc or passing none. The script keeps that list honest: it ta
 `cargo rustc` build that makes `libmid_ecs.a` and names, before the linker has the chance, a library the demo does not
 declare (`m` and `c` are always linked). A library declared but not named is only noted.
 
-What the demo prints is nine lines, each of them something the engine documents: the counts 0, 3 and 2, `is_alive` true
-and false, `despawn` 0 (`Ok`) and -2 (`NotAlive`), both survivors alive, and the change tick advancing by one. The entity
+What the demo prints is sixteen lines (nine until slice 2a-2), each of them something the engine documents: the counts 0, 3 and 2, `is_alive` true
+and false, `despawn` 0 (`Ok`) and -2 (`NotAlive`), both survivors alive, and the change tick advancing by one; since slice 2a-2 also `set_parent` 0 three times, the child count 3 from a NULL buffer and again from a filled one, the children in the order they were added, -5 (`BufferTooSmall`) for a buffer of two, the parent read through an out-pointer and -4 (`NotFound`) for an entity with none. The entity
 numbers are not printed: how an entity is packed into its `u64` is the engine's business.
 
-The tests in `engine_demo.rs` pin what can be checked without an engine: the eight `declare` lines the demo makes (a world
+The tests in `engine_demo.rs` pin what can be checked without an engine: the `declare` lines the demo makes (eleven since slice 2a-2) (a world
 is an `i64` handle, `bool` is `zeroext i1`, a count is `size_t`), the same at 32 bits (a world and a count shrink, an
 entity stays 64 bits), the order of the `@link` lines (the engine first, then what it needs), the NULL check on the world
-the engine gives back, that every `println` has its `// out:` line, that every `@link` is alone on its line in the form
+the engine gives back, that the pointers of the hierarchy calls are integers of the pointer width with the capacity a `size_t`, and that `0 as Ptr<u64>` is not trapped (slice 2a-2), that every `println` has its `// out:` line, that every `@link` is alone on its line in the form
 the script reads, and that the script is valid bash. Eight more run the script itself, from step 6b: with a `cargo` that prints rustc's note
 the way a runner does (colour codes included) and a `ubel` whose program prints the demo's `// out:` lines, they pin that a
 plain note and a coloured one pass, that cargo is told not to colour, that a library the demo does not declare is named,
@@ -510,7 +510,7 @@ that something that is not a `-l` library fails, that a missing note fails, that
 the end of its log, that a different output fails with a diff, and that no engine is a start-up error (exit 2).
 
 Measured in the sandbox (Rust 1.85, the scratch copy above): the staticlib builds in about a minute and is 15.8 MB,
-rustc names `-lgcc_s -lutil -lrt -lpthread -lm -ldl -lc`, and the demo prints its nine lines. On glibc 2.39 it also links
+rustc names `-lgcc_s -lutil -lrt -lpthread -lm -ldl -lc`, and the demo prints its nine lines (sixteen since slice 2a-2, section 23). On glibc 2.39 it also links
 with none of those libraries or with all of them, since `libutil`, `librt`, `libpthread` and `libdl` live inside libc
 since glibc 2.34: the declared list is what keeps an older glibc working, and that was not tried.
 
@@ -693,5 +693,40 @@ wanted, a `Ptr<Ptr<u8>>` that C fills with addresses inside another buffer, the 
   pointers.
 
 The Log entry in `docs/LLVM_POC.md` has the numbers and what was not verified.
+
+## 23. The engine demo grows pointers (slice 2a-2, second delivery; provisional)
+
+The step 6 demo now uses `Ptr<T>` against the real engine's hierarchy API (`crates/mid-ecs/src/ffi.rs`): three more externs
+and seven more lines of output, no change to the compiler.
+
+| Engine call | In Ubel | What the demo shows |
+|---|---|---|
+| `mid_ecs_world_set_parent(world, child: u64, parent: u64) -> i32` | plain integers | `0` (`Ok`) three times: a parent and three children, added in order |
+| `mid_ecs_world_children(world, parent: u64, out_buf: *mut u64, out_buf_capacity: usize) -> i32` | `Ptr<u64>` and `usize` | the two-call idiom: `0 as Ptr<u64>` with capacity 0 returns the count, 3; then a `List<u64>` of three zeros, `ids.as_ptr()` and `ids.len() as usize`, returns 3 and fills it in the order the children were added; a capacity of 2 returns -5 (`BufferTooSmall`) and writes nothing |
+| `mid_ecs_world_parent(world, child: u64, out_parent: *mut u64) -> i32` | `Ptr<u64>` | a one-element `List<u64>` as the out-pointer: `0` and the parent's id; for the parent itself, which has none, -4 (`NotFound`) and the out-pointer left alone |
+
+Entity numbers are still never printed: the demo compares them (`ids[0] == k1`) and prints the booleans.
+
+**Measured.** In the sandbox, against the engine at `59adc3d` (a scratch copy with the two `is_multiple_of` uses replaced for
+Rust 1.85, x86-64, `libmid_ecs.a` 15.8 MB): the first run of the grown demo printed exactly its 16 expected lines, which I
+had written from reading `ffi.rs` and `hierarchy.rs` before running it (the order of the children, -5 and -4 are the
+engine's documented values). Twelve mutants of the demo, each run through `run_engine_demo.sh` against that real engine
+(a capacity of 3 instead of 2, a real buffer with capacity 0, a wrong order check, `set_parent` with its arguments swapped,
+the out-pointer pointing at the wrong list, a capacity of 1, a buffer that was never filled so its pointer is NULL, the
+wrong child asked for its parent, the wrong id compared, a buffer one too small, the wrong third child, the despawned
+entity as a child): all twelve were caught, every one by "output differs". Six mutants of the demo's declarations against
+`engine_demo.rs` (the capacity as `u64`, the buffer as a plain `u64`, one extra pointer taken, an expected line removed,
+the out-pointer as `Ptr<u32>`, an entity as `u32`): all six caught. `engine_demo.rs` has 17 tests, two new: the declares of
+`children` and `parent` at both widths (a buffer is an integer of the pointer width and a capacity a `size_t`, so at 32 bits
+`children` is `(i32, i64, i32, i32)`), and that the demo takes exactly four array addresses, passes `0 as Ptr<u64>` without a
+trap and checks only the world for NULL.
+
+The script passed again on a fresh clone with the tarball applied by the real applier, after the sandbox restarted and the
+engine was built from scratch with the sandbox's `CARGO_PROFILE_RELEASE_LTO=false` override: the library is then 55.7 MB
+instead of 15.8 MB, and the demo printed the same 16 lines.
+
+**Not verified.** The workflow `ubel-engine-demo.yml` on the runners (x86_64 and aarch64): the owner runs it. The demo at 32 bits
+against a real engine: only its declares are pinned at 32 bits, and a 32-bit `libmid_ecs.a` was not built.
+
 
 
