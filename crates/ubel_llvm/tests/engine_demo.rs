@@ -1,7 +1,8 @@
 //! The step 6 demo (docs/FFI_DESIGN.md): `engine/world_lifecycle.ubl`, which `scripts/run_engine_demo.sh` links against
 //! the real mid-ecs static library on a runner (.github/workflows/ubel-engine-demo.yml). No engine is needed here, so
 //! this pins what can be checked without one: the IR the demo makes for the engine's signatures, the order of its
-//! `@link` lines, that it checks the world it is given for NULL, that every line it prints has its expected line, and
+//! `@link` lines, that it checks the world it is given for NULL, that the pointers it passes (a buffer, an out-pointer,
+//! NULL) are plain integers of the pointer width and never trapped, that every line it prints has its expected line, and
 //! that the script is valid bash. A change to the compiler that breaks the demo shows up in `cargo test`, not on the
 //! first run of the workflow.
 
@@ -32,8 +33,33 @@ fn the_demo_declares_what_the_engine_exports_with_the_widths_of_its_types() {
         "declare i64 @mid_ecs_world_entity_count(i64)",
         "declare i32 @mid_ecs_world_change_tick(i64)",
         "declare i32 @mid_ecs_world_increment_change_tick(i64)",
+        "declare i32 @mid_ecs_world_set_parent(i64, i64, i64)",
     ] {
         assert!(ir.contains(line), "missing `{line}` in:\n{ir}");
+    }
+}
+
+#[test]
+fn a_buffer_and_an_out_pointer_are_integers_of_the_pointer_width_and_a_capacity_a_size() {
+    // `children(world, parent, out_buf: *mut u64, out_buf_capacity: usize)` and `parent(world, child, out_parent: *mut u64)`.
+    let wide = ir_for(&T64);
+    assert!(wide.contains("declare i32 @mid_ecs_world_children(i64, i64, i64, i64)"), "{wide}");
+    assert!(wide.contains("declare i32 @mid_ecs_world_parent(i64, i64, i64)"), "{wide}");
+    let narrow = ir_for(&T32);
+    assert!(narrow.contains("declare i32 @mid_ecs_world_children(i32, i64, i32, i32)"), "world, entity, pointer, size: {narrow}");
+    assert!(narrow.contains("declare i32 @mid_ecs_world_parent(i32, i64, i32)"), "world, entity, pointer: {narrow}");
+    assert!(narrow.contains("declare i32 @mid_ecs_world_set_parent(i32, i64, i64)"), "two entities stay 64 bits: {narrow}");
+}
+
+#[test]
+fn the_buffer_the_engine_fills_comes_from_the_list_and_null_is_not_trapped() {
+    for target in [&T64, &T32] {
+        let ir = ir_for(target);
+        // `ids.as_ptr()` twice and `out.as_ptr()` twice: one `ptrtoint` of a list array each.
+        assert_eq!(ir.matches("= ptrtoint ptr %").count(), 4, "{ir}");
+        // `0 as Ptr<u64>` is NULL, which the engine accepts: only the world is checked.
+        assert!(!ir.contains("the integer cast to an extern type was 0"), "{ir}");
+        assert_eq!(ir.matches("returned NULL").count(), 1, "{ir}");
     }
 }
 

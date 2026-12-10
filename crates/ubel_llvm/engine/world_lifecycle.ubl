@@ -1,4 +1,5 @@
-// The mid-ecs world lifecycle, written in Ubel Stratum and linked against the REAL engine (docs/FFI_DESIGN.md, step 6).
+// The mid-ecs world lifecycle and hierarchy, written in Ubel Stratum and linked against the REAL engine (docs/FFI_DESIGN.md,
+// step 6 and slice 2a-2).
 // It is not one of the examples (the sweeps in run_equiv.sh and run_ubel_build.sh never see this folder): it needs the
 // engine's static library, so it runs through crates/ubel_llvm/scripts/run_engine_demo.sh, which
 // .github/workflows/ubel-engine-demo.yml starts by hand.
@@ -7,6 +8,13 @@
 // an entity is a plain u64; `despawn` gives 0 for ok and -2 for "not alive" (the engine's MidEcsStatus); `is_alive` is a
 // C bool and `entity_count` a size_t. The entity numbers are never printed: how they are packed is the engine's
 // business, and this prints only what the engine promises.
+//
+// The hierarchy part (slice 2a-2, D28 and D29) passes pointers: `children` is the engine's two-call idiom (`out_buf` NULL
+// returns the count, then a buffer with room for that many `uint64_t` is filled, in the order the children were added;
+// the capacity counts elements; -5 is BufferTooSmall and nothing is written), and `parent` writes one `uint64_t` through
+// `out_parent`. A `List<u64>` is the buffer (`xs.as_ptr()`, `xs.len() as usize`), a one-element list is the out-pointer,
+// and `0 as Ptr<u64>` is NULL. A status is the engine's MidEcsStatus: 0 ok, -4 not found (the entity has no parent), -5
+// buffer too small.
 //
 // The @link lines name what the Rust static library needs from the system, as rustc reports it
 // (rustc --print native-static-libs: gcc_s util rt pthread m dl c; m and c are always linked). The script checks this
@@ -21,6 +29,13 @@
 // out: entities now: 2
 // out: a and c are alive: true true
 // out: change tick advanced by one: true
+// out: set_parent of three children: 0 0 0
+// out: children, asked with a NULL buffer: 3
+// out: children, listed: 3
+// out: listed in the order they were added: true true true
+// out: a buffer for two is too small: -5
+// out: parent of the second child, through an out-pointer: 0 true
+// out: the parent has no parent: -4
 extern type World
 
 @link("mid_ecs")
@@ -37,6 +52,9 @@ extern fn mid_ecs_world_is_alive(w: World, entity: u64) bool
 extern fn mid_ecs_world_entity_count(w: World) usize
 extern fn mid_ecs_world_change_tick(w: World) u32
 extern fn mid_ecs_world_increment_change_tick(w: World) u32
+extern fn mid_ecs_world_set_parent(w: World, child: u64, parent: u64) i32
+extern fn mid_ecs_world_children(w: World, parent: u64, out_buf: Ptr<u64>, out_buf_capacity: usize) i32
+extern fn mid_ecs_world_parent(w: World, child: u64, out_parent: Ptr<u64>) i32
 
 fn main() void {
     unsafe {
@@ -68,6 +86,42 @@ fn main() void {
         let before = mid_ecs_world_change_tick(w)
         let after = mid_ecs_world_increment_change_tick(w)
         println($"change tick advanced by one: {after == before + 1}")
+
+        // A parent with three children, added in order.
+        let parent = mid_ecs_world_spawn(w)
+        let k1 = mid_ecs_world_spawn(w)
+        let k2 = mid_ecs_world_spawn(w)
+        let k3 = mid_ecs_world_spawn(w)
+        let s1 = mid_ecs_world_set_parent(w, k1, parent)
+        let s2 = mid_ecs_world_set_parent(w, k2, parent)
+        let s3 = mid_ecs_world_set_parent(w, k3, parent)
+        println($"set_parent of three children: {s1} {s2} {s3}")
+
+        // The two-call idiom: NULL to learn the count, then a buffer of that size.
+        let count = mid_ecs_world_children(w, parent, 0 as Ptr<u64>, 0)
+        println($"children, asked with a NULL buffer: {count}")
+        let n = count as int
+        let ids: List<u64> = List.new()
+        for i in 0 .. n {
+            ids.push(0 as u64)
+        }
+        let listed = mid_ecs_world_children(w, parent, ids.as_ptr(), ids.len() as usize)
+        println($"children, listed: {listed}")
+        let first_ok = ids[0] == k1
+        let second_ok = ids[1] == k2
+        let third_ok = ids[2] == k3
+        println($"listed in the order they were added: {first_ok} {second_ok} {third_ok}")
+        let small = mid_ecs_world_children(w, parent, ids.as_ptr(), 2)
+        println($"a buffer for two is too small: {small}")
+
+        // A scalar out-pointer: a list of one element.
+        let out: List<u64> = List.new()
+        out.push(0 as u64)
+        let got = mid_ecs_world_parent(w, k2, out.as_ptr())
+        let is_parent = out[0] == parent
+        println($"parent of the second child, through an out-pointer: {got} {is_parent}")
+        let none = mid_ecs_world_parent(w, parent, out.as_ptr())
+        println($"the parent has no parent: {none}")
 
         mid_ecs_world_free(w)
     }
