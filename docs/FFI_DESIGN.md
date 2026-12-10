@@ -67,7 +67,8 @@ extern_type = attrs [ "pub" ] "extern" "type" name
 | D25 | C's `long` and `unsigned long`: `c_long` and `c_ulong`, a distinct sema type whose width the emitter resolves per target | step 4b (decided 2026-12-01, not built) |
 | D26 | Handle values (chat 13): they live anywhere an integer can, `as` works both ways, `0 as Counter` stops the program, and `println(h)` is refused (write `h as usize`) wherever sema knows the type | step 5 (built, provisional) |
 | D27 | The engine demo (chat 13): it lives in this repository (one tarball, the workflow checks the engine out), and it declares the engine's system libraries itself with `@link`, the script checking that list against rustc | step 6 (built, provisional) |
-| D28 | C pointers (chat 13): written `Ptr<T>`, a type of its own; made by `List<T>.as_ptr()`, a real builtin with methods; any `Ptr<T>` may be NULL, raw C style (`is_null()`, `0 as Ptr<T>`), no traps | slice 2a (2a-1 built, provisional) |
+| D28 | C pointers (chat 13): written `Ptr<T>`, a type of its own; made by `List<T>.as_ptr()`, a real builtin with methods; any `Ptr<T>` may be NULL, raw C style (`is_null()`, `0 as Ptr<T>`), no traps | slice 2a (2a-1 and 2a-2 built, provisional) |
+| D29 | Pointees and pointer casts (chat 13, decided 2026-12-09): a `Ptr<T>` may point to a number, a `bool`, another pointer or a handle, and any pointer type may be cast to any other, C style; a struct, an enum, a string, a list, an optional or a function type is refused as a pointee until slice 3 | slice 2a-2 (built in chat 14, provisional) |
 
 ### D13. The form of the keyword
 Alternatives: a block `extern { fn ... }` (Rust and Go style, could later take a library name), or both.
@@ -232,13 +233,14 @@ Each step is applied before the next is started, and each is verified on a fresh
 | 5b | `T?` on a handle: the NULL niche of D22 (the pointer itself, 0 for none) | not started |
 | 6 | The demo: the real `mid-ecs` world lifecycle (`engine/world_lifecycle.ubl`, `run_engine_demo.sh`, `engine_demo.rs`, `ubel-engine-demo.yml`) | **delivered in chat 13**; the script ran against the real engine in the sandbox, the first run on a runner (x86_64 and aarch64) built the engine and failed in the script, on colour codes; fixed in step 6b, and the second run passed on both runners (run #2 on `516a2b5`) |
 | 7a | Slice 2a-1 (D28): `Ptr<T>`, a raw C pointer, in sema: the type, `List<T>.as_ptr()`, `is_null()`, the interpreter's message, `ptr_type.rs` | **delivered in chat 13** |
-| 7b | Slice 2a-2: the emitter lowers `Ptr<T>` (extern signatures, `as_ptr`, `is_null`, casts, printing refused), an `ffi_06` example with a C file, and the engine demo grows the two-call `children` listing | not started |
+| 7b | Slice 2a-2 (D28, D29): the emitter lowers `Ptr<T>` (extern signatures, `as_ptr`, `is_null`, pointer casts; printing, an optional pointer and a pointer to a struct, string, list or `void` refused), the `ffi_06_buffers` example with a C file, three `u_ptr_` refusals, `ptr_native.rs` | **delivered in chat 14** |
+| 7b2 | The engine demo grows the two-call `children` listing (a parent and three children, `set_parent`, `children` with a NULL buffer, then a `List<u64>` of the size it returned) | not started |
 | 7c | Slice 2b: C strings (a Ubel string has no NUL terminator, so this needs an allocation story) | not started |
 
 ## 6. The slices after the first (proposed, not decided)
 
 1. Scalars and handles (steps 1 to 6 above). Demo: create a world, spawn and despawn entities, count, free.
-2. Raw buffers (pointer plus length, in and out) and C strings. In progress (chat 13, section 21): the pointer type first (2a-1, built), then the emitter (2a-2), then C strings (2b, which needs an allocation story).
+2. Raw buffers (pointer plus length, in and out) and C strings. In progress (chat 13, section 21): the pointer type first (2a-1, built), then the emitter (2a-2, built in chat 14, section 22), then C strings (2b, which needs an allocation story).
 3. Pointers to `repr(C)` structs, including reading `FfiSpan` data.
 4. By-value structs for mid-math, through clang-compiled C shims generated from headers (hand-written IR
    cannot get the per-target ABI classification right). The engine has hand-written headers for ecs, net, log,
@@ -553,7 +555,7 @@ the sanitizers. The two Node deprecation warnings remain.
 ## 21. Slice 2a-1: `Ptr<T>` in sema (D28; provisional)
 
 The first of three parts of slice 2 (raw buffers of scalars): the type, in sema, with no change to the emitter, which still
-refuses it ("generic types" in an extern signature) until 2a-2.
+refuses it ("generic types" in an extern signature) until 2a-2 (built in chat 14: section 22).
 
 **What the engine needs** (measured on the 77 exports of `mid-ecs/src/ffi.rs`): an out-buffer with a capacity (`uint64_t
 *out_buf, size_t cap`), an in-buffer with a length (`const uint8_t *bytes, size_t len`), id arrays (`const uint32_t *ids,
@@ -608,4 +610,88 @@ pointer to a lent reference is no place to keep it (rule R4); the method names a
 - `as_ptr` is only on `List<T>`. Strings and C strings (2b), reading and writing through a pointer, and pointers to structs
   (slice 3) are not here.
 - `List.new()` is refused in `@tier(low)` by sema itself, so pointers into LOW lists cannot be written yet.
+
+## 22. Slice 2a-2: `Ptr<T>` in the emitter (D28, D29; provisional)
+
+The second part of slice 2a: the emitter lowers the pointer type that 2a-1 gave sema. A Ubel program can now hand a list's
+storage to C and get an address back, and the same source and C file build at 32 and at 64 bits.
+
+**Decision** (D29, the owner, 2026-12-09, at the end of chat 13, provisional): a `Ptr<T>` may point to a number (every
+integer including `usize` and `isize`, `f32`, `f64`), to a `bool`, to another pointer (`Ptr<Ptr<u8>>`, a `char **`) and to a
+handle (`Ptr<World>`), and any pointer type may be cast to any other pointer type, C style. A pointee that is a struct, an
+enum, a string, a list, an optional or a function type is refused until slice 3.
+
+**Small decisions made while building** (mine, provisional, each one a line to change if the owner wants otherwise):
+
+| Question | Built | Why |
+|---|---|---|
+| Casts | a pointer converts to and from every integer width (a narrower integer truncates it, a wider one zero-extends it, a signed integer sign-extends on the way in) and to other pointers; a cast between a pointer and `bool` or a float is refused | C style, as for a handle; `!p.is_null()` is the test for NULL, and an address as a float is a bug |
+| `Ptr<void>` | refused (`Ptr<u8>` is the byte buffer) | D29 lists no `void`; `void *` is left for a decision of its own |
+| `Ptr<T>?` | refused wherever it is written or inferred (`pop` on a list of pointers too) | a pointer may be NULL itself (D28); the boxed optional is not used for pointers, the same rule as for handles |
+| Printing a pointer | refused, like a handle (`p as usize` prints the address, `p.is_null()` the test) | an address differs between runs |
+| `as_ptr` of an empty list | NULL, for as long as the list never held an element (the array is allocated on the first `push`) | it is what C's NULL-buffer idiom asks for |
+| D15 and pointers | `Ptr<int>` in an extern signature is an error, as `int` is: the parser looks through the type arguments of a type | `Ptr<int>` would be a pointer to a 64-bit integer where C's `int *` is 32 bits |
+
+**How it is lowered.**
+
+- A `Ptr<T>` is the same integer as a handle: unsigned, as wide as a pointer (`i64` at 64 bits, `i32` at 32). An extern
+  `declare` has it as that integer; on x86-64, 32-bit x86 and AArch64 an integer of pointer width and a pointer travel in the
+  same register, which step 6's runs showed for a handle on x86_64 and aarch64. A pointer to a pointer or to a handle is the
+  same single integer.
+- `xs.as_ptr()` is three instructions: the address of field 2 of the list header (`{ len, cap, data }`), a load, `ptrtoint`.
+  The elements sit at their natural width, so a `List<u8>` is a `uint8_t *`, a `List<f64>` a `double *`, a `List<bool>` one
+  byte per element holding 0 or 1, a `List<Ptr<u8>>` a `uint8_t **` and a `List<Counter>` an array of handles. The length is
+  still `xs.len()`, an `int`, so a C `size_t` takes `xs.len() as usize`.
+- `p.is_null()` is `icmp eq 0`. A `Ptr` is never trapped: not as an extern result and not as the value of a cast (the rules
+  for a handle are the reverse).
+- A cast between pointer types is the same integer and costs no instruction; to an integer it is the usual integer cast.
+- Inside the emitter a `Ptr<u8>`, a handle and a `usize` are all the same `Ty::Int`, so every check that has to know a value
+  is a pointer reads the sema type of the expression: `is_ptr_type` and `check_ptr_pointee` for a written type,
+  `sema_is_ptr` and `sema_ptr_pointee_ok` for a sema type, and one arm each in `ty_of_type`, `ty_of_sema` and
+  `check_sema_type`. A distinct emitter type would close the gaps below and touches every `match` on `Ty`: a step of its own.
+
+**What it cost, measured:** 164 added (3 replaced) lines in `emit.rs` in 14 anchored edits (no new `Ty` variant, so no exhaustive
+match to find), 7 lines in `parse_decl.rs`, no change to the runtime.
+
+**Behaviour** (`crates/ubel_llvm/tests/ptr_native.rs`, 23 tests: 21 on the IR at both widths and 2 that build and run with C at
+64 and 32 bits): the declares at both widths for a pointer, a pointer to a pointer and a pointer to a handle; `as_ptr` as
+one `ptrtoint` of the list's array; `is_null` as a comparison with zero and no `ubel_panic` anywhere near a pointer; a cast
+to a pointer untrapped where a cast to a handle is trapped; a cast between pointer types with no `trunc`, `zext` or `sext`;
+the integer casts at both widths, one instruction each; a pointer in a field, a list, a parameter, a result and `==`; an
+element type found later (`let xs = List.new()`, `let p = xs.as_ptr()`, `xs.push(5 as u8)`) and a list of pointers whose
+element type only sema knows; every list of numbers or `bool` having `as_ptr`; a pointer in a LOW function; `Ptr<int>` fine
+outside an extern signature and refused inside one (four spellings); and what stays refused, each by its own words: a
+pointer to a string, a struct, an enum or a list, to `void` and to `short`, `as_ptr` on a list of strings, structs, enums or
+lists, printing a pointer (directly, interpolated, built into a string, a list of pointers), an optional pointer (a
+parameter, a `let` annotation, a struct field, `pop`), and a cast between a pointer and `bool` or a float (four forms). The
+two that run build one C file and check that C sees NULL for an empty list and for `0 as Ptr<u32>`, fills a list and reads
+it back, and takes the count-or-fill call with NULL first.
+
+**Examples** (`crates/ubel_llvm/examples/`): `ffi_06_buffers.ubl` and `.c` (19 lines of output, built at -O0, -O2 and under
+ASan and UBSan, at 64 and 32 bits by `run_equiv.sh`, and by `ubel build` in `run_ubel_build.sh`): an in-buffer of bytes
+and of `f64`, an out-buffer with a capacity and its "too small" result, the two-call idiom (NULL first, then a buffer of the
+size C gave), the NULL pointer of an empty list, a scalar out-pointer made from a one-element list and NULL where it is not
+wanted, a `Ptr<Ptr<u8>>` that C fills with addresses inside another buffer, the bytes of a `u32` through a cast from
+`Ptr<u32>` to `Ptr<u8>`, and a `Ptr<Box>` over a `List<Box>` of handles. Three more refusals, `u_ptr_struct.ubl`,
+`u_ptr_print.ubl` and `u_ptr_optional.ubl`, each valid for sema and refused with the words on its `// expect-refusal:` line.
+
+**Known limits** (documented, not fixed):
+
+- **A pointer does not keep anything alive, and a `push` that grows the list moves the array.** The old array is left to the
+  collector, so a pointer taken before such a `push` dangles. The array of a list that is no longer reachable is freed
+  too. A hazard of raw pointers, as in C, and not checked.
+- **The checks that read the sema type miss the two places where sema gives no type** (the same gap as for handles): a
+  pointer read from a field through a `&Struct` parameter, or from a struct inside `with arena`. Probed in the sandbox:
+  `println(s.p)` there is not refused and prints the address as an unsigned number, and `s.p as double` converts the
+  address to a float. `p as bool` is refused in that place anyway, by the older rule that the emitter has no conversion to
+  `bool`. Nothing unsafe happens; the program prints or computes a meaningless number.
+- A pointer to a struct, a string or a list, reading and writing through a pointer (a dereference), and C strings (2b) are
+  not here; `Ptr<void>` is refused; there is no `Ptr<T>?`.
+- `List.new()` is refused in `@tier(low)` by sema itself, so pointers into LOW lists cannot be written yet; a LOW function can
+  take a pointer parameter (tested).
+- Only Linux, x86-64 and 32-bit x86 (`-m32`) were run; AArch64 is covered by the engine workflow for handles, not yet for
+  pointers.
+
+The Log entry in `docs/LLVM_POC.md` has the numbers and what was not verified.
+
 

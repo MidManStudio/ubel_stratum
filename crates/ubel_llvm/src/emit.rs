@@ -973,6 +973,9 @@ impl<'a> Emitter<'a> {
     /// and `h as usize` says what is meant.
     fn refuse_handle_print(&self, span: Span) -> R<()> {
         if let Some(&id) = self.ctx.expr_types.get(&span) {
+            if self.sema_is_ptr(id, true) {
+                return unsupported(span, "printing a pointer (an address differs between runs; print `p as usize` if that is meant, or `p.is_null()`)");
+            }
             if self.sema_is_handle(id, true) {
                 return unsupported(span, "printing a handle (an address differs between runs; print `h as usize` if that is meant)");
             }
@@ -993,6 +996,111 @@ impl<'a> Emitter<'a> {
         self.inst(&format!("call void @ubel_panic(ptr {msg}, i64 {len})"));
         self.term("unreachable");
         self.begin(&ok);
+    }
+
+    /// Whether a written type is `Ptr<T>` (docs/FFI_DESIGN.md, D28): a raw C pointer. The emitter holds it as an unsigned
+    /// integer as wide as a pointer, like a handle, but it may be NULL, so no cast to it and no result of it is trapped.
+    fn is_ptr_type(&self, t: &ubel_stratum::ast::Type) -> bool {
+        matches!(t.kind, TypeKind::Named { path: ["Ptr"], args } if args.len() == 1)
+    }
+
+    /// What a pointer may point to (D29): the integers, floats and `bool`, another pointer, and an extern type. A string,
+    /// a list, an optional, a function type, a struct or an enum is a Ubel object whose layout is not C's: a pointer to
+    /// one waits for slice 3. `void` is left for a decision of its own (`Ptr<u8>` is the byte buffer).
+    fn check_ptr_pointee(&self, t: &ubel_stratum::ast::Type) -> R<()> {
+        match t.kind {
+            TypeKind::Int
+            | TypeKind::Long
+            | TypeKind::I64
+            | TypeKind::Isize
+            | TypeKind::I8
+            | TypeKind::Byte
+            | TypeKind::I16
+            | TypeKind::I32
+            | TypeKind::U8
+            | TypeKind::Ubyte
+            | TypeKind::U16
+            | TypeKind::U32
+            | TypeKind::Uint
+            | TypeKind::U64
+            | TypeKind::Ulong
+            | TypeKind::Usize
+            | TypeKind::Float
+            | TypeKind::F32
+            | TypeKind::Double
+            | TypeKind::F64
+            | TypeKind::Bool => Ok(()),
+            TypeKind::Short | TypeKind::Ushort => {
+                unsupported(t.span, "a pointer to `short` or `ushort` (sema widens them; write `i16` or `u16`)")
+            }
+            TypeKind::Void => unsupported(t.span, "a pointer to `void` (write the type the C side reads: `Ptr<u8>` for a byte buffer)"),
+            TypeKind::Named { path: [name], args } if args.is_empty() && self.handles.contains(*name) => Ok(()),
+            TypeKind::Named { path: ["Ptr"], args } if args.len() == 1 => self.check_ptr_pointee(args[0]),
+            _ => unsupported(
+                t.span,
+                "a pointer to this type (only integers, floats, `bool`, another pointer and an extern type so far: a pointer to a string, a list, a struct or an enum waits for slice 3)",
+            ),
+        }
+    }
+
+    /// Whether a sema type is a `Ptr<T>`; with `deep` also the element type of a list (printing a list of pointers is
+    /// refused as well).
+    fn sema_is_ptr(&self, start: TypeId, deep: bool) -> bool {
+        let mut id = start;
+        loop {
+            match self.ctx.types.get(id) {
+                SemaType::List(inner) if deep => id = *inner,
+                SemaType::Ptr(_) => return true,
+                _ => return false,
+            }
+        }
+    }
+
+    /// `check_ptr_pointee` for a sema type. An inference variable is let through: the emitter's own type of a pointer
+    /// does not depend on what it points to.
+    fn sema_ptr_pointee_ok(&self, start: TypeId) -> bool {
+        match self.ctx.types.get(start) {
+            SemaType::Int
+            | SemaType::Long
+            | SemaType::I8
+            | SemaType::I16
+            | SemaType::I32
+            | SemaType::I64
+            | SemaType::Isize
+            | SemaType::Uint
+            | SemaType::Ulong
+            | SemaType::U8
+            | SemaType::U16
+            | SemaType::U32
+            | SemaType::U64
+            | SemaType::Usize
+            | SemaType::Float
+            | SemaType::F32
+            | SemaType::Double
+            | SemaType::F64
+            | SemaType::Bool
+            | SemaType::Var(_) => true,
+            SemaType::Ptr(inner) => self.sema_ptr_pointee_ok(*inner),
+            SemaType::Named { def, args } if args.is_empty() => self.handles.contains(&self.ctx.symbols.lookup(*def).name),
+            _ => false,
+        }
+    }
+
+    /// `p.is_null()` on a `Ptr<T>` (D28): a pointer may be NULL and this is the test for it, `icmp eq 0`, with no trap.
+    /// The receiver is an unsigned integer here, so one that sema typed as anything but a pointer is refused instead of
+    /// being compared with zero.
+    fn ptr_is_null(&mut self, e: &Expr, target: &Expr, recv: Val, args: &[Arg]) -> R<Val> {
+        if !args.is_empty() {
+            return Err(CompileError::at(e.span, "wrong number of arguments"));
+        }
+        if let Some(&id) = self.ctx.expr_types.get(&target.span) {
+            if !matches!(self.ctx.types.get(id), SemaType::Ptr(_) | SemaType::Unknown | SemaType::Var(_)) {
+                return unsupported(e.span, "`is_null` on anything but a `Ptr<T>`");
+            }
+        }
+        let t = self.fresh();
+        self.inst(&format!("{t} = icmp eq {} {}, 0", recv.ty.ir(), recv.v));
+        Ok(Val { v: t, ty: Ty::I1 })
     }
 
     /// A value that goes INTO a string that is built (an interpolated string used as a value): numbers, bool and
@@ -1084,6 +1192,9 @@ impl<'a> Emitter<'a> {
             }
             TypeKind::List(None) => unsupported(t.span, "a list type without an element type"),
             TypeKind::Optional(inner) => {
+                if self.is_ptr_type(inner) {
+                    return unsupported(t.span, "an optional pointer (a `Ptr<T>` may be NULL itself: test it with `is_null()`)");
+                }
                 if self.is_handle_type(inner) {
                     return unsupported(t.span, "an optional handle (`T?` on an extern type waits for the NULL niche of D22; a plain handle is never NULL)");
                 }
@@ -1122,6 +1233,10 @@ impl<'a> Emitter<'a> {
                 }
             }
             TypeKind::Named { path, args } => {
+                if self.is_ptr_type(t) {
+                    self.check_ptr_pointee(args[0])?;
+                    return Ok(self.handle_ty());
+                }
                 if !args.is_empty() {
                     return unsupported(t.span, "generic types");
                 }
@@ -1332,12 +1447,21 @@ impl<'a> Emitter<'a> {
                     | SemaType::Null
                     | SemaType::Var(_) => return Ok(()),
                     SemaType::Optional(inner) => {
+                        if self.sema_is_ptr(*inner, false) {
+                            return unsupported(e.span, "an optional pointer (a `Ptr<T>` may be NULL itself: test it with `is_null()`)");
+                        }
                         if self.sema_is_handle(*inner, false) {
                             return unsupported(e.span, "an optional handle (`T?` on an extern type waits for the NULL niche of D22; a plain handle is never NULL)");
                         }
                         id = *inner
                     }
                     SemaType::Unknown if own_type_is_authoritative => return Ok(()),
+                    SemaType::Ptr(inner) => {
+                        if !self.sema_ptr_pointee_ok(*inner) {
+                            return unsupported(e.span, "a pointer to this type (only integers, floats, `bool`, another pointer and an extern type so far: `as_ptr` on a list of strings, structs, enums or lists, and a pointer to any of those, wait for slice 3)");
+                        }
+                        return Ok(());
+                    }
                     SemaType::Function { is_fallible: false, .. } => return Ok(()),
                     SemaType::GcRef(inner) => id = *inner,
                     SemaType::ArenaRef { inner, .. } => id = *inner,
@@ -1496,7 +1620,7 @@ impl<'a> Emitter<'a> {
                 ty @ (Ty::I64 | Ty::I1 | Ty::Int(_) | Ty::F64 | Ty::F32) => Ok(ty),
                 _ => unsupported(
                     t.span,
-                    "this type in an extern signature (only integers, floats and `bool` so far; docs/FFI_DESIGN.md, slices 2 to 5)",
+                    "this type in an extern signature (only integers, floats, `bool`, extern types and `Ptr<T>` so far; docs/FFI_DESIGN.md, slices 2 to 5)",
                 ),
             },
         }
@@ -1722,7 +1846,7 @@ impl<'a> Emitter<'a> {
                 let want = match ty.map(|t| self.ty_of_type(t)) {
                     Some(Ok(w)) => Some(w),
                     // an annotation the emitter cannot lower matters for `List.new()` (its element type): say why
-                    Some(Err(err)) if ty.map_or(false, |t| matches!(t.kind, TypeKind::Optional(inner) if self.is_handle_type(inner))) => return Err(err),
+                    Some(Err(err)) if ty.map_or(false, |t| matches!(t.kind, TypeKind::Optional(inner) if self.is_handle_type(inner) || self.is_ptr_type(inner))) => return Err(err),
                     Some(Err(err)) if self.is_list_new_call(value) => return Err(err),
                     _ => None,
                 };
@@ -2154,6 +2278,13 @@ impl<'a> Emitter<'a> {
             ExprKind::As { expr: inner, ty } => {
                 let target = self.ty_of_type(ty)?;
                 let v = self.expr(inner)?;
+                let from_ptr = self.ctx.expr_types.get(&inner.span).map_or(false, |&id| self.sema_is_ptr(id, false));
+                if (from_ptr || self.is_ptr_type(ty)) && (v.ty == Ty::I1 || target == Ty::I1 || v.ty.is_float() || target.is_float()) {
+                    return unsupported(
+                        e.span,
+                        "a cast between a pointer and `bool` or a float (a pointer converts to the integers and to other pointers: `p as usize`, `n as Ptr<u8>`, `p as Ptr<u32>`; `!p.is_null()` tests for NULL)",
+                    );
+                }
                 let r = self.cast(&v, target, e.span)?;
                 if self.is_handle_type(ty) {
                     self.null_trap(&r.v, r.ty, "a handle that is not optional cannot be NULL (the integer cast to an extern type was 0)");
@@ -3473,11 +3604,37 @@ impl<'a> Emitter<'a> {
             "push" => self.list_push(e, callee, recv, elem, args),
             "pop" | "first" | "last" => self.list_take(e, callee, recv, elem, field, args),
             "contains" => self.list_contains(e, recv, elem, args),
+            "as_ptr" => self.list_as_ptr(e, callee, recv, elem, args),
             _ => unsupported(
                 callee.span,
-                format!("the method `{field}` on a list (only `len`, `is_empty`, `push`, `pop`, `first`, `last` and `contains` so far)"),
+                format!("the method `{field}` on a list (only `len`, `is_empty`, `push`, `pop`, `first`, `last`, `contains` and `as_ptr` so far)"),
             ),
         }
+    }
+
+    /// `xs.as_ptr()` (docs/FFI_DESIGN.md, D28 and D29): the address of the first element as a `Ptr<T>`, an unsigned integer
+    /// as wide as a pointer. The elements sit at their natural width, so a `List<u8>` gives a `uint8_t *` and a `List<f64>` a
+    /// `double *`; the length is `xs.len()`. A list that never held an element has no array yet, so its pointer is NULL.
+    /// The pointer does not keep the array alive and a `push` may move it. Only lists of numbers, `bool`, extern types and
+    /// pointers have a C layout: strings, structs, enums and lists hold Ubel objects, and a pointer to those waits for slice 3.
+    fn list_as_ptr(&mut self, e: &Expr, callee: &Expr, list: Val, elem: Ty, args: &[Arg]) -> R<Val> {
+        if !args.is_empty() {
+            return Err(CompileError::at(e.span, "wrong number of arguments"));
+        }
+        if !matches!(elem, Ty::I1 | Ty::I64 | Ty::Int(_) | Ty::F64 | Ty::F32) {
+            return unsupported(
+                callee.span,
+                "`as_ptr` on a list of strings, structs, enums or lists (a pointer to those waits for slice 3; numbers, `bool`, extern types and pointers have a C layout)",
+            );
+        }
+        let slot = self.fresh();
+        self.inst(&format!("{slot} = getelementptr inbounds %ubel.list, ptr {}, i32 0, i32 2", list.v));
+        let data = self.fresh();
+        self.inst(&format!("{data} = load ptr, ptr {slot}"));
+        let ty = self.handle_ty();
+        let t = self.fresh();
+        self.inst(&format!("{t} = ptrtoint ptr {data} to {}", ty.ir()));
+        Ok(Val { v: t, ty })
     }
 
     /// `xs.push(v)`: grow the array when it is full, then store at `len` and add one. The value is checked
@@ -3981,6 +4138,9 @@ impl<'a> Emitter<'a> {
         if let Ty::List(li) = recv.ty {
             return self.list_method(e, callee, recv, li, field, args);
         }
+        if field == "is_null" && recv.ty == self.handle_ty() {
+            return self.ptr_is_null(e, target, recv, args);
+        }
         if recv.ty != Ty::Str {
             return unsupported(callee.span, "calling anything but a named function");
         }
@@ -4108,6 +4268,7 @@ impl<'a> Emitter<'a> {
                 SemaType::Bool => return Some(Ty::I1),
                 SemaType::Void => return Some(Ty::Void),
                 SemaType::Str => return Some(Ty::Str),
+                SemaType::Ptr(inner) => return if self.sema_ptr_pointee_ok(*inner) { Some(self.handle_ty()) } else { None },
                 SemaType::GcRef(inner) => id = *inner,
                 SemaType::ArenaRef { inner, .. } => id = *inner,
                 SemaType::OwnedRef { mutable: false, inner } => id = *inner,

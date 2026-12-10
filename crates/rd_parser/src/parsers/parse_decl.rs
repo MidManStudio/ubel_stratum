@@ -416,6 +416,13 @@ impl<'ast, 'tok> Parser<'ast, 'tok> {
             K::Ushort => ("`ushort`", "`u16`"),
             K::Byte => ("`byte`", "`i8` or `u8`"),
             K::Ubyte => ("`ubyte`", "`u8`"),
+            // `Ptr<int>` is `int` in an extern signature: a pointer is checked through what it points to.
+            K::Named { args, .. } => {
+                for a in args.iter() {
+                    self.check_extern_type(a);
+                }
+                return;
+            }
             _ => return,
         };
         let hint = format!("write {}", write);
