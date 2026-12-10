@@ -1,0 +1,85 @@
+// tests/fixtures/ok_waits_isolated.ubl
+// `Condvar`, `Semaphore` and `Barrier` (AS5d), on their own. A `Semaphore` counts permits: `acquire()`
+// takes one and waits while there is none, `release()` gives one back (and may take the count above
+// where it started), `try_acquire()` never waits and `available()` looks at the count. A `Barrier`
+// made for `n` tasks holds each task at `wait()` until `n` have arrived, gives `true` to the last one
+// and is ready for the next round. A `Condvar` lets a task that holds a `Mutex` guard wait for a
+// change: `cv.wait(g)` lets the mutex go, waits, takes it again and refreshes the guard, and
+// `cv.notify_one()` and `cv.notify_all()` release waiters. None of the three takes a type argument.
+// The main task is one of the parties wherever a task waits, so the program finishes at any worker
+// count.
+// Expected: sema OK, interpret OK.
+
+async fn giver(s: Semaphore) Task<int> {
+    s.release()
+    return 1
+}
+
+async fn meet(b: Barrier) Task<int> {
+    if b.wait() {
+        return 1
+    }
+    return 0
+}
+
+async fn publish(m: Mutex<int>, cv: Condvar) Task<int> {
+    using let g = m.lock() {
+        *g = 42
+    }
+    cv.notify_all()
+    return 1
+}
+
+fn wait_for_value(cv: Condvar, g: MutexGuard<int>) void {
+    while *g == 0 {
+        cv.wait(g)
+    }
+}
+
+fn main() void {
+    // A semaphore counts permits.
+    let s: Semaphore = Semaphore.new(2)
+    assert(s.available() == 2, "it starts with the count it was made with")
+    s.acquire()
+    assert(s.available() == 1, "acquire takes one")
+    assert(s.try_acquire(), "try_acquire takes one when there is one")
+    assert(!s.try_acquire(), "and says no, without waiting, when there is none")
+    s.release()
+    s.release()
+    s.release()
+    assert(s.available() == 3, "release may take the count above where it started")
+
+    // An acquire waits for a permit that another task releases.
+    let none = Semaphore.new(0)
+    let t1 = Task.spawn(giver(none))
+    none.acquire()
+    assert(t1.join() == 1, "the task gave the permit that main waited for")
+    assert(none.available() == 0, "and main took it")
+
+    // A barrier for two: main and one task. Exactly one of them is the last to arrive.
+    let b: Barrier = Barrier.new(2)
+    let t2 = Task.spawn(meet(b))
+    let mine = b.wait()
+    let theirs = t2.join()
+    assert((mine && theirs == 0) || (!mine && theirs == 1), "one leader per round")
+    let again = Task.spawn(meet(b))
+    let mine2 = b.wait()
+    assert((mine2 && again.join() == 0) || (!mine2 && again.join() == 1), "and the barrier is ready for the next round")
+    let solo = Barrier.new(1)
+    assert(solo.wait(), "a barrier for one task never waits and always leads")
+
+    // A condition variable: wait in a loop until what was needed has happened.
+    let m = Mutex.new(0)
+    let cv: Condvar = Condvar.new()
+    let t3 = Task.spawn(publish(m, cv))
+    using let g = m.lock() {
+        wait_for_value(cv, g)
+        assert(*g == 42, "the guard shows what the other task put in")
+    }
+    assert(t3.join() == 1, "the publisher finished")
+    cv.notify_one()
+    cv.notify_all()
+    println(cv)
+    println(s)
+    println(solo)
+}

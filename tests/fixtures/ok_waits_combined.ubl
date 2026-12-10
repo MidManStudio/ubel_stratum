@@ -1,0 +1,114 @@
+// tests/fixtures/ok_waits_combined.ubl
+// `Condvar`, `Semaphore` and `Barrier` beside the features around them. A consumer task waits on a
+// `Condvar` for items that main puts into a `Mutex` list. Three tasks share a `Semaphore` of two
+// permits and report on a `Channel` how many were inside at once, counted with an `Atomic`. A
+// `Barrier` for main and one task keeps two phases of work apart, and all three types are fields of
+// a struct that is `Send`, so it goes to a task as one value. No task waits for another task, only
+// for main, so the program finishes at any worker count.
+// Expected: sema OK, interpret OK.
+
+struct Gate {
+    cv: Condvar,
+    slots: Semaphore,
+    sync: Barrier,
+}
+
+impl Send for Gate {
+}
+
+async fn consumer(m: Mutex<List<int>>, cv: Condvar, want: int) Task<int> {
+    let mut sum = 0
+    let mut taken = 0
+    while taken < want {
+        using let g = m.lock() {
+            while g.len() == 0 {
+                cv.wait(g)
+            }
+            sum += g.pop()
+            taken += 1
+        }
+    }
+    return sum
+}
+
+async fn limited(s: Semaphore, inside: Atomic<int>, most: Atomic<int>, report: Channel<int>) Task<int> {
+    let mut i = 0
+    while i < 10 {
+        s.acquire()
+        let now = inside.fetch_add(1) + 1
+        most.fetch_max(now)
+        inside.fetch_sub(1)
+        s.release()
+        i += 1
+    }
+    report.send(1)
+    return 1
+}
+
+async fn phased(g: Gate, log: Mutex<List<int>>) Task<int> {
+    using let l = log.lock() {
+        l.push(1)
+    }
+    g.sync.wait()
+    using let l2 = log.lock() {
+        l2.push(2)
+    }
+    g.sync.wait()
+    g.slots.release()
+    g.cv.notify_all()
+    return 1
+}
+
+fn main() void {
+    // A consumer waits on a condition variable for the items main puts in.
+    let items = Mutex.new(List.new())
+    let cv = Condvar.new()
+    let c = Task.spawn(consumer(items, cv, 4))
+    for i in 1 ..= 4 {
+        using let g = items.lock() {
+            g.push(i * 10)
+        }
+        cv.notify_one()
+    }
+    assert(c.join() == 100, "the consumer took every item once")
+
+    // A semaphore of two permits never has more than two tasks inside.
+    let s = Semaphore.new(2)
+    let inside = Atomic.new(0)
+    let most = Atomic.new(0)
+    let report: Channel<int> = Channel.new()
+    let a = Task.spawn(limited(s, inside, most, report))
+    let b = Task.spawn(limited(s, inside, most, report))
+    let d = Task.spawn(limited(s, inside, most, report))
+    assert(a.join() + b.join() + d.join() == 3, "all three finished")
+    assert(most.load() <= 2, "never more than the two permits")
+    assert(s.available() == 2, "every permit came back")
+    report.close()
+    let mut reports = 0
+    while true {
+        let r = report.recv()
+        if r == null {
+            break
+        }
+        reports += 1
+    }
+    assert(reports == 3, "each task reported once")
+
+    // Two phases kept apart by a barrier for main and one task, all three types in one struct.
+    let gate = Gate { cv = Condvar.new(), slots = Semaphore.new(0), sync = Barrier.new(2) }
+    let log = Mutex.new(List.new())
+    let t = Task.spawn(phased(gate, log))
+    using let l = log.lock() {
+        l.push(1)
+    }
+    gate.sync.wait()
+    using let l2 = log.lock() {
+        l2.push(2)
+    }
+    gate.sync.wait()
+    gate.slots.acquire()
+    assert(t.join() == 1, "the task finished its phases")
+    using let seen = log.lock() {
+        assert(seen.len() == 4, "both of us logged both phases")
+    }
+}

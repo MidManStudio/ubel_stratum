@@ -3,9 +3,9 @@
 //!
 //! A program holds one as `Value::Sync(Arc<SyncObject>)`. The handle is shared, not copied: a clone,
 //! or a send to a task, reaches the same object, because a copy of a lock or a counter would not
-//! be the lock or the counter. AS5a has `Atomic`, AS5b has `Mutex` and `RwLock` and AS5c has
-//! `Channel`; `Condvar`, `Semaphore` and `Barrier` follow in the later slices of AS5 as further
-//! variants of `SyncObject`.
+//! be the lock or the counter. AS5a has `Atomic`, AS5b has `Mutex` and `RwLock`, AS5c has
+//! `Channel` and AS5d has `Condvar`, `Semaphore` and `Barrier`, each a further variant of
+//! `SyncObject`.
 //!
 //! # `Atomic`
 //!
@@ -19,8 +19,11 @@
 use std::fmt;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use super::barrier::BarrierCell;
 use super::channel::ChannelCell;
+use super::condvar::CondvarCell;
 use super::lock::LockCell;
+use super::semaphore::SemaphoreCell;
 use super::value::Value;
 
 /// The width and signedness of what an `Atomic` holds.
@@ -224,6 +227,12 @@ pub enum SyncObject {
     RwLock(LockCell),
     /// `Channel<T>` (AS5c): a queue that tasks send values into and receive values from.
     Channel(ChannelCell),
+    /// `Condvar` (AS5d): the queue of tasks that wait for a change under a `Mutex`.
+    Condvar(CondvarCell),
+    /// `Semaphore` (AS5d): a count of permits that tasks acquire and release.
+    Semaphore(SemaphoreCell),
+    /// `Barrier` (AS5d): holds each task until a number of them have arrived, then lets them go.
+    Barrier(BarrierCell),
 }
 
 impl SyncObject {
@@ -234,6 +243,9 @@ impl SyncObject {
             SyncObject::Mutex(_)  => "Mutex",
             SyncObject::RwLock(_) => "RwLock",
             SyncObject::Channel(_) => "Channel",
+            SyncObject::Condvar(_) => "Condvar",
+            SyncObject::Semaphore(_) => "Semaphore",
+            SyncObject::Barrier(_) => "Barrier",
         }
     }
 
@@ -241,11 +253,15 @@ impl SyncObject {
     pub fn lock_cell(&self) -> Option<&LockCell> {
         match self {
             SyncObject::Mutex(l) | SyncObject::RwLock(l) => Some(l),
-            SyncObject::Atomic(_) | SyncObject::Channel(_) => None,
+            SyncObject::Atomic(_)
+            | SyncObject::Channel(_)
+            | SyncObject::Condvar(_)
+            | SyncObject::Semaphore(_)
+            | SyncObject::Barrier(_) => None,
         }
     }
 
-    /// How a print shows it: `Atomic(5)`, `Mutex(5)`. A lock shows the contents as the last guard that
+    /// How a print shows it: `Atomic(5)`, `Mutex(5)`, `Semaphore(2 available)`. A lock shows the contents as the last guard that
     /// changed them left them, and never waits for the lock.
     pub fn describe(&self) -> String {
         match self {
@@ -254,6 +270,9 @@ impl SyncObject {
             SyncObject::Channel(c) => {
                 format!("Channel({} queued{})", c.len(), if c.is_closed() { ", closed" } else { "" })
             }
+            SyncObject::Condvar(c) => format!("Condvar({} waiting)", c.waiting()),
+            SyncObject::Semaphore(s) => format!("Semaphore({} available)", s.available()),
+            SyncObject::Barrier(b) => format!("Barrier({} of {} waiting)", b.waiting(), b.parties()),
         }
     }
 }
@@ -265,6 +284,9 @@ impl fmt::Debug for SyncObject {
             SyncObject::Atomic(c) => write!(f, "Atomic<{}>", c.kind().name()),
             SyncObject::Mutex(l) | SyncObject::RwLock(l) => write!(f, "{}", l.kind().name()),
             SyncObject::Channel(_) => write!(f, "Channel"),
+            SyncObject::Condvar(_) => write!(f, "Condvar"),
+            SyncObject::Semaphore(_) => write!(f, "Semaphore"),
+            SyncObject::Barrier(_) => write!(f, "Barrier"),
         }
     }
 }

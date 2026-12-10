@@ -15,6 +15,11 @@
 //! discards the changes instead, and there is no poisoning. A read guard never writes, and a write
 //! through one is refused by the type checker and, for a program that got past it, here.
 //!
+//! `cv.wait(g)` (`Condvar`, AS5d) lets the lock go for as long as the task waits and takes it again
+//! before it returns, so the guard has to be refreshed: what other tasks put in while the lock was
+//! free is what the guard shows afterwards. The guard stays the same value throughout, so every
+//! handle to it sees the new contents.
+//!
 //! A guard that is dropped without ever ending (the `using` that held it was left in a way that
 //! skipped it) lets the lock go when its last copy is dropped, and discards what it changed, so a
 //! lock is never held for good by a guard nobody can reach.
@@ -24,6 +29,7 @@ use std::fmt;
 use std::rc::Rc;
 use std::sync::Arc;
 
+use super::condvar::CondvarCell;
 use super::lock::{GuardMode, LockCell, LockKind};
 use super::sync_prim::SyncObject;
 use super::value::Value;
@@ -115,6 +121,39 @@ impl GuardCell {
         };
         cell.release(self.mode);
         stored
+    }
+}
+
+impl GuardCell {
+    /// `cv.wait(g)`: put the copy back, let the lock go, wait through the executor until `cv` releases
+    /// this task, take the lock again, and refresh the copy from the contents as they are now.
+    ///
+    /// Only a `MutexGuard` can wait: the lock of a read or write guard of a `RwLock` is not one that a
+    /// condition is kept under. When the copy cannot be put back, nothing has changed: the guard still
+    /// holds the lock and the program carries on as with any other failed call.
+    pub fn wait_on(&self, cv: &CondvarCell, declared_functions: usize) -> Result<(), String> {
+        if self.mode != GuardMode::Exclusive {
+            return Err(format!("a `Condvar` waits with a `MutexGuard`, got a `{}`", self.type_name()));
+        }
+        let copy = self.contents.borrow().clone().ok_or_else(|| self.ended())?;
+        let cell = self.lock_cell();
+        cell.store(&copy, declared_functions).map_err(|e| {
+            format!(
+                "{}: the changes were not kept",
+                e.replace("cannot be sent to another task", &format!("cannot be kept in a `{}`", cell.kind().name()))
+            )
+        })?;
+        // The ticket is taken while the lock is held, so a notification sent the moment the lock is
+        // free is not missed.
+        let ticket = cv.register();
+        // Between letting the lock go and taking it again the guard holds nothing, so that a drop in
+        // that time lets nothing go twice.
+        *self.contents.borrow_mut() = None;
+        cell.release(self.mode);
+        cv.park(ticket);
+        cell.acquire(self.mode)?;
+        *self.contents.borrow_mut() = Some(cell.load());
+        Ok(())
     }
 }
 
@@ -242,6 +281,146 @@ mod tests {
         }
         assert_eq!(as_int(m.lock_cell().unwrap().load()), 1);
         assert!(GuardCell::acquire(&m, GuardMode::Exclusive).is_ok());
+    }
+
+    use crate::interpreter::executor::{DefaultExecutor, Executor};
+    use crate::interpreter::park;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::time::Duration;
+
+    #[test]
+    fn a_wait_puts_the_copy_back_lets_the_lock_go_and_refreshes_the_guard() {
+        let exec: Arc<dyn Executor> = Arc::new(DefaultExecutor::new());
+        let m = mutex(Value::Int(0));
+        let cv = Arc::new(CondvarCell::new());
+        let holding = Arc::new(AtomicBool::new(false));
+        let waiter = {
+            let (exec, m, cv, holding) = (exec.clone(), m.clone(), cv.clone(), holding.clone());
+            std::thread::spawn(move || {
+                park::attach(exec);
+                let g = GuardCell::acquire(&m, GuardMode::Exclusive).unwrap();
+                g.assign(Value::Int(1)).unwrap();
+                holding.store(true, Ordering::SeqCst);
+                g.wait_on(&cv, 0).unwrap();
+                // What the other task put in while the lock was free.
+                let seen = as_int(g.value().unwrap());
+                g.release(false, 0).unwrap();
+                park::detach();
+                seen
+            })
+        };
+        park::attach(exec);
+        while !holding.load(Ordering::SeqCst) { std::thread::yield_now(); }
+        // This blocks until the waiter lets the lock go inside `wait_on`.
+        let g = GuardCell::acquire(&m, GuardMode::Exclusive).unwrap();
+        assert_eq!(as_int(g.value().unwrap()), 1, "the waiter's change was put back before it waited");
+        g.assign(Value::Int(2)).unwrap();
+        g.release(false, 0).unwrap();
+        cv.notify_one();
+        park::detach();
+        assert_eq!(waiter.join().unwrap(), 2, "the guard shows what the other task left");
+        assert_eq!(as_int(m.lock_cell().unwrap().load()), 2);
+    }
+
+    #[test]
+    fn a_wait_does_not_return_until_it_is_notified() {
+        let exec: Arc<dyn Executor> = Arc::new(DefaultExecutor::new());
+        let m = mutex(Value::Int(0));
+        let cv = Arc::new(CondvarCell::new());
+        let waiter = {
+            let (exec, m, cv) = (exec.clone(), m.clone(), cv.clone());
+            std::thread::spawn(move || {
+                park::attach(exec);
+                let g = GuardCell::acquire(&m, GuardMode::Exclusive).unwrap();
+                g.wait_on(&cv, 0).unwrap();
+                g.release(false, 0).unwrap();
+                park::detach();
+            })
+        };
+        std::thread::sleep(Duration::from_millis(80));
+        assert!(!waiter.is_finished(), "nobody notified");
+        assert!(GuardCell::acquire(&m, GuardMode::Exclusive).is_ok(), "the lock is free while the task waits");
+        park::attach(exec);
+        cv.notify_all();
+        park::detach();
+        waiter.join().unwrap();
+    }
+
+    #[test]
+    fn after_a_wait_the_lock_is_held_again_until_the_guard_ends() {
+        let exec: Arc<dyn Executor> = Arc::new(DefaultExecutor::new());
+        let m = mutex(Value::Int(0));
+        let cv = Arc::new(CondvarCell::new());
+        let holding = Arc::new(AtomicBool::new(false));
+        let resumed = Arc::new(AtomicBool::new(false));
+        let ended = Arc::new(AtomicBool::new(false));
+        let waiter = {
+            let (exec, m, cv) = (exec.clone(), m.clone(), cv.clone());
+            let (holding, resumed, ended) = (holding.clone(), resumed.clone(), ended.clone());
+            std::thread::spawn(move || {
+                park::attach(exec);
+                let g = GuardCell::acquire(&m, GuardMode::Exclusive).unwrap();
+                holding.store(true, Ordering::SeqCst);
+                g.wait_on(&cv, 0).unwrap();
+                resumed.store(true, Ordering::SeqCst);
+                // Keep the lock for a while: nobody else may take it before the guard ends.
+                std::thread::sleep(Duration::from_millis(80));
+                ended.store(true, Ordering::SeqCst);
+                g.release(false, 0).unwrap();
+                park::detach();
+            })
+        };
+        park::attach(exec);
+        while !holding.load(Ordering::SeqCst) { std::thread::yield_now(); }
+        // Blocks until the waiter lets the lock go, which is after it took its ticket.
+        let first = GuardCell::acquire(&m, GuardMode::Exclusive).unwrap();
+        first.release(false, 0).unwrap();
+        cv.notify_one();
+        while !resumed.load(Ordering::SeqCst) { std::thread::yield_now(); }
+        let second = GuardCell::acquire(&m, GuardMode::Exclusive).unwrap();
+        assert!(ended.load(Ordering::SeqCst), "the lock was taken again by the waiter and kept until its guard ended");
+        second.release(false, 0).unwrap();
+        park::detach();
+        waiter.join().unwrap();
+    }
+
+    #[test]
+    fn only_a_mutex_guard_can_wait_and_a_read_or_write_guard_keeps_its_lock() {
+        let rw = rwlock(Value::Int(3));
+        let cv = CondvarCell::new();
+        let w = GuardCell::acquire(&rw, GuardMode::Write).unwrap();
+        let err = w.wait_on(&cv, 0).unwrap_err();
+        assert!(err.contains("waits with a `MutexGuard`"), "{err}");
+        assert!(err.contains("RwLockWriteGuard"), "{err}");
+        assert_eq!(cv.waiting(), 0, "it did not join the queue");
+        w.release(false, 0).unwrap();
+        let r = GuardCell::acquire(&rw, GuardMode::Read).unwrap();
+        assert!(r.wait_on(&cv, 0).unwrap_err().contains("RwLockReadGuard"));
+    }
+
+    #[test]
+    fn a_guard_that_has_ended_cannot_wait() {
+        let m = mutex(Value::Int(1));
+        let cv = CondvarCell::new();
+        let g = GuardCell::acquire(&m, GuardMode::Exclusive).unwrap();
+        g.release(false, 0).unwrap();
+        assert!(g.wait_on(&cv, 0).unwrap_err().contains("has ended"));
+        assert_eq!(cv.waiting(), 0);
+    }
+
+    #[test]
+    fn a_wait_whose_copy_cannot_be_kept_fails_and_the_guard_still_holds_the_lock() {
+        let m = mutex(Value::Int(1));
+        let cv = CondvarCell::new();
+        let g = GuardCell::acquire(&m, GuardMode::Exclusive).unwrap();
+        g.assign(Value::Function(8)).unwrap();
+        let err = g.wait_on(&cv, 0).unwrap_err();
+        assert!(err.contains("cannot be kept in a `Mutex`"), "{err}");
+        assert_eq!(cv.waiting(), 0, "it did not join the queue");
+        // Still held: the guard ends in the usual way, and only then is the lock free.
+        g.release(true, 0).unwrap();
+        assert!(GuardCell::acquire(&m, GuardMode::Exclusive).is_ok());
+        assert_eq!(as_int(m.lock_cell().unwrap().load()), 1);
     }
 
     #[test]

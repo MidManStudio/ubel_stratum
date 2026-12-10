@@ -1,0 +1,53 @@
+// tests/fixtures/err_waits_isolated.ubl
+// `Condvar`, `Semaphore` and `Barrier` (AS5d) used wrongly. A `Condvar` waits with a `MutexGuard` and
+// nothing else (a number, a `RwLock` write guard and a read guard are mismatches). The counts of
+// `Semaphore.new(n)` and `Barrier.new(n)` are `int`. Each method has its argument count, a method
+// that does not exist is reported, and none of the three types takes a type argument. These reuse
+// the codes that already existed: AS5d adds no diagnostic.
+// Expected: sema FAIL (TypeMismatch TYPE-101 seven times, ArgumentCountMismatch TYPE-102 thirteen
+// times, NoSuchMethod TYPE-104 three times, GenericArgCountMismatch TYPE-108 three times).
+
+fn waits(rw: RwLock<int>) void {
+    let cv = Condvar.new()
+    cv.wait(5)
+    using let w = rw.write() {
+        cv.wait(w)
+    }
+    using let r = rw.read() {
+        cv.wait(r)
+    }
+    cv.wait()
+    cv.notify_one(1)
+    cv.notify_all(1)
+    cv.nope()
+    Condvar.new(1)
+}
+
+fn semaphores() void {
+    let s = Semaphore.new("two")
+    let t = Semaphore.new()
+    let u = Semaphore.new(1, 2)
+    let v = Semaphore.new(1)
+    v.acquire(1)
+    v.release(1)
+    v.try_acquire(1)
+    v.available(1)
+    v.nope()
+    let n: bool = v.available()
+}
+
+fn barriers() void {
+    let a = Barrier.new(true)
+    let b = Barrier.new()
+    let c = Barrier.new(1, 2)
+    let d = Barrier.new(2)
+    d.wait(1)
+    d.nope()
+    let e: int = d.wait()
+}
+
+fn types(x: Condvar<int>, y: Semaphore<int>, z: Barrier<int, int>) void {
+}
+
+fn main() void {
+}

@@ -1,0 +1,62 @@
+// tests/fixtures/err_waits_combined.ubl
+// The three types beside the other rules about locks and what can leave a task. A `Condvar`, a
+// `Semaphore` and a `Barrier` are `Send` and go to a task without a word. A guard does not: handed to
+// a task it is `TYPE-147`. A `Condvar` waits with a `MutexGuard` only, so a `RwLock` guard is
+// `TYPE-101`. A write through a read guard is `TYPE-153`, a guard that is not bound by `using` is
+// `TYPE-152`, a struct that is not `Send` in a lock is `TYPE-151`, and an `await` under a guard is
+// `TYPE-154`: six different mistakes, six errors.
+// Expected: sema FAIL (TaskNotSend TYPE-147 once, TypeMismatch TYPE-101 once, LockNotSend TYPE-151
+// once, GuardNotInUsing TYPE-152 once, WriteThroughReadGuard TYPE-153 once, GuardAcrossAwait
+// TYPE-154 once).
+
+struct Counter {
+    n: int,
+}
+
+impl Send for Counter {
+}
+
+struct Plain {
+    n: int,
+}
+
+async fn take_guard(g: MutexGuard<Counter>) Task<int> {
+    return 1
+}
+
+async fn take_all(cv: Condvar, s: Semaphore, b: Barrier) Task<int> {
+    return 1
+}
+
+async fn fetch() Task<int> {
+    return 1
+}
+
+fn fine(cv: Condvar, s: Semaphore, b: Barrier) void {
+    let t = Task.spawn(take_all(cv, s, b))
+}
+
+fn mistakes(m: Mutex<Counter>, rw: RwLock<Counter>, cv: Condvar, p: Plain) void {
+    using let g = m.lock() {
+        let t = Task.spawn(take_guard(g))
+    }
+    using let w = rw.write() {
+        cv.wait(w)
+    }
+    let lost = Mutex.new(p)
+    let leaked = m.lock()
+    using let r = rw.read() {
+        r.n = 5
+    }
+}
+
+async fn across(m: Mutex<Counter>, cv: Condvar) Task<int> {
+    using let g = m.lock() {
+        cv.wait(g)
+        let x = await fetch()
+    }
+    return 1
+}
+
+fn main() void {
+}

@@ -11,6 +11,14 @@
 //! `is_closed()` look at it. `send` on a full channel and `recv` on an empty one wait through the
 //! executor.
 //!
+//! `Condvar.new()` makes a condition variable. `cv.wait(g)` takes a `MutexGuard`: it puts the guard's
+//! copy back, lets the mutex go, waits through the executor until `cv.notify_one()` or
+//! `cv.notify_all()` releases it, takes the mutex again and refreshes the guard. `Semaphore.new(n)`
+//! makes a counting semaphore with `n` permits: `acquire()` takes one and waits while there is none,
+//! `release()` puts one back, `try_acquire()` is `acquire` that never waits and `available()` looks
+//! at the count. `Barrier.new(n)` makes a reusable barrier for `n` tasks: `wait()` holds a task until
+//! `n` have called it and gives `true` to the last one.
+//!
 //! `Atomic.new(v)` makes an atomic; its methods are called on the handle: `load`, `store`, `swap`,
 //! `compare_exchange` and the `fetch_*` family. Each takes an optional last argument, a
 //! `MemoryOrder`. The interpreter runs every ordering as `SeqCst`, which satisfies all of them, but
@@ -19,10 +27,13 @@
 
 use std::sync::Arc;
 
+use crate::interpreter::barrier::BarrierCell;
 use crate::interpreter::channel::ChannelCell;
+use crate::interpreter::condvar::CondvarCell;
 use crate::interpreter::eval::Interpreter;
 use crate::interpreter::guard::GuardCell;
 use crate::interpreter::lock::{GuardMode, LockCell, LockKind};
+use crate::interpreter::semaphore::SemaphoreCell;
 use crate::interpreter::sync_prim::{AtomicCell, AtomicOp, SyncObject};
 use crate::interpreter::value::{EvalResult, Signal, Value};
 
@@ -76,6 +87,18 @@ impl<'ast> Interpreter<'ast> {
                 Err(panic(format!("`Channel.bounded` takes an int capacity, got {}", other.type_name())))
             }
             ("Channel", "bounded", _) => Err(panic("`Channel.bounded` takes one argument, the capacity".to_string())),
+            ("Condvar", "new", []) => Ok(Value::Sync(Arc::new(SyncObject::Condvar(CondvarCell::new())))),
+            ("Condvar", "new", _) => Err(panic("`Condvar.new` takes no arguments".to_string())),
+            ("Semaphore", "new", [Value::Int(n)]) => SemaphoreCell::new(*n)
+                .map(|c| Value::Sync(Arc::new(SyncObject::Semaphore(c))))
+                .map_err(panic),
+            ("Barrier", "new", [Value::Int(n)]) => BarrierCell::new(*n)
+                .map(|c| Value::Sync(Arc::new(SyncObject::Barrier(c))))
+                .map_err(panic),
+            ("Semaphore" | "Barrier", "new", [other]) => {
+                Err(panic(format!("`{namespace}.new` takes an int count, got {}", other.type_name())))
+            }
+            ("Semaphore" | "Barrier", "new", _) => Err(panic(format!("`{namespace}.new` takes one argument, the count"))),
             ("Atomic" | "Mutex" | "RwLock", "new", _) => Err(panic(format!("`{namespace}.new` takes one argument"))),
             _ => Err(panic(format!("'{namespace}' has no member '{name}'"))),
         }
@@ -88,7 +111,77 @@ impl<'ast> Interpreter<'ast> {
             SyncObject::Mutex(_)  => lock_method(obj, LockKind::Mutex, name, args),
             SyncObject::RwLock(_) => lock_method(obj, LockKind::RwLock, name, args),
             SyncObject::Channel(cell) => channel_method(cell, self.declared_functions, name, args),
+            SyncObject::Condvar(cell) => condvar_method(cell, self.declared_functions, name, args),
+            SyncObject::Semaphore(cell) => semaphore_method(cell, name, args),
+            SyncObject::Barrier(cell) => barrier_method(cell, name, args),
         }
+    }
+}
+
+/// The number of arguments a method takes, or a panic that names the method.
+fn expect_args(name: &str, args: &[Value], needed: usize) -> Result<(), Signal> {
+    if args.len() == needed {
+        return Ok(());
+    }
+    Err(panic(format!("`{name}` takes {needed} argument{}", if needed == 1 { "" } else { "s" })))
+}
+
+/// A method called on a condition variable.
+fn condvar_method(cell: &CondvarCell, declared_functions: usize, name: &str, args: &[Value]) -> EvalResult {
+    match name {
+        "wait" => {
+            expect_args(name, args, 1)?;
+            match &args[0] {
+                Value::Guard(g) => g.wait_on(cell, declared_functions).map(|_| Value::Void).map_err(panic),
+                other => Err(panic(format!("`wait` takes a `MutexGuard`, got {}", other.type_name()))),
+            }
+        }
+        "notify_one" => {
+            expect_args(name, args, 0)?;
+            cell.notify_one();
+            Ok(Value::Void)
+        }
+        "notify_all" => {
+            expect_args(name, args, 0)?;
+            cell.notify_all();
+            Ok(Value::Void)
+        }
+        _ => Err(panic(format!("no method '{name}' on Condvar"))),
+    }
+}
+
+/// A method called on a semaphore.
+fn semaphore_method(cell: &SemaphoreCell, name: &str, args: &[Value]) -> EvalResult {
+    match name {
+        "acquire" => {
+            expect_args(name, args, 0)?;
+            cell.acquire();
+            Ok(Value::Void)
+        }
+        "release" => {
+            expect_args(name, args, 0)?;
+            cell.release().map(|_| Value::Void).map_err(panic)
+        }
+        "try_acquire" => {
+            expect_args(name, args, 0)?;
+            Ok(Value::Bool(cell.try_acquire()))
+        }
+        "available" => {
+            expect_args(name, args, 0)?;
+            Ok(Value::Int(cell.available()))
+        }
+        _ => Err(panic(format!("no method '{name}' on Semaphore"))),
+    }
+}
+
+/// A method called on a barrier.
+fn barrier_method(cell: &BarrierCell, name: &str, args: &[Value]) -> EvalResult {
+    match name {
+        "wait" => {
+            expect_args(name, args, 0)?;
+            Ok(Value::Bool(cell.wait()))
+        }
+        _ => Err(panic(format!("no method '{name}' on Barrier"))),
     }
 }
 
