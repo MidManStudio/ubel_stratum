@@ -4,6 +4,7 @@ pub mod token;
 pub mod keywords;
 pub mod logos_lexer;
 pub mod string_parser;
+pub mod cstring_parser;
 pub mod comment_parser;
 
 pub use token::{Token, TokenType, Span, InterpolationPart, IntSuffix};

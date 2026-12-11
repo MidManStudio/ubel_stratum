@@ -521,6 +521,8 @@ fn eval_literal<'ast>(interp: &mut Interpreter<'ast>, lit: &Literal<'ast>) -> Ev
         Literal::Null      => Ok(Value::Null),
 
         Literal::Str(s)        => Ok(Value::str_from(*s)),
+        // A raw pointer exists only in a native build (docs/FFI_DESIGN.md, slice 2b-1).
+        Literal::CStr(_)       => Err(Signal::Panic("a c-string literal is a raw pointer, which exists only in a native build: use ubel build".into())),
         Literal::VerbatimStr(s) => Ok(Value::str_from(*s)),
 
         // Interpolation holes are fully parsed Expr nodes by the time the

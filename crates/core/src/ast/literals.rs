@@ -125,6 +125,8 @@ pub enum Literal<'ast> {
     Double(f64),
     /// Plain string: `"hello\nworld"`
     Str(&'ast str),
+    /// C string: `c"hello"` (docs/FFI_DESIGN.md, slice 2b-1). A static, NUL-terminated `Ptr<u8>`; the text is held without the NUL.
+    CStr(&'ast str),
     /// Interpolated string: `$"Hello, {name}!"`
     InterpolatedStr(&'ast [InterpolationPart<'ast>]),
     /// Verbatim string (no escapes, `""` to embed a quote): `@"C:\path"`

@@ -213,6 +213,7 @@ fn parse_prefix<'ast, 'tok>(p: &mut Parser<'ast, 'tok>) -> Option<&'ast Expr<'as
         TokenType::FloatLit(f)  => { p.cursor.advance(); Some(p.alloc(Expr { kind: ExprKind::Lit(Literal::Float(f)),  span: lo })) }
         TokenType::DoubleLit(d) => { p.cursor.advance(); Some(p.alloc(Expr { kind: ExprKind::Lit(Literal::Double(d)), span: lo })) }
         TokenType::StringLit(s) => { let s = p.intern(&s); p.cursor.advance(); Some(p.alloc(Expr { kind: ExprKind::Lit(Literal::Str(s)), span: lo })) }
+        TokenType::CStringLit(s) => { let s = p.intern(&s); p.cursor.advance(); Some(p.alloc(Expr { kind: ExprKind::Lit(Literal::CStr(s)), span: lo })) }
         TokenType::VerbatimString(s) => { let s = p.intern(&s); p.cursor.advance(); Some(p.alloc(Expr { kind: ExprKind::Lit(Literal::VerbatimStr(s)), span: lo })) }
         TokenType::CharLit(c)   => { p.cursor.advance(); Some(p.alloc(Expr { kind: ExprKind::Lit(Literal::Char(c)),   span: lo })) }
         TokenType::True         => { p.cursor.advance(); Some(p.alloc(Expr { kind: ExprKind::Lit(Literal::Bool(true)),  span: lo })) }

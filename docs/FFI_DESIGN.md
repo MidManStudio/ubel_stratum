@@ -69,6 +69,7 @@ extern_type = attrs [ "pub" ] "extern" "type" name
 | D27 | The engine demo (chat 13): it lives in this repository (one tarball, the workflow checks the engine out), and it declares the engine's system libraries itself with `@link`, the script checking that list against rustc | step 6 (built, provisional) |
 | D28 | C pointers (chat 13): written `Ptr<T>`, a type of its own; made by `List<T>.as_ptr()`, a real builtin with methods; any `Ptr<T>` may be NULL, raw C style (`is_null()`, `0 as Ptr<T>`), no traps | slice 2a (2a-1 and 2a-2 built, provisional) |
 | D29 | Pointees and pointer casts (chat 13, decided 2026-12-09): a `Ptr<T>` may point to a number, a `bool`, another pointer or a handle, and any pointer type may be cast to any other, C style; a struct, an enum, a string, a list, an optional or a function type is refused as a pointee until slice 3 | slice 2a-2 (built in chat 14, provisional) |
+| D30 | C strings, Rust's way (chat 14, decided 2026-12-10 after asking how Rust does it): a `c"..."` literal first, a static NUL-terminated `Ptr<u8>`, then an explicit copy `s.to_cstr()` for a string made at run time; a Ubel string is not made NUL-terminated | slice 2b-1 (the literal, built in chat 14, provisional) and 2b-2 (the copy, not started) |
 
 ### D13. The form of the keyword
 Alternatives: a block `extern { fn ... }` (Rust and Go style, could later take a library name), or both.
@@ -235,12 +236,13 @@ Each step is applied before the next is started, and each is verified on a fresh
 | 7a | Slice 2a-1 (D28): `Ptr<T>`, a raw C pointer, in sema: the type, `List<T>.as_ptr()`, `is_null()`, the interpreter's message, `ptr_type.rs` | **delivered in chat 13** |
 | 7b | Slice 2a-2 (D28, D29): the emitter lowers `Ptr<T>` (extern signatures, `as_ptr`, `is_null`, pointer casts; printing, an optional pointer and a pointer to a struct, string, list or `void` refused), the `ffi_06_buffers` example with a C file, three `u_ptr_` refusals, `ptr_native.rs` | **delivered in chat 14** |
 | 7b2 | The engine demo grows the two-call `children` listing (a parent and three children, `set_parent`, `children` with a NULL buffer, then a `List<u64>` of the size it returned), and `parent` through an out-pointer | **delivered in chat 14** (section 23): passes against the real engine in the sandbox; the workflow has not run it yet |
-| 7c | Slice 2b: C strings (a Ubel string has no NUL terminator, so this needs an allocation story) | not started |
+| 7c | Slice 2b-1 (D30): the `c"..."` literal, a static NUL-terminated `Ptr<u8>` written as in Rust (lexer, parser, sema, interpreter message, emitter; `cstring_literal.rs`, `cstring_native.rs`, `ffi_07_cstrings`) | **delivered in chat 14** (section 24) |
+| 7d | Slice 2b-2 (D30): `s.to_cstr()`, a NUL-terminated copy of a string made at run time, and reading a C string back; needs design questions and an allocation story first | not started |
 
 ## 6. The slices after the first (proposed, not decided)
 
 1. Scalars and handles (steps 1 to 6 above). Demo: create a world, spawn and despawn entities, count, free.
-2. Raw buffers (pointer plus length, in and out) and C strings. In progress (chat 13, section 21): the pointer type first (2a-1, built), then the emitter (2a-2, built in chat 14, section 22), then C strings (2b, which needs an allocation story).
+2. Raw buffers (pointer plus length, in and out) and C strings. In progress (chat 13, section 21): the pointer type first (2a-1, built), then the emitter (2a-2, built in chat 14, section 22), then C strings: the `c"..."` literal (2b-1, built in chat 14, section 24) and the copy (2b-2, which needs an allocation story).
 3. Pointers to `repr(C)` structs, including reading `FfiSpan` data.
 4. By-value structs for mid-math, through clang-compiled C shims generated from headers (hand-written IR
    cannot get the per-target ABI classification right). The engine has hand-written headers for ecs, net, log,
@@ -727,6 +729,79 @@ instead of 15.8 MB, and the demo printed the same 16 lines.
 
 **Not verified.** The workflow `ubel-engine-demo.yml` on the runners (x86_64 and aarch64): the owner runs it. The demo at 32 bits
 against a real engine: only its declares are pinned at 32 bits, and a 32-bit `libmid_ecs.a` was not built.
+
+## 24. Slice 2b-1: the `c"..."` literal (D30; provisional)
+
+The owner asked "how does Rust handle it" before choosing, so the first thing here is what Rust does, checked with the
+sandbox's rustc 1.85 on 2026-12-10, and what each piece becomes in Ubel.
+
+| Rust | What it does | In Ubel |
+|---|---|---|
+| `str`, `String` | not NUL-terminated: `"hi"` is the two bytes `[104, 105]` | the same: a Ubel string is `[len][bytes]` |
+| `CString::new(s)` | an explicit owned copy plus a NUL; an error if the text has a NUL inside (it names the position) | slice 2b-2, `s.to_cstr()`; a NUL inside is meant to trap (details open) |
+| `c"hello"` (Rust 1.77+, edition 2021+) | a static NUL-terminated `&CStr`: no copy, no allocation; `strlen` of it is 5 | **this slice**: `c"hello"` is a `Ptr<u8>` |
+| `CStr::from_ptr(p)`, `.to_str()` | scans for the NUL, then checks UTF-8 (an error for bad bytes) | open, 2b-2 (reading a C string back) |
+| `CString::new("temp").unwrap().as_ptr()` | the pointer dangles when the temporary is dropped; rustc warns | the same hazard for a copy, see below |
+
+**Decision** (D30, the owner, 2026-12-10, provisional): C strings go Rust's way. A `c"..."` literal first (this slice) and an
+explicit copy, `s.to_cstr()`, after (2b-2). Not chosen: making every Ubel string NUL-terminated (option A). Rust cannot do
+that because a `&str` can be a slice into the middle of another string, which has no room for a NUL; Ubel's trim and substring
+copy, so it was possible here (one byte per string, a write at about six creation points: the concatenation and
+interpolation sites, the runtime's `new_string` and the literals), but it silently truncates a string with a NUL inside where
+Rust reports it, and it moves the runtime layout under the whole equivalence suite.
+
+**What a literal is.** A static, NUL-terminated `Ptr<u8>`, written `c"hello"`. It is a constant, so nothing is allocated and
+it is as good in a LOW function as anywhere. It has the escapes of a plain string, holds text that is not ASCII as its UTF-8
+bytes, may span lines, and cannot hold a NUL: the one at its end is the only one. `c` stays an ordinary name everywhere else
+(`let c = 3`, `abc"x"`, `c "x"`).
+
+**Small decisions made while building** (mine, provisional, each one a line to change if the owner wants otherwise):
+
+| Question | Built | Why |
+|---|---|---|
+| The type of a literal | `Ptr<u8>`, not a type of its own | D28 and D29 made pointers raw, C style, and a `char *` parameter is already written `Ptr<u8>` (`ffi_06_buffers`); a `CStr` type would be a new type in sema and in extern signatures |
+| Escapes | the five of a plain string (newline, tab, carriage return, backslash and double quote); any other escape is an error (LEX-005), the NUL escape included, and so is a NUL byte in the source | a C string cannot hold a NUL (Rust refuses it too); a plain string keeps an escape it does not know, where here it is almost certainly a mistake |
+| A bad literal | one error: the scanner reads on to the closing quote before it reports the first fault | the lexer used to go on inside the literal and report two more errors for the stray characters |
+| `ubel run` | the interpreter panics when it evaluates a literal: "a c-string literal is a raw pointer, which exists only in a native build: use ubel build" | it has no pointers, as for `as_ptr`; an extern program is refused by `ubel run` anyway |
+| Two equal literals | each is its own constant; they may or may not share an address (LLVM may merge `unnamed_addr` constants) | as in C |
+| Writing through one | undefined: the text is in read-only memory | as in C |
+
+**How it is built.** `c"` is a two-character trigger in the logos lexer (`CStringStart`, like `@"` and `$"`); a new file,
+`crates/core/src/lexer/cstring_parser.rs` (106 lines), reads the rest and gives a `CStringLit` token. The scanner is a
+file of its own because the patch format cannot carry a backslash, and the regex a logos token needs has several. The AST
+has `Literal::CStr`, the parser an arm and an entry in `can_start_expr` (without it `return c"x"` reads as a bare `return`
+and a dead expression), sema gives it `Ptr<u8>`, and the emitter one private constant of the bytes and a NUL
+(`@.cstr.N = private unnamed_addr constant [len+1 x i8]`) with the value `ptrtoint (ptr @.cstr.N to iNN)`, an integer as wide
+as a pointer like every pointer (slice 2a-2).
+
+**What it cost, measured:** 12 anchored edits in 9 files (the `Literal` enum, `token.rs` twice, `logos_lexer.rs` twice, the
+lexer's `mod.rs`, `parse_expr.rs`, `parser.rs`, `type_infer.rs`, the interpreter's `expr.rs` and `emit.rs` twice) and one new
+file; the compiler found no exhaustive match that the new variants missed.
+
+**Behaviour.** `crates/rd_parser/tests/cstring_literal.rs`, 12 tests: one token with the text and no NUL, the escapes, UTF-8
+and several lines (with the line count going on), `c` still a name, the three ways to write one wrongly (each one error),
+a NUL byte in the source, `return`, an argument, a field and a list element, the type `Ptr<u8>` and nothing else, a plain
+string not being one, what a pointer has (`==`, `is_null`, casts), and the interpreter's message.
+`crates/ubel_llvm/tests/cstring_native.rs`, 13 tests: the constant of the text and a NUL (also the empty one and
+the escapes and UTF-8 bytes C reads), every literal its own constant, the address as an integer of the pointer width at
+both widths, never NULL and never trapped, a LOW function that allocates nothing, the same in every tier, the refusals
+(printing, a cast to `bool` or a float, the wrong pointer type), and two build-and-run tests with a C `strlen` at 64 and 32
+bits. The example `ffi_07_cstrings` (15 lines, built at -O0, -O2 and under ASan and UBSan at both widths) calls a C
+registry the way the engine's name lookups are called, a literal in and an index out (-1 unknown, -2 NULL), from a LOW
+function too, then gets a name back through a `List<u8>` buffer with the two-call idiom and a too-small capacity, and has C
+read that buffer again as a C string. `u_cstr_print.ubl` is the refusal of printing one.
+
+**Not here, and open for 2b-2** (design questions first): `s.to_cstr()`, a NUL-terminated copy of a string made at run time,
+which needs an allocation story (the GC for HIGH, an arena for MID, nothing for LOW) and what a NUL inside does; reading a C
+string back into a Ubel string (Rust scans for the NUL and checks UTF-8); and whether the collector keeps an object alive
+for a pointer into the middle of it, which a copy returned as `Ptr<u8>` would be (the bytes start 8 bytes after the
+object's header): that has to be tested before the copy is designed.
+
+**Known limits** (documented, not fixed): the formatter, the LSP and the editor grammars do not know `c"`, and `docs/ubel.ebnf`
+is not updated; a `c"..."` inside an interpolation hole or as a `match` pattern was not tried; AArch64 was not run.
+
+The Log entry in `docs/LLVM_POC.md` has the numbers and what was not verified.
+
 
 
 

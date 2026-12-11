@@ -195,6 +195,8 @@ enum LogosToken {
     #[regex(r#"\$@""#)] InterpolatedVerbatimStart,
     #[regex(r#"\$""#)]  InterpolatedStringStart,
     #[regex(r#"@""#)]   VerbatimStringStart,
+    // `c"` starts a C string literal; cstring_parser.rs reads the rest (docs/FFI_DESIGN.md, slice 2b-1).
+    #[regex(r#"c""#)]   CStringStart,
 
     #[regex(r"//[^\n]*")]   LineComment,
     #[regex(r"/\*\*")]      DocCommentStar,
@@ -428,6 +430,21 @@ impl<'a> LogosLexer<'a> {
                             return Some(token);
                         }
                         Err(err) => { self.error_manager.add_lexical_error(err); continue; }
+                    }
+                }
+                Ok(LogosToken::CStringStart) => {
+                    match crate::lexer::cstring_parser::parse_c_string(self.input, abs_start, self.line, self.column) {
+                        Ok((token, pos, line, col)) => {
+                            self.position = pos; self.line = line; self.column = col;
+                            self.logos_lex = LogosToken::lexer(&self.input[pos..]);
+                            return Some(token);
+                        }
+                        Err((err, pos, line, col)) => {
+                            self.error_manager.add_lexical_error(err);
+                            self.position = pos; self.line = line; self.column = col;
+                            self.logos_lex = LogosToken::lexer(&self.input[pos..]);
+                            continue;
+                        }
                     }
                 }
                 Ok(LogosToken::BlockCommentStart) => {

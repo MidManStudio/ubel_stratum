@@ -2262,7 +2262,8 @@ impl<'a> Emitter<'a> {
             // The lexer already rounded a `float` literal to f32; the interpreter holds that same f32.
             ExprKind::Lit(Literal::Float(f)) => Ok(Val { v: float_const(f as f64), ty: Ty::F32 }),
             ExprKind::Lit(Literal::Null) => Ok(Val { v: "null".to_string(), ty: Ty::Null }),
-            ExprKind::Lit(_) => unsupported(e.span, "this literal as a value (only int, float, bool, string and null literals so far)"),
+            ExprKind::Lit(Literal::CStr(s)) => Ok(self.static_cstr(s)),
+            ExprKind::Lit(_) => unsupported(e.span, "this literal as a value (only int, float, bool, string, c-string and null literals so far)"),
             ExprKind::Ident(name) => {
                 let local = match self.lookup(name) {
                     Some(l) => l,
@@ -4800,6 +4801,26 @@ impl<'a> Emitter<'a> {
             }
         }
         Ok(Val { v: p, ty: Ty::Str })
+    }
+
+    /// `c"text"` (docs/FFI_DESIGN.md, slice 2b-1, D30): the address of a constant that holds the text and one NUL byte, a
+    /// `Ptr<u8>`. A constant is not allocated, so it is as good in a LOW function as anywhere. The text sits in read-only
+    /// memory (C writes to a `char *` literal are undefined as well), and two equal literals may or may not share an address.
+    fn static_cstr(&mut self, s: &str) -> Val {
+        let name = format!("@.cstr.{}", self.str_n);
+        self.str_n += 1;
+        let bytes = s.as_bytes();
+        let esc = ir_escape(bytes);
+        // The IR text of the constant: the escaped bytes, then a NUL written as backslash, 0, 0 (no backslash in this source).
+        let _ = writeln!(
+            self.strings,
+            "{name} = private unnamed_addr constant [{} x i8] c{q}{esc}{bs}00{q}",
+            bytes.len() + 1,
+            q = char::from(34u8),
+            bs = char::from(92u8),
+        );
+        let ty = self.handle_ty();
+        Val { v: format!("ptrtoint (ptr {name} to {})", ty.ir()), ty }
     }
 
     fn string_const(&mut self, s: &str) -> (String, usize) {

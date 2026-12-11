@@ -6938,6 +6938,11 @@ impl<'a> InferCtx<'a> {
             Literal::Char(_)  => self.ctx.types.intern(SemaType::Char),
             Literal::Null     => self.ctx.types.intern(SemaType::Null),
             Literal::Str(_) | Literal::VerbatimStr(_) => self.ctx.types.intern(SemaType::Str),
+            // `c"text"` is a pointer to bytes (docs/FFI_DESIGN.md, slice 2b-1).
+            Literal::CStr(_) => {
+                let byte = self.ctx.types.intern(SemaType::U8);
+                self.ctx.types.intern(SemaType::Ptr(byte))
+            }
             // Real, pre-existing gap found while wiring format specs
             // through this exact literal: interpolation holes were
             // PARSED (parse_interp emits real parse errors for a broken

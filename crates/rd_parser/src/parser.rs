@@ -398,7 +398,7 @@ impl<'ast, 'tok> Parser<'ast, 'tok> {
             TokenType::LeftBrace | TokenType::If          | TokenType::Match        |
             TokenType::From      | TokenType::Unsafe      | TokenType::Async        |
             TokenType::Fn       | TokenType::InterpolatedString(_) |
-            TokenType::VerbatimString(_) | TokenType::CharLit(_)  |
+            TokenType::VerbatimString(_) | TokenType::CStringLit(_) | TokenType::CharLit(_)  |
             // Borrow/Deref prefix operators — `&`/`ref`/`&mut`/`ref mut`
             // and `*`/`deref` (docs/PARSER_RULES.md §5.6). Missing this
             // meant `return *x`/`return &x` misparsed as a bare `return`

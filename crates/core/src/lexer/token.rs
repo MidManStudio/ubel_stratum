@@ -59,6 +59,8 @@ pub enum TokenType {
     FloatLit(f32),
     DoubleLit(f64),
     StringLit(String),
+    /// `c"text"`: a C string literal, the text without its closing NUL (docs/FFI_DESIGN.md, slice 2b-1).
+    CStringLit(String),
     InterpolatedString(Vec<InterpolationPart>),
     VerbatimString(String),
     CharLit(char),
@@ -191,6 +193,7 @@ impl fmt::Display for TokenType {
             TokenType::TypedIntLit(n, suf) => write!(f, "{}{}", n, suf.as_str()),
             TokenType::FloatLit(v)   => write!(f, "{}f", v),
             TokenType::DoubleLit(v)  => write!(f, "{}", v),
+            TokenType::CStringLit(s) => write!(f, "c{:?}", s),
             TokenType::StringLit(s)  => write!(f, "\"{}\"", s),
             TokenType::InterpolatedString(_) => write!(f, "$\"...\""),
             TokenType::VerbatimString(s)     => write!(f, "@\"{}\"", s),
