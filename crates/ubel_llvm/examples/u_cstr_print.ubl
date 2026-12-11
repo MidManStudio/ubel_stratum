@@ -1,0 +1,7 @@
+// Not supported yet: printing a C string literal (docs/FFI_DESIGN.md, slice 2b-1). A `c"..."` is a pointer, an address
+// differs between runs, and the text it points at has no Ubel string to print it as: `s.to_cstr()` and reading a C
+// string back come with the copy slice. Print a plain string, or the length C reports.
+// expect-refusal: printing a pointer
+fn main() void {
+    println(c"hello")
+}

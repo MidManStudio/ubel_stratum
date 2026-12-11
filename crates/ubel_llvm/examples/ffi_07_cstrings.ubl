@@ -1,0 +1,64 @@
+// A `c"..."` literal is a static, NUL-terminated `Ptr<u8>` (docs/FFI_DESIGN.md, slice 2b-1, D30), written as in Rust: it
+// is a constant, so it allocates nothing and is as good in a LOW function as anywhere. It has the escapes of a plain
+// string, holds text that is not ASCII as its UTF-8 bytes, and cannot hold a NUL (the NUL at its end is the only one).
+// This calls a C registry the way the engine's name lookups are called: a literal in, an index out, -2 for NULL; and a
+// name comes back through a `List<u8>` buffer with a capacity, which C then reads again as a C string. The same source and
+// the same C file are built at 32 and at 64 bits.
+// out: 5
+// out: 0
+// out: 9
+// out: 6
+// out: 0
+// out: 195
+// out: 1 0
+// out: 0 1 2 -1
+// out: -2
+// out: 2
+// out: 8
+// out: 8 86 121 0
+// out: -2
+// out: -1
+// out: 1
+extern fn cs_len(s: Ptr<u8>) usize
+extern fn cs_byte(s: Ptr<u8>, i: usize) i32
+extern fn cs_equal(a: Ptr<u8>, b: Ptr<u8>) i32
+extern fn cs_lookup(name: Ptr<u8>) i64
+extern fn cs_name(index: i64, out: Ptr<u8>, capacity: usize) i64
+
+@tier(low)
+fn low_lookup() i64 {
+    return unsafe { cs_lookup(c"Health") }
+}
+
+fn main() void {
+    unsafe {
+        // What a literal holds: its text, escapes counted once, UTF-8 bytes, and a NUL after the text.
+        println(cs_len(c"hello"))
+        println(cs_len(c""))
+        println(cs_len(c"tab\there\n"))
+        println(cs_len(c"héllo"))
+        println(cs_byte(c"hi", 2))
+        println(cs_byte(c"héllo", 1))
+        println(cs_equal(c"abc", c"abc"), cs_equal(c"abc", c"abd"))
+
+        // A registry lookup: a literal in, an index out; NULL is -2; a LOW function may use a literal too.
+        println(cs_lookup(c"Position"), cs_lookup(c"Velocity"), cs_lookup(c"Health"), cs_lookup(c"Mass"))
+        println(cs_lookup(0 as Ptr<u8>))
+        println(low_lookup())
+
+        // A name back through a buffer: ask for the length with NULL, then give a buffer with room for the NUL.
+        let n = cs_name(1, 0 as Ptr<u8>, 0)
+        println(n)
+        let buf: List<u8> = List.new()
+        for i in 0 .. 9 {
+            buf.push(0 as u8)
+        }
+        let written = cs_name(1, buf.as_ptr(), buf.len() as usize)
+        println(written, buf[0], buf[7], buf[8])
+        println(cs_name(1, buf.as_ptr(), 8))
+        println(cs_name(9, buf.as_ptr(), 9))
+
+        // The buffer holds a C string now: C reads it as one.
+        println(cs_lookup(buf.as_ptr()))
+    }
+}
