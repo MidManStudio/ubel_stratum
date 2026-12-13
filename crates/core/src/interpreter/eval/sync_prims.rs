@@ -34,6 +34,7 @@ use crate::interpreter::eval::Interpreter;
 use crate::interpreter::guard::GuardCell;
 use crate::interpreter::lock::{GuardMode, LockCell, LockKind};
 use crate::interpreter::semaphore::SemaphoreCell;
+use crate::interpreter::time as clock;
 use crate::interpreter::sync_prim::{AtomicCell, AtomicOp, SyncObject};
 use crate::interpreter::value::{EvalResult, Signal, Value};
 
@@ -136,6 +137,21 @@ fn condvar_method(cell: &CondvarCell, declared_functions: usize, name: &str, arg
                 other => Err(panic(format!("`wait` takes a `MutexGuard`, got {}", other.type_name()))),
             }
         }
+        // `true` when a notification released the task, `false` when the time ran out. The guard is
+        // refreshed either way.
+        "wait_timeout" => {
+            expect_args(name, args, 2)?;
+            match (&args[0], &args[1]) {
+                (Value::Guard(g), Value::Duration(n)) => g
+                    .wait_on_until(cell, declared_functions, Some(clock::deadline_after(*n)))
+                    .map(Value::Bool)
+                    .map_err(panic),
+                (Value::Guard(_), other) => {
+                    Err(panic(format!("`wait_timeout` takes a Duration, got {}", other.type_name())))
+                }
+                (other, _) => Err(panic(format!("`wait_timeout` takes a `MutexGuard`, got {}", other.type_name()))),
+            }
+        }
         "notify_one" => {
             expect_args(name, args, 0)?;
             cell.notify_one();
@@ -166,6 +182,14 @@ fn semaphore_method(cell: &SemaphoreCell, name: &str, args: &[Value]) -> EvalRes
             expect_args(name, args, 0)?;
             Ok(Value::Bool(cell.try_acquire()))
         }
+        // `true` when a permit was taken, `false` when the time ran out first.
+        "acquire_timeout" => {
+            expect_args(name, args, 1)?;
+            match &args[0] {
+                Value::Duration(n) => Ok(Value::Bool(cell.acquire_until(clock::deadline_after(*n)))),
+                other => Err(panic(format!("`acquire_timeout` takes a Duration, got {}", other.type_name()))),
+            }
+        }
         "available" => {
             expect_args(name, args, 0)?;
             Ok(Value::Int(cell.available()))
@@ -190,6 +214,7 @@ fn channel_method(cell: &ChannelCell, declared_functions: usize, name: &str, arg
     let needed = match name {
         "send" => 1,
         "recv" | "try_recv" | "close" | "len" | "is_closed" => 0,
+        "recv_timeout" => 1,
         _ => return Err(panic(format!("no method '{name}' on Channel"))),
     };
     if args.len() != needed {
@@ -203,6 +228,13 @@ fn channel_method(cell: &ChannelCell, declared_functions: usize, name: &str, arg
         // An optional with nothing in it is `null`.
         ("recv", []) => Ok(cell.recv().unwrap_or(Value::Null)),
         ("try_recv", []) => Ok(cell.try_recv().unwrap_or(Value::Null)),
+        // `null` when the time ran out, and when the channel is closed and empty: `is_closed` says which.
+        ("recv_timeout", [Value::Duration(n)]) => {
+            Ok(cell.recv_until(clock::deadline_after(*n)).unwrap_or(Value::Null))
+        }
+        ("recv_timeout", [other]) => {
+            Err(panic(format!("`recv_timeout` takes a Duration, got {}", other.type_name())))
+        }
         ("close", []) => {
             cell.close();
             Ok(Value::Void)

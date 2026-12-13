@@ -92,6 +92,10 @@ impl<'a> InferCtx<'a> {
         let receiver_ty = self.apply(receiver_ty);
         let (kind, targs) = match self.ctx.types.get(receiver_ty).clone() {
             SemaType::Sync { kind, args } => (kind, args),
+            // `Duration` and `Instant` (AS5e) are values, not sync objects, but their methods go
+            // through the same hook.
+            SemaType::Duration => return Some(self.infer_duration_method(method, args, span)),
+            SemaType::Instant => return Some(self.infer_instant_method(method, args, span)),
             _ => return None,
         };
         match kind {

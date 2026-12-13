@@ -1,0 +1,74 @@
+// tests/fixtures/err_time_combined.ubl
+// The time types beside the other rules about locks and what can leave a task. A `Duration` and an
+// `Instant` are `Send` and go to a task without a word, and so does a struct that holds them. A guard
+// does not: handed to a task it is `TYPE-147`. A `Condvar` waits with a `MutexGuard` only, so a `RwLock`
+// guard is `TYPE-101`, and a timeout that is a bare `int` is `TYPE-101` too. A write through a read guard
+// is `TYPE-153`, a guard that is not bound by `using` is `TYPE-152`, a struct that is not `Send` in a lock
+// is `TYPE-151`, and an `await` under a guard is `TYPE-154`: seven different mistakes, eight errors.
+// Expected: sema FAIL (TaskNotSend TYPE-147 once, TypeMismatch TYPE-101 twice, LockNotSend TYPE-151
+// once, GuardNotInUsing TYPE-152 once, WriteThroughReadGuard TYPE-153 once, GuardAcrossAwait TYPE-154
+// once, OperatorNotSupported TYPE-139 once).
+
+struct Counter {
+    n: int,
+}
+
+impl Send for Counter {
+}
+
+struct Plain {
+    n: int,
+}
+
+struct Timing {
+    at: Instant,
+    limit: Duration,
+}
+
+impl Send for Timing {
+}
+
+async fn take_guard(g: MutexGuard<Counter>) Task<int> {
+    return 1
+}
+
+async fn take_times(d: Duration, i: Instant, t: Timing) Task<int> {
+    return 1
+}
+
+async fn fetch() Task<int> {
+    return 1
+}
+
+fn fine(d: Duration, i: Instant, t: Timing) void {
+    let task = Task.spawn(take_times(d, i, t))
+}
+
+fn mistakes(m: Mutex<Counter>, rw: RwLock<Counter>, cv: Condvar, p: Plain) void {
+    using let g = m.lock() {
+        let t = Task.spawn(take_guard(g))
+    }
+    using let w = rw.write() {
+        cv.wait_timeout(w, Duration.secs(1))
+    }
+    using let k = m.lock() {
+        cv.wait_timeout(k, 5)
+    }
+    let lost = Mutex.new(p)
+    let leaked = m.lock()
+    using let r = rw.read() {
+        r.n = 5
+    }
+    let sum = Instant.now() + Instant.now()
+}
+
+async fn across(m: Mutex<Counter>, cv: Condvar) Task<int> {
+    using let g = m.lock() {
+        cv.wait_timeout(g, Duration.millis(5))
+        let x = await fetch()
+    }
+    return 1
+}
+
+fn main() void {
+}

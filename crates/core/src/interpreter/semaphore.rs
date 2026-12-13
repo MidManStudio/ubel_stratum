@@ -60,6 +60,26 @@ impl SemaphoreCell {
         }
     }
 
+    /// Take a permit, waiting through the executor until `deadline` while there is none. `false` when
+    /// the time ran out first. A deadline already past still takes a permit that is there.
+    pub fn acquire_until(&self, deadline: std::time::Instant) -> bool {
+        loop {
+            if self.try_acquire() {
+                return true;
+            }
+            if std::time::Instant::now() >= deadline {
+                return false;
+            }
+            self.waiters.fetch_add(1, Ordering::SeqCst);
+            let ready = park::park_until_deadline(&|| self.permits.load(Ordering::SeqCst) > 0, deadline);
+            self.waiters.fetch_sub(1, Ordering::SeqCst);
+            if !ready {
+                // A permit that came at the deadline is still taken.
+                return self.try_acquire();
+            }
+        }
+    }
+
     /// Put a permit back, and wake the waiters when there are some.
     pub fn release(&self) -> Result<(), String> {
         self.permits
@@ -113,6 +133,47 @@ mod tests {
         assert_eq!(s.available(), 0, "a failed try does not take the count below 0");
         s.release().unwrap();
         assert!(s.try_acquire());
+    }
+
+    #[test]
+    fn a_timed_acquire_takes_a_permit_that_is_there_even_with_a_deadline_already_past() {
+        let s = SemaphoreCell::new(1).unwrap();
+        assert!(s.acquire_until(std::time::Instant::now() - Duration::from_millis(5)));
+        assert_eq!(s.available(), 0);
+        assert!(!s.acquire_until(std::time::Instant::now() - Duration::from_millis(5)));
+    }
+
+    #[test]
+    fn a_timed_acquire_gives_up_at_the_deadline_and_takes_nothing() {
+        let s = SemaphoreCell::new(0).unwrap();
+        let started = std::time::Instant::now();
+        assert!(!s.acquire_until(started + Duration::from_millis(40)));
+        assert!(started.elapsed() >= Duration::from_millis(40));
+        assert_eq!(s.available(), 0);
+        assert_eq!(s.waiters.load(Ordering::SeqCst), 0, "the waiter is not left counted");
+    }
+
+    #[test]
+    fn a_timed_acquire_gets_a_permit_released_before_the_deadline() {
+        let exec: Arc<dyn Executor> = Arc::new(DefaultExecutor::new());
+        let s = Arc::new(SemaphoreCell::new(0).unwrap());
+        let began = std::time::Instant::now();
+        let waiter = {
+            let (exec, s) = (exec.clone(), s.clone());
+            std::thread::spawn(move || {
+                park::attach(exec);
+                let got = s.acquire_until(std::time::Instant::now() + Duration::from_secs(30));
+                park::detach();
+                got
+            })
+        };
+        std::thread::sleep(Duration::from_millis(50));
+        park::attach(exec);
+        s.release().unwrap();
+        park::detach();
+        assert!(waiter.join().unwrap());
+        assert!(began.elapsed() < Duration::from_secs(10), "it ended at the release, not at its 30 second deadline");
+        assert_eq!(s.available(), 0);
     }
 
     #[test]

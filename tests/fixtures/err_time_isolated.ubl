@@ -1,0 +1,61 @@
+// tests/fixtures/err_time_isolated.ubl
+// `Duration`, `Instant` and the timed waits (AS5e) used wrongly. A `Duration` and an `Instant` take no
+// type argument, and each call has its argument count and its type (the count of `Duration.secs(n)` is an
+// `int`). Operators have to go together: a `Duration` and an `int` do not add, an `Instant` cannot be
+// added to another, scaled or divided (`TYPE-139`), and only the arithmetic and comparison operators
+// exist at all. The timed waits take a `Duration`, and `cv.wait_timeout` takes a `MutexGuard` first.
+// These reuse the codes that already existed: AS5e adds no diagnostic.
+// Expected: sema FAIL (TypeMismatch TYPE-101 twelve times, ArgumentCountMismatch TYPE-102 eight times,
+// NoSuchMethod TYPE-104 four times, GenericArgCountMismatch TYPE-108 twice, OperatorNotSupported
+// TYPE-139 five times).
+
+fn types(x: Duration<int>, y: Instant<int>) void {
+}
+
+fn values(rw: RwLock<int>) void {
+    let d = Duration.secs(1)
+    let i = Instant.now()
+    let a = Duration.secs("one")
+    let b = Duration.secs()
+    let c = Duration.zero(1)
+    let e = Duration.nope(1)
+    let f = Instant.now(1)
+    let g = Instant.nope()
+    let h = d.nope()
+    let j = d.as_secs(1)
+    let k = i.nope()
+    let l = i.elapsed(1)
+    let m = d + 5
+    let n = d * d
+    let o = 5 + d
+    let p = d < i
+    let q: int = d
+    let r: Duration = 5
+    let s = i + i
+    let t = i * 2
+    let u = i / d
+    let v = d % d
+    let w = d & d
+}
+
+fn waits(rw: RwLock<int>) void {
+    let s = Semaphore.new(1)
+    let c: Channel<int> = Channel.new()
+    let cv = Condvar.new()
+    let m = Mutex.new(0)
+    s.acquire_timeout(5)
+    s.acquire_timeout()
+    c.recv_timeout("x")
+    c.recv_timeout()
+    using let g = m.lock() {
+        cv.wait_timeout(g, 5)
+        cv.wait_timeout(g)
+        cv.wait_timeout(5, Duration.secs(1))
+    }
+    using let w = rw.write() {
+        cv.wait_timeout(w, Duration.secs(1))
+    }
+}
+
+fn main() void {
+}

@@ -132,6 +132,18 @@ impl GuardCell {
     /// condition is kept under. When the copy cannot be put back, nothing has changed: the guard still
     /// holds the lock and the program carries on as with any other failed call.
     pub fn wait_on(&self, cv: &CondvarCell, declared_functions: usize) -> Result<(), String> {
+        self.wait_on_until(cv, declared_functions, None).map(|_| ())
+    }
+
+    /// `cv.wait_timeout(g, d)`: `wait_on` that gives up at `deadline`. `true` when a notification
+    /// released this task, `false` when the time ran out first. The lock is taken again and the guard
+    /// is refreshed either way, so after a timeout the guard shows the contents as they are then.
+    pub fn wait_on_until(
+        &self,
+        cv: &CondvarCell,
+        declared_functions: usize,
+        deadline: Option<std::time::Instant>,
+    ) -> Result<bool, String> {
         if self.mode != GuardMode::Exclusive {
             return Err(format!("a `Condvar` waits with a `MutexGuard`, got a `{}`", self.type_name()));
         }
@@ -143,17 +155,23 @@ impl GuardCell {
                 e.replace("cannot be sent to another task", &format!("cannot be kept in a `{}`", cell.kind().name()))
             )
         })?;
-        // The ticket is taken while the lock is held, so a notification sent the moment the lock is
-        // free is not missed.
-        let ticket = cv.register();
+        // The waiter joins the queue while the lock is held, so a notification sent the moment the
+        // lock is free is not missed.
+        let waiter = cv.register();
         // Between letting the lock go and taking it again the guard holds nothing, so that a drop in
         // that time lets nothing go twice.
         *self.contents.borrow_mut() = None;
         cell.release(self.mode);
-        cv.park(ticket);
+        let notified = match deadline {
+            Some(deadline) => cv.park_until_deadline(&waiter, deadline),
+            None => {
+                cv.park(&waiter);
+                true
+            }
+        };
         cell.acquire(self.mode)?;
         *self.contents.borrow_mut() = Some(cell.load());
-        Ok(())
+        Ok(notified)
     }
 }
 
@@ -382,6 +400,71 @@ mod tests {
         second.release(false, 0).unwrap();
         park::detach();
         waiter.join().unwrap();
+    }
+
+    #[test]
+    fn a_timed_wait_that_runs_out_takes_the_lock_again_and_shows_what_was_left_meanwhile() {
+        let exec: Arc<dyn Executor> = Arc::new(DefaultExecutor::new());
+        let m = mutex(Value::Int(0));
+        let cv = Arc::new(CondvarCell::new());
+        let holding = Arc::new(AtomicBool::new(false));
+        let waiter = {
+            let (exec, m, cv, holding) = (exec.clone(), m.clone(), cv.clone(), holding.clone());
+            std::thread::spawn(move || {
+                park::attach(exec);
+                let g = GuardCell::acquire(&m, GuardMode::Exclusive).unwrap();
+                g.assign(Value::Int(1)).unwrap();
+                holding.store(true, Ordering::SeqCst);
+                let deadline = std::time::Instant::now() + Duration::from_millis(120);
+                let notified = g.wait_on_until(&cv, 0, Some(deadline)).unwrap();
+                let seen = as_int(g.value().unwrap());
+                g.release(false, 0).unwrap();
+                park::detach();
+                (notified, seen)
+            })
+        };
+        park::attach(exec);
+        while !holding.load(Ordering::SeqCst) { std::thread::yield_now(); }
+        let g = GuardCell::acquire(&m, GuardMode::Exclusive).unwrap();
+        assert_eq!(as_int(g.value().unwrap()), 1, "the change made before the wait was put back");
+        g.assign(Value::Int(2)).unwrap();
+        g.release(false, 0).unwrap();
+        park::detach();
+        let (notified, seen) = waiter.join().unwrap();
+        assert!(!notified, "nobody notified, so the time ran out");
+        assert_eq!(seen, 2, "the guard shows the contents as they were when the time ran out");
+        assert_eq!(cv.waiting(), 0, "the waiter that gave up left the queue");
+        assert!(GuardCell::acquire(&m, GuardMode::Exclusive).is_ok(), "the lock was let go when the guard ended");
+    }
+
+    #[test]
+    fn a_timed_wait_that_is_notified_in_time_says_so() {
+        let exec: Arc<dyn Executor> = Arc::new(DefaultExecutor::new());
+        let m = mutex(Value::Int(0));
+        let cv = Arc::new(CondvarCell::new());
+        let holding = Arc::new(AtomicBool::new(false));
+        let began = std::time::Instant::now();
+        let waiter = {
+            let (exec, m, cv, holding) = (exec.clone(), m.clone(), cv.clone(), holding.clone());
+            std::thread::spawn(move || {
+                park::attach(exec);
+                let g = GuardCell::acquire(&m, GuardMode::Exclusive).unwrap();
+                holding.store(true, Ordering::SeqCst);
+                let deadline = std::time::Instant::now() + Duration::from_secs(30);
+                let notified = g.wait_on_until(&cv, 0, Some(deadline)).unwrap();
+                g.release(false, 0).unwrap();
+                park::detach();
+                notified
+            })
+        };
+        park::attach(exec);
+        while !holding.load(Ordering::SeqCst) { std::thread::yield_now(); }
+        // Blocks until the waiter has queued and let the lock go, so the notification is not early.
+        GuardCell::acquire(&m, GuardMode::Exclusive).unwrap().release(false, 0).unwrap();
+        cv.notify_one();
+        park::detach();
+        assert!(waiter.join().unwrap());
+        assert!(began.elapsed() < Duration::from_secs(10), "it ended at the notification, not at its 30 second deadline");
     }
 
     #[test]

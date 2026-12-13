@@ -73,6 +73,7 @@ impl<'a> InferCtx<'a> {
         let (needed, result) = match method {
             "send"                => (1, self.bool_ty()),
             "recv" | "try_recv"   => (0, self.ctx.types.insert(SemaType::Optional(element))),
+            "recv_timeout"        => (1, self.ctx.types.insert(SemaType::Optional(element))),
             "close"               => (0, self.void_ty()),
             "len"                 => (0, self.int_ty()),
             "is_closed"           => (0, self.bool_ty()),
@@ -92,6 +93,11 @@ impl<'a> InferCtx<'a> {
             let found = self.infer_expr(exprs[0]);
             self.unify(element, found, exprs[0].span);
             self.check_channel_send(found, exprs[0].span);
+        }
+        if method == "recv_timeout" {
+            let found = self.infer_expr(exprs[0]);
+            let duration = self.duration_ty();
+            self.unify(duration, found, exprs[0].span);
         }
         result
     }

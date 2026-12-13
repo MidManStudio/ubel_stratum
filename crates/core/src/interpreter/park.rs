@@ -56,6 +56,23 @@ pub fn park_until(ready: &dyn Fn() -> bool) {
     }
 }
 
+/// Like [`park_until`], but gives up at `deadline`: `true` when `ready()` held, `false` when the time
+/// ran out first. A thread with no executor polls, as `park_until` does.
+pub fn park_until_deadline(ready: &dyn Fn() -> bool, deadline: std::time::Instant) -> bool {
+    match current() {
+        Some(exec) => exec.park_until_deadline(ready, deadline),
+        None => loop {
+            if ready() {
+                return true;
+            }
+            if std::time::Instant::now() >= deadline {
+                return false;
+            }
+            std::thread::yield_now();
+        },
+    }
+}
+
 /// Tell the waiters of this thread's executor that something they wait on has changed. Call it
 /// after the change, and never while holding a lock that a `ready` condition takes.
 pub fn wake() {
@@ -70,6 +87,24 @@ mod tests {
     use crate::interpreter::executor::DefaultExecutor;
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::time::Duration;
+
+    #[test]
+    fn a_timed_wait_without_an_executor_polls_and_gives_up_at_the_deadline() {
+        let started = std::time::Instant::now();
+        assert!(!park_until_deadline(&|| false, started + Duration::from_millis(30)));
+        assert!(started.elapsed() >= Duration::from_millis(30));
+        assert!(park_until_deadline(&|| true, started));
+    }
+
+    #[test]
+    fn a_timed_wait_through_an_executor_gives_up_at_the_deadline() {
+        let exec: Arc<dyn Executor> = Arc::new(DefaultExecutor::new());
+        attach(exec);
+        let started = std::time::Instant::now();
+        assert!(!park_until_deadline(&|| false, started + Duration::from_millis(30)));
+        assert!(started.elapsed() >= Duration::from_millis(30));
+        detach();
+    }
 
     #[test]
     fn without_an_executor_a_wait_polls_the_condition() {

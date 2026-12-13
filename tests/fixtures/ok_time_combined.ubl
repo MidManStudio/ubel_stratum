@@ -1,0 +1,91 @@
+// tests/fixtures/ok_time_combined.ubl
+// `Duration`, `Instant` and the timed waits beside the features around them. A `Duration` and an
+// `Instant` are fields of a struct that is `Send`, so it goes to a task as one value. A producer task
+// sends numbers on a `Channel` and closes it, and main reads them with `recv_timeout`, which gives
+// `null` for a closed empty channel (here `is_closed` says why). Two tasks share a `Semaphore` of one
+// permit and take it with `acquire_timeout`, counting the winners with an `Atomic`. A `Mutex` and a
+// `Condvar` pass a flag with `wait_timeout`. No task waits for another task, only for main, so the
+// program finishes at any worker count.
+// Expected: sema OK, interpret OK.
+
+struct Job {
+    id: int,
+    started: Instant,
+    budget: Duration,
+}
+
+impl Send for Job {
+}
+
+async fn produce(c: Channel<int>, job: Job) Task<int> {
+    let mut i = 0
+    while i < 5 {
+        c.send(job.id * 10 + i)
+        i += 1
+    }
+    c.close()
+    return 5
+}
+
+async fn contender(s: Semaphore, wins: Atomic<int>, patience: Duration) Task<int> {
+    if s.acquire_timeout(patience) {
+        wins.fetch_add(1)
+        return 1
+    }
+    return 0
+}
+
+async fn signal(m: Mutex<bool>, cv: Condvar) Task<int> {
+    using let g = m.lock() {
+        *g = true
+    }
+    cv.notify_one()
+    return 1
+}
+
+fn drain(c: Channel<int>, patience: Duration) int {
+    let mut sum = 0
+    let mut done = false
+    while !done {
+        let v = c.recv_timeout(patience)
+        if v == null {
+            done = true
+        } else {
+            sum += v
+        }
+    }
+    return sum
+}
+
+fn main() void {
+    // A producer and a timed reader.
+    let c: Channel<int> = Channel.new()
+    let job = Job { id = 3, started = Instant.now(), budget = Duration.secs(30) }
+    let p = Task.spawn(produce(c, job))
+    let sum = drain(c, Duration.secs(30))
+    assert(p.join() == 5, "the producer sent five")
+    assert(sum == 30 + 31 + 32 + 33 + 34, "every value arrived")
+    assert(c.is_closed(), "the null at the end was the close, not a timeout")
+    assert(job.started.elapsed() < job.budget, "the job was well inside its budget")
+
+    // A semaphore of one permit: whoever gets it keeps it, and the other gives up.
+    let s = Semaphore.new(1)
+    let wins = Atomic.new(0)
+    let a = Task.spawn(contender(s, wins, Duration.millis(20)))
+    let b = Task.spawn(contender(s, wins, Duration.millis(20)))
+    assert(a.join() + b.join() == 1, "one task got the permit")
+    assert(wins.load() == 1, "and the count agrees")
+    assert(s.available() == 0, "the permit was not given back")
+
+    // A flag passed with a timed wait.
+    let m = Mutex.new(false)
+    let cv = Condvar.new()
+    let t = Task.spawn(signal(m, cv))
+    using let g = m.lock() {
+        while !*g {
+            cv.wait_timeout(g, Duration.secs(60))
+        }
+    }
+    assert(t.join() == 1, "the signal task finished")
+    println(sum)
+}

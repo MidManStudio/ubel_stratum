@@ -214,6 +214,10 @@ pub enum Value {
     /// copied: a clone or a send to a task reaches the same object. Equality and hashing are by
     /// object. See `interpreter/sync_prim.rs`.
     Sync(Arc<SyncObject>),
+    /// A length of time in nanoseconds (AS5e). Unsigned, copied like an `int`.
+    Duration(u64),
+    /// A point on the monotonic clock, in nanoseconds since the program started (AS5e).
+    Instant(u64),
     /// The guard of a `Mutex` or a `RwLock` (AS5b): a value of the thread that took the lock, never
     /// copied to another thread. Equality and hashing are by guard. See `interpreter/guard.rs`.
     Guard(Rc<GuardCell>),
@@ -415,6 +419,8 @@ impl Value {
             Value::Shared(_)     => "Shared",
             Value::SyncShared(_) => "SyncShared",
             Value::Sync(o) => o.type_name(),
+            Value::Duration(_) => "Duration",
+            Value::Instant(_) => "Instant",
             Value::Guard(g) => g.type_name(),
         }
     }
@@ -514,6 +520,8 @@ impl Value {
             (Value::Shared(a), Value::Shared(b)) => Rc::ptr_eq(a, b),
             (Value::SyncShared(a), Value::SyncShared(b)) => Arc::ptr_eq(a, b),
             (Value::Sync(a), Value::Sync(b)) => Arc::ptr_eq(a, b),
+            (Value::Duration(a), Value::Duration(b)) => a == b,
+            (Value::Instant(a), Value::Instant(b)) => a == b,
             (Value::Guard(a), Value::Guard(b)) => Rc::ptr_eq(a, b),
             _ => false,
         }
@@ -583,6 +591,8 @@ impl Value {
             // Two sync objects are equal when they are one object, and not otherwise ordered.
             (Value::Sync(a), Value::Sync(b)) => if Arc::ptr_eq(a, b) { Some(std::cmp::Ordering::Equal) } else { None },
             (Value::Guard(a), Value::Guard(b)) => if Rc::ptr_eq(a, b) { Some(std::cmp::Ordering::Equal) } else { None },
+            (Value::Duration(a), Value::Duration(b)) => Some(a.cmp(b)),
+            (Value::Instant(a), Value::Instant(b)) => Some(a.cmp(b)),
             (Value::SyncShared(a), Value::SyncShared(b)) => {
                 // One lock at a time, so two tasks that order the same two cells
                 // from opposite ends cannot wait for each other.
@@ -718,6 +728,8 @@ impl Value {
             Value::Shared(rc) => Rc::as_ptr(rc).hash(hasher),
             Value::SyncShared(rc) => Arc::as_ptr(rc).hash(hasher),
             Value::Sync(o) => Arc::as_ptr(o).hash(hasher),
+            Value::Duration(n) => n.hash(hasher),
+            Value::Instant(n) => n.hash(hasher),
             Value::Guard(g) => Rc::as_ptr(g).hash(hasher),
         }
     }
@@ -808,6 +820,8 @@ impl Value {
             Value::Shared(rc)     => Value::Shared(Rc::clone(rc)),
             Value::SyncShared(rc) => Value::SyncShared(Arc::clone(rc)),
             Value::Sync(o) => Value::Sync(Arc::clone(o)),
+            Value::Duration(n) => Value::Duration(*n),
+            Value::Instant(n) => Value::Instant(*n),
             Value::Guard(g) => Value::Guard(Rc::clone(g)),
         }
     }
@@ -902,6 +916,8 @@ impl Value {
                 "Shared(refs={}, {})", Rc::strong_count(rc), rc.borrow().debug_string()
             ),
             Value::Sync(o) => o.describe(),
+            Value::Duration(n) => crate::interpreter::time::format_duration(*n),
+            Value::Instant(n) => crate::interpreter::time::format_instant(*n),
             Value::Guard(g) => match g.value() {
                 Ok(v)  => format!("{}({})", g.type_name(), v.debug_string()),
                 Err(_) => format!("{}(<ended>)", g.type_name()),
@@ -1098,6 +1114,8 @@ impl fmt::Display for Value {
             Value::Unique(v) => write!(f, "Unique({})", v),
             Value::Shared(rc) => write!(f, "Shared({})", rc.borrow()),
             Value::Sync(o) => write!(f, "{}", o.describe()),
+            Value::Duration(n) => write!(f, "{}", crate::interpreter::time::format_duration(*n)),
+            Value::Instant(n) => write!(f, "{}", crate::interpreter::time::format_instant(*n)),
             Value::Guard(g) => match g.value() {
                 Ok(v)  => write!(f, "{}({})", g.type_name(), v),
                 Err(_) => write!(f, "{}(<ended>)", g.type_name()),

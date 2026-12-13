@@ -102,6 +102,26 @@ pub trait Executor: Send + Sync {
     /// pool is shutting down. Parked callers look at their condition again.
     fn wake(&self);
 
+    /// Like [`Executor::park_until`], but also returns when `deadline` has passed: `true` when `ready()`
+    /// held, `false` when the time ran out first. `ready` is looked at one last time at the deadline, so
+    /// a change that came just then is not lost. Used by the timed waits (`acquire_timeout`,
+    /// `recv_timeout`, `wait_timeout`).
+    ///
+    /// The default polls every millisecond, so that a host written before timed waits keeps working. A
+    /// host that can sleep until a time, or park a fiber with a timer, overrides it.
+    fn park_until_deadline(&self, ready: &dyn Fn() -> bool, deadline: std::time::Instant) -> bool {
+        loop {
+            if ready() {
+                return true;
+            }
+            let now = std::time::Instant::now();
+            if now >= deadline {
+                return false;
+            }
+            std::thread::sleep((deadline - now).min(std::time::Duration::from_millis(1)));
+        }
+    }
+
     /// How many workers this executor wants when nothing else sets the number. `None` leaves it to
     /// the runtime's default. An explicit count (`--workers`, `UBEL_WORKERS`, the API) wins.
     fn preferred_workers(&self) -> Option<usize> {
@@ -165,6 +185,20 @@ impl Executor for DefaultExecutor {
         }
     }
 
+    fn park_until_deadline(&self, ready: &dyn Fn() -> bool, deadline: std::time::Instant) -> bool {
+        let mut guard = self.lock.lock().unwrap();
+        loop {
+            if ready() {
+                return true;
+            }
+            let now = std::time::Instant::now();
+            if now >= deadline {
+                return false;
+            }
+            guard = self.cv.wait_timeout(guard, deadline - now).unwrap().0;
+        }
+    }
+
     fn wake(&self) {
         // Taking the lock first means a caller that has just seen `ready()` false is already
         // inside `wait` by the time the notification is sent, so it cannot be missed.
@@ -179,6 +213,61 @@ mod tests {
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use std::sync::Arc;
     use std::time::Duration;
+
+    #[test]
+    fn a_timed_park_gives_up_at_the_deadline_and_says_so() {
+        let exec = DefaultExecutor::new();
+        let started = std::time::Instant::now();
+        let ready = exec.park_until_deadline(&|| false, started + Duration::from_millis(40));
+        assert!(!ready);
+        assert!(started.elapsed() >= Duration::from_millis(40));
+    }
+
+    #[test]
+    fn a_timed_park_returns_at_once_when_the_condition_holds_and_a_wake_ends_it_early() {
+        let exec = Arc::new(DefaultExecutor::new());
+        assert!(exec.park_until_deadline(&|| true, std::time::Instant::now() + Duration::from_secs(60)));
+        let flag = Arc::new(AtomicBool::new(false));
+        let waiter = {
+            let (exec, flag) = (exec.clone(), flag.clone());
+            std::thread::spawn(move || {
+                let began = std::time::Instant::now();
+                let ready = exec.park_until_deadline(&|| flag.load(Ordering::SeqCst), began + Duration::from_secs(30));
+                (ready, began.elapsed())
+            })
+        };
+        std::thread::sleep(Duration::from_millis(40));
+        flag.store(true, Ordering::SeqCst);
+        exec.wake();
+        let (ready, took) = waiter.join().unwrap();
+        assert!(ready, "released by the wake, not by the deadline");
+        assert!(took < Duration::from_secs(10), "{took:?}");
+    }
+
+    /// A host that only knows `park_until` and `wake` still gets a timed park, by polling.
+    struct OldHost;
+    impl Executor for OldHost {
+        fn run(&self, _lend: Lend<'_>) -> Result<(), String> { Ok(()) }
+        fn park_until(&self, ready: &dyn Fn() -> bool) { while !ready() { std::thread::yield_now(); } }
+        fn wake(&self) {}
+    }
+
+    #[test]
+    fn a_host_without_a_timed_park_gets_the_polling_default() {
+        let host = OldHost;
+        let started = std::time::Instant::now();
+        assert!(!host.park_until_deadline(&|| false, started + Duration::from_millis(30)));
+        assert!(started.elapsed() >= Duration::from_millis(30));
+        let flag = AtomicBool::new(false);
+        let later = std::time::Instant::now() + Duration::from_secs(30);
+        std::thread::scope(|s| {
+            s.spawn(|| {
+                std::thread::sleep(Duration::from_millis(20));
+                flag.store(true, Ordering::SeqCst);
+            });
+            assert!(host.park_until_deadline(&|| flag.load(Ordering::SeqCst), later));
+        });
+    }
 
     #[test]
     fn a_lend_gives_back_the_pieces_it_was_made_from() {

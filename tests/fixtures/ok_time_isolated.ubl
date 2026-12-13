@@ -1,0 +1,94 @@
+// tests/fixtures/ok_time_isolated.ubl
+// `Duration`, `Instant` and the timed waits (AS5e), on their own. A `Duration` is a length of time made
+// with `Duration.secs(n)`, `.millis(n)`, `.micros(n)`, `.nanos(n)` or `Duration.zero()`; it can be added,
+// subtracted, scaled by an `int` and compared, and it is unsigned, so a result below zero is a run-time
+// panic. An `Instant` is a point on a monotonic clock: `Instant.now()`, `i.elapsed()`, `i + d`, `i - d`
+// and `i - j` (a `Duration`). Both are plain values: copied, sent to tasks and kept in structs like an
+// `int`. The timed waits take a `Duration`: `s.acquire_timeout(d)` gives `true` when a permit was taken,
+// `cv.wait_timeout(g, d)` gives `true` when it was notified and `false` when the time ran out, and
+// `c.recv_timeout(d)` gives the value or `null`. A wait is only ever asserted to last at least as long as
+// asked. The main task is the other party wherever a task waits, so the program finishes at any worker count.
+// Expected: sema OK, interpret OK.
+
+async fn giver(s: Semaphore) Task<int> {
+    s.release()
+    return 1
+}
+
+async fn sender(c: Channel<int>) Task<int> {
+    c.send(11)
+    return 1
+}
+
+async fn waker(m: Mutex<int>, cv: Condvar) Task<int> {
+    using let g = m.lock() {
+        *g = 42
+    }
+    cv.notify_all()
+    return 1
+}
+
+fn main() void {
+    // Durations.
+    let a: Duration = Duration.millis(1500)
+    let b: Duration = Duration.secs(2)
+    assert(a + b == Duration.millis(3500), "durations add")
+    assert(b - a == Duration.millis(500), "and subtract")
+    assert(a * 2 == Duration.secs(3), "scale by an int")
+    assert(b / 4 == Duration.millis(500), "and divide by one")
+    assert(a < b && b >= a && a != b, "and compare")
+    assert(a.as_secs() == 1 && a.as_millis() == 1500, "whole units")
+    assert(a.as_secs_double() == 1.5, "and the fraction")
+    assert(Duration.zero().is_zero() && !a.is_zero(), "zero is zero")
+    let copy = a
+    assert(copy == a, "a duration is copied like an int")
+
+    // Instants.
+    let start: Instant = Instant.now()
+    let later = start + Duration.secs(1)
+    assert(later > start, "an instant plus a duration is later")
+    assert(later - start == Duration.secs(1), "and the difference is that duration")
+    assert(later - Duration.secs(1) == start, "and goes back by it")
+    assert(start.elapsed() < Duration.secs(60), "elapsed is the time since")
+    assert(Instant.now() >= start, "the clock only goes forward")
+
+    // A timed acquire gives up when the time runs out and takes a permit that is there.
+    let s = Semaphore.new(0)
+    let began = Instant.now()
+    assert(!s.acquire_timeout(Duration.millis(30)), "no permit in time")
+    assert(began.elapsed() >= Duration.millis(30), "and it waited as long as asked")
+    let t1 = Task.spawn(giver(s))
+    assert(s.acquire_timeout(Duration.secs(60)), "a permit that another task releases in time")
+    t1.join()
+    s.release()
+    assert(s.acquire_timeout(Duration.zero()), "a permit that is there is taken at once")
+    assert(!s.acquire_timeout(Duration.zero()), "and none is not waited for")
+
+    // A timed receive gives the value, or null when the time runs out or the channel is closed and empty.
+    let c: Channel<int> = Channel.new()
+    assert(c.recv_timeout(Duration.millis(30)) == null, "nothing in time")
+    assert(!c.is_closed(), "a timeout does not close the channel")
+    let t2 = Task.spawn(sender(c))
+    assert(c.recv_timeout(Duration.secs(60)) == 11, "a value that another task sends in time")
+    t2.join()
+    c.close()
+    assert(c.recv_timeout(Duration.secs(60)) == null, "a closed empty channel does not wait")
+
+    // A timed wait on a condition variable: false when the time runs out, true when notified.
+    let m = Mutex.new(1)
+    let cv = Condvar.new()
+    using let g = m.lock() {
+        assert(!cv.wait_timeout(g, Duration.millis(30)), "nobody notified")
+        assert(*g == 1, "and the guard still shows the contents");
+    }
+    let t3 = Task.spawn(waker(m, cv))
+    using let g2 = m.lock() {
+        while *g2 != 42 {
+            cv.wait_timeout(g2, Duration.secs(60))
+        }
+        assert(*g2 == 42, "the guard shows what the other task put in")
+    }
+    t3.join()
+    println(a + b)
+    println(cv)
+}

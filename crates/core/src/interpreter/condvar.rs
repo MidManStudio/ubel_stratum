@@ -1,89 +1,134 @@
 // src/interpreter/condvar.rs
-//! The state behind `Condvar` (docs/ASYNC_SYNC_DESIGN.md, AS5d).
+//! The state behind `Condvar` (docs/ASYNC_SYNC_DESIGN.md, AS5d and AS5e).
 //!
 //! A condition variable lets a task that holds a `Mutex` guard wait until another task says the data
 //! under the mutex has changed. `cv.wait(g)` lets the mutex go, waits, takes the mutex again and
 //! refreshes the guard (`interpreter/guard.rs`); `cv.notify_one()` and `cv.notify_all()` release
-//! waiters. The mutex is the guard's business. This file is only the queue of waiters.
+//! waiters; `cv.wait_timeout(g, d)` is `wait` that gives up after `d`. The mutex is the guard's
+//! business. This file is only the queue of waiters.
 //!
-//! # Tickets
+//! # The queue
 //!
-//! A waiter takes a ticket from `next` while it still holds the mutex, then lets the mutex go and
-//! parks until `served` is above its ticket. `notify_one` raises `served` by one, which releases the
-//! oldest waiter, and `notify_all` raises `served` to `next`, which releases every waiter that has a
-//! ticket. Two things follow:
+//! A waiter joins the queue while it still holds the mutex, then lets the mutex go and parks until
+//! its own flag is set. `notify_one` takes the oldest waiter off the queue and sets its flag, and
+//! `notify_all` does that for every waiter in the queue. Three things follow:
 //!
-//! - A notification with nobody waiting is lost, as in Rust: `served` never goes above `next`, so a
-//!   task that starts to wait later is not released by it.
-//! - A waiter is released exactly once, in the order it came, and never by a wake that was meant for
-//!   another waiter. A task that is woken has no wake-up to share, so `wait` does not return early.
-//!   A program should still check its condition in a loop, since another task may have taken what
-//!   the notification was about before this one took the mutex again.
+//! - A notification with nobody waiting is lost, as in Rust: nothing is queued for a later waiter.
+//! - A waiter is released exactly once, in the order it came, and never by a notification meant for
+//!   another waiter, so `wait` does not return early. A program should still check its condition in a
+//!   loop, since another task may have taken what the notification was about before this one took
+//!   the mutex again.
+//! - A waiter that gives up (a timed wait whose time ran out) takes itself off the queue, so a later
+//!   `notify_one` goes to a task that is still waiting and not to one that has left. If the
+//!   notification came at the same moment, the waiter was already off the queue and counts as notified.
 //!
-//! Taking the ticket while the mutex is held is what makes a notification that is sent right after
-//! the mutex is let go reach the waiter: the ticket is already there, and the wait is over the moment
-//! it is looked at.
+//! Joining the queue while the mutex is held is what makes a notification that is sent the moment
+//! the mutex is let go reach the waiter: it is already queued, so its flag is set before it parks and
+//! the wait is over the moment it is looked at.
 
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::collections::VecDeque;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 
 use super::park;
 
+/// One task that waits. Its flag is the only thing the park condition reads.
+pub struct Waiter {
+    released: AtomicBool,
+}
+
+impl Waiter {
+    /// Has a notification released this waiter?
+    pub fn is_released(&self) -> bool {
+        self.released.load(Ordering::SeqCst)
+    }
+}
+
 pub struct CondvarCell {
-    /// Tickets handed out so far.
-    next: AtomicU64,
-    /// Tickets below this are released.
-    served: AtomicU64,
+    queue: Mutex<VecDeque<Arc<Waiter>>>,
+    /// The length of the queue, to print it and to decide whether a notification has anything to do.
+    len: AtomicUsize,
 }
 
 impl CondvarCell {
     pub fn new() -> CondvarCell {
-        CondvarCell { next: AtomicU64::new(0), served: AtomicU64::new(0) }
+        CondvarCell { queue: Mutex::new(VecDeque::new()), len: AtomicUsize::new(0) }
+    }
+
+    fn queue(&self) -> std::sync::MutexGuard<'_, VecDeque<Arc<Waiter>>> {
+        self.queue.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     /// Join the queue of waiters. Call it while the mutex is still held.
-    pub fn register(&self) -> u64 {
-        self.next.fetch_add(1, Ordering::SeqCst)
+    pub fn register(&self) -> Arc<Waiter> {
+        let waiter = Arc::new(Waiter { released: AtomicBool::new(false) });
+        let mut queue = self.queue();
+        queue.push_back(waiter.clone());
+        self.len.store(queue.len(), Ordering::SeqCst);
+        waiter
     }
 
-    /// Has `ticket` been released?
-    pub fn is_released(&self, ticket: u64) -> bool {
-        self.served.load(Ordering::SeqCst) > ticket
+    /// Wait through the executor until a notification releases `waiter`.
+    pub fn park(&self, waiter: &Arc<Waiter>) {
+        park::park_until(&|| waiter.is_released());
     }
 
-    /// Wait through the executor until `ticket` is released.
-    pub fn park(&self, ticket: u64) {
-        park::park_until(&|| self.is_released(ticket));
+    /// Wait through the executor until a notification releases `waiter` or `deadline` passes. `true`
+    /// when it was notified, `false` when the time ran out first; a timed-out waiter has left the queue.
+    pub fn park_until_deadline(&self, waiter: &Arc<Waiter>, deadline: std::time::Instant) -> bool {
+        if park::park_until_deadline(&|| waiter.is_released(), deadline) {
+            return true;
+        }
+        self.cancel(waiter)
+    }
+
+    /// Leave the queue without having been notified. `false` when the waiter was still queued and is
+    /// now gone (it timed out); `true` when a notification had already taken it off (it was notified).
+    fn cancel(&self, waiter: &Arc<Waiter>) -> bool {
+        let mut queue = self.queue();
+        match queue.iter().position(|w| Arc::ptr_eq(w, waiter)) {
+            Some(at) => {
+                queue.remove(at);
+                self.len.store(queue.len(), Ordering::SeqCst);
+                false
+            }
+            None => true,
+        }
     }
 
     /// Release the oldest waiter. Nothing happens when nobody waits.
     pub fn notify_one(&self) {
-        loop {
-            let served = self.served.load(Ordering::SeqCst);
-            if served >= self.next.load(Ordering::SeqCst) {
-                return;
-            }
-            if self.served.compare_exchange(served, served + 1, Ordering::SeqCst, Ordering::SeqCst).is_ok() {
-                park::wake();
-                return;
-            }
+        let released = {
+            let mut queue = self.queue();
+            let waiter = queue.pop_front();
+            self.len.store(queue.len(), Ordering::SeqCst);
+            waiter
+        };
+        if let Some(waiter) = released {
+            waiter.released.store(true, Ordering::SeqCst);
+            park::wake();
         }
     }
 
     /// Release every task that is waiting now. Tasks that start to wait later are not released.
     pub fn notify_all(&self) {
-        let target = self.next.load(Ordering::SeqCst);
-        let before = self.served.fetch_max(target, Ordering::SeqCst);
-        if before < target {
+        let released: Vec<Arc<Waiter>> = {
+            let mut queue = self.queue();
+            let all = queue.drain(..).collect();
+            self.len.store(0, Ordering::SeqCst);
+            all
+        };
+        if !released.is_empty() {
+            for waiter in &released {
+                waiter.released.store(true, Ordering::SeqCst);
+            }
             park::wake();
         }
     }
 
     /// How many tasks wait now.
     pub fn waiting(&self) -> usize {
-        // `served` is read first: it never goes above `next`, so the difference is never negative.
-        let served = self.served.load(Ordering::SeqCst);
-        let next = self.next.load(Ordering::SeqCst);
-        (next - served) as usize
+        self.len.load(Ordering::SeqCst)
     }
 }
 
@@ -97,8 +142,7 @@ impl Default for CondvarCell {
 mod tests {
     use super::*;
     use crate::interpreter::executor::{DefaultExecutor, Executor};
-    use std::sync::Arc;
-    use std::time::Duration;
+    use std::time::{Duration, Instant};
 
     #[test]
     fn a_new_condvar_has_nobody_waiting() {
@@ -106,10 +150,11 @@ mod tests {
     }
 
     #[test]
-    fn tickets_are_handed_out_in_order() {
+    fn joining_the_queue_counts_a_waiter_and_nobody_is_released_yet() {
         let cv = CondvarCell::new();
-        assert_eq!((cv.register(), cv.register(), cv.register()), (0, 1, 2));
+        let (a, b, c) = (cv.register(), cv.register(), cv.register());
         assert_eq!(cv.waiting(), 3);
+        assert!(!a.is_released() && !b.is_released() && !c.is_released());
     }
 
     #[test]
@@ -117,19 +162,19 @@ mod tests {
         let cv = CondvarCell::new();
         let (a, b, c) = (cv.register(), cv.register(), cv.register());
         cv.notify_one();
-        assert!(cv.is_released(a));
-        assert!(!cv.is_released(b) && !cv.is_released(c));
+        assert!(a.is_released());
+        assert!(!b.is_released() && !c.is_released());
         assert_eq!(cv.waiting(), 2);
         cv.notify_one();
-        assert!(cv.is_released(b) && !cv.is_released(c));
+        assert!(b.is_released() && !c.is_released());
     }
 
     #[test]
     fn notify_all_releases_every_waiter() {
         let cv = CondvarCell::new();
-        let tickets: Vec<u64> = (0..4).map(|_| cv.register()).collect();
+        let waiters: Vec<Arc<Waiter>> = (0..4).map(|_| cv.register()).collect();
         cv.notify_all();
-        assert!(tickets.iter().all(|t| cv.is_released(*t)));
+        assert!(waiters.iter().all(|w| w.is_released()));
         assert_eq!(cv.waiting(), 0);
     }
 
@@ -139,8 +184,8 @@ mod tests {
         cv.notify_one();
         cv.notify_all();
         cv.notify_one();
-        let ticket = cv.register();
-        assert!(!cv.is_released(ticket), "a task that starts to wait later is not released by an old notification");
+        let waiter = cv.register();
+        assert!(!waiter.is_released(), "a task that starts to wait later is not released by an old notification");
         assert_eq!(cv.waiting(), 1);
     }
 
@@ -150,8 +195,8 @@ mod tests {
         let early = cv.register();
         cv.notify_all();
         let late = cv.register();
-        assert!(cv.is_released(early));
-        assert!(!cv.is_released(late));
+        assert!(early.is_released());
+        assert!(!late.is_released());
     }
 
     #[test]
@@ -161,30 +206,100 @@ mod tests {
         cv.notify_one();
         cv.notify_one();
         cv.notify_one();
-        assert!(cv.is_released(first));
+        assert!(first.is_released());
         let second = cv.register();
-        assert!(!cv.is_released(second), "the extra calls did not store wake-ups");
+        assert!(!second.is_released(), "the extra calls did not store wake-ups");
+    }
+
+    #[test]
+    fn a_timed_wait_that_runs_out_leaves_the_queue_and_says_it_timed_out() {
+        let cv = CondvarCell::new();
+        let waiter = cv.register();
+        let started = Instant::now();
+        assert!(!cv.park_until_deadline(&waiter, started + Duration::from_millis(40)));
+        assert!(started.elapsed() >= Duration::from_millis(40));
+        assert_eq!(cv.waiting(), 0, "the waiter that gave up is no longer counted");
+        assert!(!waiter.is_released());
+    }
+
+    #[test]
+    fn a_waiter_that_timed_out_does_not_swallow_the_next_notify_one() {
+        let cv = CondvarCell::new();
+        let gone = cv.register();
+        assert!(!cv.park_until_deadline(&gone, Instant::now() - Duration::from_millis(1)));
+        let stays = cv.register();
+        cv.notify_one();
+        assert!(stays.is_released(), "the notification went to the task that is still waiting");
+        assert!(!gone.is_released());
+    }
+
+    #[test]
+    fn a_waiter_released_just_as_its_time_ran_out_counts_as_notified() {
+        let cv = CondvarCell::new();
+        let waiter = cv.register();
+        cv.notify_one();
+        // The deadline is past, but the notification came first: it was notified.
+        assert!(cv.park_until_deadline(&waiter, Instant::now() - Duration::from_millis(1)));
+    }
+
+    #[test]
+    fn giving_up_tells_a_waiter_that_is_still_queued_from_one_that_was_notified() {
+        let cv = CondvarCell::new();
+        let gone = cv.register();
+        let notified = cv.register();
+        let other = cv.register();
+        cv.notify_one();
+        assert!(gone.is_released(), "the oldest was released");
+        assert!(cv.cancel(&gone), "already off the queue: it counts as notified");
+        assert_eq!(cv.waiting(), 2);
+        assert!(!cv.cancel(&notified), "still queued: it timed out, and is off the queue now");
+        assert_eq!(cv.waiting(), 1);
+        assert!(!notified.is_released());
+        assert!(!cv.cancel(&other) && cv.waiting() == 0);
     }
 
     #[test]
     fn a_parked_waiter_is_released_by_a_notification_and_not_before() {
         let exec: Arc<dyn Executor> = Arc::new(DefaultExecutor::new());
         let cv = Arc::new(CondvarCell::new());
-        let ticket = cv.register();
-        let waiter = {
-            let (exec, cv) = (exec.clone(), cv.clone());
+        let waiter = cv.register();
+        let thread = {
+            let (exec, cv, waiter) = (exec.clone(), cv.clone(), waiter.clone());
             std::thread::spawn(move || {
                 park::attach(exec);
-                cv.park(ticket);
+                cv.park(&waiter);
                 park::detach();
             })
         };
         std::thread::sleep(Duration::from_millis(60));
-        assert!(!waiter.is_finished(), "nothing has been notified yet");
+        assert!(!thread.is_finished(), "nothing has been notified yet");
         park::attach(exec);
         cv.notify_one();
         park::detach();
-        waiter.join().unwrap();
+        thread.join().unwrap();
+    }
+
+    #[test]
+    fn a_timed_waiter_is_released_by_a_notification_before_the_deadline() {
+        let exec: Arc<dyn Executor> = Arc::new(DefaultExecutor::new());
+        let cv = Arc::new(CondvarCell::new());
+        let waiter = cv.register();
+        let began = Instant::now();
+        let thread = {
+            let (exec, cv, waiter) = (exec.clone(), cv.clone(), waiter.clone());
+            std::thread::spawn(move || {
+                park::attach(exec);
+                let notified = cv.park_until_deadline(&waiter, Instant::now() + Duration::from_secs(30));
+                park::detach();
+                notified
+            })
+        };
+        std::thread::sleep(Duration::from_millis(60));
+        park::attach(exec);
+        cv.notify_all();
+        park::detach();
+        assert!(thread.join().unwrap());
+        assert!(began.elapsed() < Duration::from_secs(10), "it ended at the notification, not at its 30 second deadline");
     }
 
     #[test]
@@ -193,11 +308,11 @@ mod tests {
         let cv = Arc::new(CondvarCell::new());
         let mut handles = Vec::new();
         for _ in 0..4 {
-            let ticket = cv.register();
+            let waiter = cv.register();
             let (exec, cv) = (exec.clone(), cv.clone());
             handles.push(std::thread::spawn(move || {
                 park::attach(exec);
-                cv.park(ticket);
+                cv.park(&waiter);
                 park::detach();
             }));
         }

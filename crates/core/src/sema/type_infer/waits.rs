@@ -73,36 +73,49 @@ impl<'a> InferCtx<'a> {
         let exprs = arg_exprs(args);
         let needed = match method {
             "wait" => 1,
+            "wait_timeout" => 2,
             "notify_one" | "notify_all" => 0,
             _ => return self.no_such_wait_method("Condvar", method, &exprs, span),
         };
-        let void = self.void_ty();
+        let result = if method == "wait_timeout" { self.bool_ty() } else { self.void_ty() };
         if exprs.len() != needed {
             self.errors.add_type_error(TypeError::ArgumentCountMismatch { expected: needed, found: exprs.len(), span });
             for e in &exprs { self.infer_expr(e); }
-            return void;
+            return result;
         }
-        if method == "wait" {
+        if method == "wait" || method == "wait_timeout" {
             let found = self.infer_expr(exprs[0]);
             let held = self.fresh_var();
             let guard = self.ctx.types.insert(SemaType::Sync { kind: SyncKind::MutexGuard, args: vec![held] });
             self.unify(guard, found, exprs[0].span);
         }
-        void
+        if method == "wait_timeout" {
+            let found = self.infer_expr(exprs[1]);
+            let duration = self.duration_ty();
+            self.unify(duration, found, exprs[1].span);
+        }
+        result
     }
 
     /// A method called on a `Semaphore`.
     pub(super) fn infer_semaphore_method<'ast>(&mut self, method: &str, args: &'ast [Arg<'ast>], span: Span) -> TypeId {
         let exprs = arg_exprs(args);
-        let result = match method {
-            "acquire" | "release" => self.void_ty(),
-            "try_acquire"         => self.bool_ty(),
-            "available"           => self.int_ty(),
+        let (needed, result) = match method {
+            "acquire" | "release" => (0, self.void_ty()),
+            "try_acquire"         => (0, self.bool_ty()),
+            "available"           => (0, self.int_ty()),
+            "acquire_timeout"     => (1, self.bool_ty()),
             _ => return self.no_such_wait_method("Semaphore", method, &exprs, span),
         };
-        if !exprs.is_empty() {
-            self.errors.add_type_error(TypeError::ArgumentCountMismatch { expected: 0, found: exprs.len(), span });
+        if exprs.len() != needed {
+            self.errors.add_type_error(TypeError::ArgumentCountMismatch { expected: needed, found: exprs.len(), span });
             for e in &exprs { self.infer_expr(e); }
+            return result;
+        }
+        if method == "acquire_timeout" {
+            let found = self.infer_expr(exprs[0]);
+            let duration = self.duration_ty();
+            self.unify(duration, found, exprs[0].span);
         }
         result
     }

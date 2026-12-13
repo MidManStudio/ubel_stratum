@@ -143,6 +143,33 @@ impl ChannelCell {
         }
     }
 
+    /// Take the oldest value out, waiting through the executor until `deadline` while the channel is
+    /// empty. `None` when the time ran out, or when the channel is closed and nothing is left (`is_closed`
+    /// says which). A value that is there is taken even with a deadline already past.
+    pub fn recv_until(&self, deadline: std::time::Instant) -> Option<Value> {
+        loop {
+            if let Some(v) = self.try_recv() {
+                return Some(v);
+            }
+            if self.is_closed() && self.is_empty() {
+                return None;
+            }
+            if std::time::Instant::now() >= deadline {
+                return None;
+            }
+            self.waiters.fetch_add(1, Ordering::SeqCst);
+            let ready = park::park_until_deadline(
+                &|| self.is_closed() || self.len.load(Ordering::SeqCst) > 0,
+                deadline,
+            );
+            self.waiters.fetch_sub(1, Ordering::SeqCst);
+            if !ready {
+                // A value that came at the deadline is still taken.
+                return self.try_recv();
+            }
+        }
+    }
+
     /// Take the oldest value out if there is one, and never wait.
     pub fn try_recv(&self) -> Option<Value> {
         let sent = {
@@ -182,6 +209,51 @@ mod tests {
 
     fn bounded(n: i64) -> Arc<ChannelCell> {
         Arc::new(ChannelCell::bounded(n).unwrap())
+    }
+
+        #[test]
+    fn a_timed_recv_takes_a_value_that_is_there_and_gives_up_on_an_empty_channel() {
+        let c = unbounded();
+        c.send(&int(4), 0).unwrap();
+        let past = std::time::Instant::now() - Duration::from_millis(5);
+        assert_eq!(as_int(c.recv_until(past).unwrap()), 4);
+        assert!(c.recv_until(past).is_none());
+        let started = std::time::Instant::now();
+        assert!(c.recv_until(started + Duration::from_millis(40)).is_none());
+        assert!(started.elapsed() >= Duration::from_millis(40));
+        assert!(!c.is_closed(), "a timeout does not close the channel");
+        assert_eq!(c.waiters.load(Ordering::SeqCst), 0, "the waiter is not left counted");
+    }
+
+    #[test]
+    fn a_timed_recv_on_a_closed_empty_channel_returns_at_once() {
+        let c = unbounded();
+        c.close();
+        let started = std::time::Instant::now();
+        assert!(c.recv_until(started + Duration::from_secs(30)).is_none());
+        assert!(started.elapsed() < Duration::from_secs(10));
+    }
+
+    #[test]
+    fn a_timed_recv_gets_a_value_sent_before_the_deadline() {
+        let exec: Arc<dyn Executor> = Arc::new(DefaultExecutor::new());
+        let c = unbounded();
+        let began = std::time::Instant::now();
+        let receiver = {
+            let (exec, c) = (exec.clone(), c.clone());
+            thread::spawn(move || {
+                park::attach(exec);
+                let got = c.recv_until(std::time::Instant::now() + Duration::from_secs(30)).map(as_int);
+                park::detach();
+                got
+            })
+        };
+        thread::sleep(Duration::from_millis(50));
+        park::attach(exec);
+        c.send(&int(9), 0).unwrap();
+        park::detach();
+        assert_eq!(receiver.join().unwrap(), Some(9));
+        assert!(began.elapsed() < Duration::from_secs(10), "it ended at the send, not at its 30 second deadline");
     }
 
     #[test]
