@@ -9,6 +9,7 @@ extern fn fabs(x: double) double
 safe extern fn sqrtf(x: float) float
 extern fn hypot(x: f64, y: f64) f64
 
+@tier(low)
 fn main() void {
     let a = unsafe { llabs(-3) }
     let b = unsafe { toupper(97) }

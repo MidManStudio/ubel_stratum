@@ -41,7 +41,7 @@ fn a_list_in_an_extern_signature_is_refused() {
 #[test]
 fn usize_and_isize_are_scalars_now() {
     for ty in ["usize", "isize"] {
-        let src = format!("extern fn f(x: {ty}) {ty}\n\nfn main() void {{\n    let r = unsafe {{ f(1) }}\n    println(r)\n}}\n");
+        let src = format!("extern fn f(x: {ty}) {ty}\n\n@tier(low)\nfn main() void {{\n    let r = unsafe {{ f(1) }}\n    println(r)\n}}\n");
         assert!(ubel_llvm::compile(&src).is_ok(), "{ty} in an extern signature compiles since step 4");
     }
 }

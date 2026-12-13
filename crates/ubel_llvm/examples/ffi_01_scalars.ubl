@@ -28,6 +28,7 @@ extern fn c_mix(a: double, b: float) double
 extern fn c_bump(by: i32) void
 extern fn c_counter() i32
 
+@tier(low)
 fn main() void {
     unsafe {
         println(c_neg8(-128))

@@ -25,7 +25,7 @@ fn refusal(source: &str) -> String {
 
 /// A program with `externs` first and a `main` holding `body`.
 fn program(externs: &str, body: &str) -> String {
-    format!("{externs}\n\nfn main() void {{\n{body}\n}}\n")
+    format!("{externs}\n\n@tier(low)\nfn main() void {{\n{body}\n}}\n")
 }
 
 // -- The protocol between the emitter and the driver ---------------------------------------------------------------

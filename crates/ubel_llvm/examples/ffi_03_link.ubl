@@ -10,6 +10,7 @@ extern fn hypot(x: f64, y: f64) f64
 @link("m")
 safe extern fn fabs(x: f64) f64
 
+@tier(low)
 fn main() void {
     let a = unsafe { llabs(-3) }
     let b = unsafe { hypot(3.0 as f64, 4.0 as f64) }

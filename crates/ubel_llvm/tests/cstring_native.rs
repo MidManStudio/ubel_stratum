@@ -18,7 +18,7 @@ const EXTERNS: &str = r#"extern fn c_len(s: Ptr<u8>) usize
 extern fn c_equal(a: Ptr<u8>, b: Ptr<u8>) i32"#;
 
 fn program(body: &str) -> String {
-    format!("{EXTERNS}\n\nfn main() void {{\n{body}\n}}\n")
+    format!("{EXTERNS}\n\n@tier(low)\nfn main() void {{\n{body}\n}}\n")
 }
 
 fn ir_for(source: &str, target: &Target) -> String {
@@ -124,14 +124,17 @@ fn a_c_string_needs_no_allocation_so_a_low_function_may_use_one() {
 }
 
 #[test]
-fn a_c_string_is_the_same_in_every_tier() {
+fn a_c_string_in_a_low_function_works_from_every_tier() {
+    // A c string and the call that reads it are LOW-only (docs/FFI_DESIGN.md, D31): the other tiers call the LOW
+    // function and see only the integer it returns, so the constant exists in one function.
     let src = format!(
-        "{EXTERNS}\n\n@tier(low)\nfn from_low() usize {{\n    return unsafe {{ c_len(c\"low\") }}\n}}\n\n@tier(mid)\nfn from_mid() usize {{\n    return unsafe {{ c_len(c\"mid\") }}\n}}\n\nfn main() void {{\n    let h = unsafe {{ c_len(c\"high\") }}\n    println(from_low(), from_mid(), h)\n}}\n"
+        "{EXTERNS}\n\n@tier(low)\nfn from_low() usize {{\n    return unsafe {{ c_len(c\"low\") }}\n}}\n\n@tier(mid)\nfn from_mid() usize {{\n    return from_low()\n}}\n\nfn main() void {{\n    println(from_low(), from_mid())\n}}\n"
     );
     let ir = ir_for(&src, &T64);
-    for name in ["ubel_from_low", "ubel_from_mid"] {
+    assert!(function_body(&ir, "ubel_from_low").contains("ptrtoint (ptr @.cstr."), "the LOW function holds the constant");
+    for name in ["ubel_from_mid", "ubel_main"] {
         let body = function_body(&ir, name);
-        assert!(body.contains("ptrtoint (ptr @.cstr."), "{name}: {body}");
+        assert!(!body.contains(".cstr."), "{name} calls the LOW function and holds no constant: {body}");
     }
 }
 
@@ -234,6 +237,7 @@ fn low_len() usize {
     return unsafe { c_len(c"from low") }
 }
 
+@tier(low)
 fn main() void {
     unsafe {
         println(c_len(c"hello"), c_len(c""), c_len(c"tab\there\n"), c_len(c"say \"hi\" \\ back"), c_len(c"h\u00e9llo"))

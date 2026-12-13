@@ -1,5 +1,6 @@
 // An `extern type` is an opaque C pointer (docs/FFI_DESIGN.md, D21, step 5): a Ubel handle is an unsigned integer as
-// wide as a pointer, so it can sit in a local, a parameter, a result, a struct field and a list. `==` compares the
+// wide as a pointer, so it can sit in a local, a parameter, a result, a struct field and a list, in any tier: only the calls into C are LOW-only
+// (D31), so each one is in a small @tier(low) function and `main` holds the handles as plain values. `==` compares the
 // addresses; `as usize` and `n as Counter` cross to an integer and back (a cast that makes a handle from 0 stops the
 // program: a handle that is not optional is never NULL). The same source and the same C file are built at 32 and
 // at 64 bits.
@@ -16,6 +17,26 @@ extern fn c_counter_add(c: Counter, by: i64) i64
 extern fn c_counter_get(c: Counter) i64
 extern fn c_counter_free(c: Counter)
 
+@tier(low)
+fn counter_new(start: i64) Counter {
+    return unsafe { c_counter_new(start) }
+}
+
+@tier(low)
+fn counter_add(c: Counter, by: i64) i64 {
+    return unsafe { c_counter_add(c, by) }
+}
+
+@tier(low)
+fn counter_get(c: Counter) i64 {
+    return unsafe { c_counter_get(c) }
+}
+
+@tier(low)
+fn counter_free(c: Counter) void {
+    unsafe { c_counter_free(c) }
+}
+
 struct Pair {
     left: Counter
     right: Counter
@@ -23,30 +44,28 @@ struct Pair {
 }
 
 fn main() void {
-    unsafe {
-        let a = c_counter_new(1)
-        let b = c_counter_new(2)
-        println(a == b)
-        println(a == a)
-        let address = a as usize
-        let again = address as Counter
-        println(again == a)
-        println(address != 0)
+    let a = counter_new(1)
+    let b = counter_new(2)
+    println(a == b)
+    println(a == a)
+    let address = a as usize
+    let again = address as Counter
+    println(again == a)
+    println(address != 0)
 
-        let p = Pair { left = a, right = b, tag = 3 }
-        println(c_counter_add(p.left, 10))
-        println(c_counter_add(p.right, 20))
+    let p = Pair { left = a, right = b, tag = 3 }
+    println(counter_add(p.left, 10))
+    println(counter_add(p.right, 20))
 
-        let hs: List<Counter> = List.new()
-        hs.push(a)
-        hs.push(b)
-        let mut total = 0
-        for h in hs {
-            total += c_counter_get(h)
-        }
-        println(total)
-        for h in hs {
-            c_counter_free(h)
-        }
+    let hs: List<Counter> = List.new()
+    hs.push(a)
+    hs.push(b)
+    let mut total = 0
+    for h in hs {
+        total += counter_get(h)
+    }
+    println(total)
+    for h in hs {
+        counter_free(h)
     }
 }

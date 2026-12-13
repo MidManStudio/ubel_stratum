@@ -1,6 +1,7 @@
 // Not supported yet: an optional pointer, `Ptr<T>?` (docs/FFI_DESIGN.md, D28). Any `Ptr<T>` may be NULL itself, so the
 // optional has nothing to add: test a pointer with `is_null()`.
 // expect-refusal: an optional pointer
+@tier(low)
 fn show(p: Ptr<u8>?) void {
     println(1)
 }

@@ -23,7 +23,7 @@ fn refusal(source: &str) -> String {
 
 /// A program with `externs` first and a `main` holding `body`.
 fn program(externs: &str, body: &str) -> String {
-    format!("{externs}\n\nfn main() void {{\n{body}\n}}\n")
+    format!("{externs}\n\n@tier(low)\nfn main() void {{\n{body}\n}}\n")
 }
 
 // -- The declaration and the call -------------------------------------------------------------------------------
@@ -84,14 +84,12 @@ fn a_void_result_and_the_float_and_double_spellings() {
 }
 
 #[test]
-fn a_mid_function_and_a_closure_can_call_an_extern() {
-    // An extern is LOW, the one tier callable from every tier.
-    let src = program(
-        "extern fn labs(x: i64) i64\n\n@tier(mid)\nfn in_mid() i64 {\n    return unsafe { labs(-4) }\n}",
-        "    let f = unsafe { fn(x: i64) labs(x) }\n    println(in_mid(), f(-5))",
-    );
-    let out = ir(&src);
-    assert!(out.matches("call i64 @labs(").count() >= 2, "{out}");
+fn a_mid_function_and_a_closure_reach_an_extern_through_a_low_function() {
+    // An extern is LOW, and so is every call of one (D31): the other tiers call a LOW function that makes the call.
+    let src = "extern fn labs(x: i64) i64\n\n@tier(low)\nfn abs_low(x: i64) i64 {\n    return unsafe { labs(x) }\n}\n\n@tier(mid)\nfn in_mid() i64 {\n    return abs_low(-4)\n}\n\nfn main() void {\n    let f = fn(x: i64) abs_low(x)\n    println(in_mid(), f(-5))\n}\n";
+    let out = ir(src);
+    assert_eq!(out.matches("call i64 @labs(").count(), 1, "only the LOW function calls C: {out}");
+    assert!(out.matches("call i64 @ubel_abs_low(").count() >= 2, "the MID function and the closure call the LOW one: {out}");
 }
 
 // -- Symbols: @link_name, sharing, the reserved names -------------------------------------------------------------

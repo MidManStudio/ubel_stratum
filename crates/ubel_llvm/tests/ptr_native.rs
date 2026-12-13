@@ -25,7 +25,13 @@ extern fn c_sum(cs: Ptr<Counter>, n: usize) i64
 extern fn get_buf() Ptr<u8>"#;
 
 fn program(externs: &str, body: &str) -> String {
-    format!("{externs}\n\nfn main() void {{\n{body}\n}}\n")
+    format!("{externs}\n\n@tier(low)\nfn main() void {{\n{body}\n}}\n")
+}
+
+/// A program whose HIGH `main` makes a list `xs` of `elem` and hands it to the LOW function `run_low`, which holds `body`:
+/// `as_ptr` and every call into C are LOW-only (docs/FFI_DESIGN.md, D31) and LOW cannot make a list.
+fn with_list(externs: &str, elem: &str, body: &str) -> String {
+    format!("{externs}\n\n@tier(low)\nfn run_low(xs: List<{elem}>) void {{\n{body}\n}}\n\nfn main() void {{\n    let xs: List<{elem}> = List.new()\n    run_low(xs)\n}}\n")
 }
 
 fn ir_for(source: &str, target: &Target) -> String {
@@ -59,15 +65,9 @@ fn lines_with<'a>(text: &'a str, needle: &str) -> Vec<&'a str> {
 
 #[test]
 fn a_pointer_is_an_integer_as_wide_as_a_pointer() {
-    let src = program(
-        EXTERNS,
-        r#"    let xs: List<u8> = List.new()
-    let n = unsafe { sum_bytes(xs.as_ptr(), 0) }
-    let slots: List<Ptr<u8>> = List.new()
-    unsafe { fill_ptrs(slots.as_ptr(), 0) }
-    let cs: List<Counter> = List.new()
-    let total = unsafe { c_sum(cs.as_ptr(), 0) }
-    println(n, total)"#,
+    // The lists come from HIGH `main`; a pointer to a pointer is a NULL cast, since a list of pointers cannot be made.
+    let src = format!(
+        "{EXTERNS}\n\n@tier(low)\nfn run_low(xs: List<u8>, cs: List<Counter>) void {{\n    let n = unsafe {{ sum_bytes(xs.as_ptr(), 0) }}\n    unsafe {{ fill_ptrs(0 as Ptr<Ptr<u8>>, 0) }}\n    let total = unsafe {{ c_sum(cs.as_ptr(), 0) }}\n    println(n, total)\n}}\n\nfn main() void {{\n    let xs: List<u8> = List.new()\n    let cs: List<Counter> = List.new()\n    run_low(xs, cs)\n}}\n"
     );
     let wide = ir_for(&src, &T64);
     assert!(wide.contains("declare i64 @sum_bytes(i64, i64)"), "{wide}");
@@ -81,7 +81,7 @@ fn a_pointer_is_an_integer_as_wide_as_a_pointer() {
 
 #[test]
 fn as_ptr_loads_the_array_address_of_the_list_and_converts_it_to_an_integer() {
-    let src = program(EXTERNS, "    let xs: List<u8> = List.new()\n    let p = xs.as_ptr()\n    let n = unsafe { sum_bytes(p, 0) }\n    println(n)");
+    let src = with_list(EXTERNS, "u8", "    let p = xs.as_ptr()\n    let n = unsafe { sum_bytes(p, 0) }\n    println(n)");
     for (target, int) in [(&T64, "i64"), (&T32, "i32")] {
         let out = ir_for(&src, target);
         assert_eq!(out.matches("= ptrtoint ptr %").count(), 1, "one conversion, in as_ptr: {out}");
@@ -115,10 +115,7 @@ fn a_cast_to_a_pointer_is_not_trapped_where_a_cast_to_a_handle_is() {
 
 #[test]
 fn a_cast_between_pointer_types_costs_nothing() {
-    let src = program(
-        EXTERNS,
-        "    let xs: List<u32> = List.new()\n    let q = xs.as_ptr() as Ptr<u8>\n    let n = unsafe { sum_bytes(q, 4) }\n    println(n)",
-    );
+    let src = with_list(EXTERNS, "u32", "    let q = xs.as_ptr() as Ptr<u8>\n    let n = unsafe { sum_bytes(q, 4) }\n    println(n)");
     for target in [&T64, &T32] {
         let out = ir_for(&src, target);
         for op in [" trunc ", " zext ", " sext "] {
@@ -149,62 +146,46 @@ fn a_cast_to_an_integer_and_back_follows_the_integer_rules() {
 }
 
 #[test]
-fn pointers_live_in_fields_lists_parameters_results_and_compare_by_address() {
+fn pointers_are_parameters_and_results_and_compare_by_address() {
+    // A pointer field or a list of pointers cannot be built any more: a value of type `Ptr` exists only in LOW (D31), and
+    // LOW makes neither structs nor lists yet. Those tests return with LOW's allocation (docs/LLVM_ROADMAP.md, B3).
     let src = format!(
         r#"{EXTERNS}
 
-struct Pair {{
-    left: Ptr<u8>
-    right: Ptr<u8>
-    tag: int
+@tier(low)
+fn pick(a: Ptr<u8>, b: Ptr<u8>, second: bool) Ptr<u8> {{
+    if second {{
+        return b
+    }}
+    return a
 }}
 
-fn pick(p: Pair, second: bool) Ptr<u8> {{
-    if second {{
-        return p.right
-    }}
-    return p.left
+@tier(low)
+fn run_low(xs: List<u8>) void {{
+    let first = xs.as_ptr()
+    let other = unsafe {{ get_buf() }}
+    let a = pick(first, other, false)
+    let b = pick(first, other, true)
+    println(a == first, b != first, b.is_null())
 }}
 
 fn main() void {{
     let xs: List<u8> = List.new()
-    let first = xs.as_ptr()
-    let p = Pair {{ left = first, right = unsafe {{ get_buf() }}, tag = 0 }}
-    let ps: List<Ptr<u8>> = List.new()
-    ps.push(pick(p, false))
-    ps.push(pick(p, true))
-    println(ps[0] == first, ps[1] != first, ps[0].is_null())
+    run_low(xs)
 }}
 "#
     );
     for target in [&T64, &T32] {
         let out = ir_for(&src, target);
         assert!(out.contains("icmp eq "), "{out}");
-        assert_eq!(out.matches("call void @ubel_panic(").count(), 0, "a list of pointers or a pointer field is never trapped: {out}");
-    }
-}
-
-#[test]
-fn an_element_type_found_later_still_gives_a_pointer() {
-    // Sema fixes the element type after the pointer is made: the pointer's own type does not depend on it.
-    let src = program(EXTERNS, "    let xs = List.new()\n    let p = xs.as_ptr()\n    xs.push(5 as u8)\n    let n = unsafe { sum_bytes(p, 1) }\n    println(n)");
-    let out = ir(&src);
-    assert_eq!(out.matches("= ptrtoint ptr %").count(), 1, "{out}");
-}
-
-#[test]
-fn a_list_of_pointers_takes_its_element_type_from_sema_alone() {
-    // No annotation: the list's element type is the pointer sema found from the push, which `ty_of_sema` has to lower.
-    let src = program(EXTERNS, "    let xs: List<u8> = List.new()\n    let ps = List.new()\n    ps.push(xs.as_ptr())\n    println(ps[0].is_null())");
-    for target in [&T64, &T32] {
-        ir_for(&src, target);
+        assert_eq!(out.matches("call void @ubel_panic(").count(), 0, "a pointer parameter or result is never trapped: {out}");
     }
 }
 
 #[test]
 fn every_list_of_numbers_or_bool_has_a_pointer() {
     for elem in ["bool", "i8", "u8", "i16", "u16", "i32", "u32", "i64", "u64", "int", "usize", "f32", "f64"] {
-        let src = program("", &format!("    let xs: List<{elem}> = List.new()\n    println(xs.as_ptr().is_null())"));
+        let src = with_list("", elem, "    println(xs.as_ptr().is_null())");
         let out = ir(&src);
         assert_eq!(out.matches("= ptrtoint ptr %").count(), 1, "{elem}: {out}");
     }
@@ -213,7 +194,7 @@ fn every_list_of_numbers_or_bool_has_a_pointer() {
 #[test]
 fn a_pointer_goes_through_a_function_that_is_not_extern() {
     let src = format!(
-        "{EXTERNS}\n\n@tier(low)\nfn is_none(p: Ptr<u8>) bool {{\n    return p.is_null()\n}}\n\nfn main() void {{\n    println(is_none(unsafe {{ get_buf() }}))\n}}\n"
+        "{EXTERNS}\n\n@tier(low)\nfn is_none(p: Ptr<u8>) bool {{\n    return p.is_null()\n}}\n\n@tier(low)\nfn buf_is_none() bool {{\n    return is_none(unsafe {{ get_buf() }})\n}}\n\nfn main() void {{\n    println(buf_is_none())\n}}\n"
     );
     let out = ir(&src);
     assert!(out.contains("define i1 @ubel_is_none(i64 "), "{out}");
@@ -222,7 +203,7 @@ fn a_pointer_goes_through_a_function_that_is_not_extern() {
 #[test]
 fn a_pointer_to_the_spelled_int_is_fine_outside_an_extern_signature() {
     // `int` is Ubel's 64-bit integer; only an extern signature has to say which C integer it means (D15).
-    let src = "fn first(p: Ptr<int>) bool {\n    return p.is_null()\n}\n\nfn main() void {\n    let xs: List<int> = List.new()\n    println(first(xs.as_ptr()))\n}\n";
+    let src = "@tier(low)\nfn first(p: Ptr<int>) bool {\n    return p.is_null()\n}\n\n@tier(low)\nfn run_low(xs: List<int>) void {\n    println(first(xs.as_ptr()))\n}\n\nfn main() void {\n    let xs: List<int> = List.new()\n    run_low(xs)\n}\n";
     ir(src);
 }
 
@@ -230,7 +211,7 @@ fn a_pointer_to_the_spelled_int_is_fine_outside_an_extern_signature() {
 
 #[test]
 fn a_pointer_to_a_string_a_struct_an_enum_or_a_list_is_refused() {
-    let ptr_to = |ty: &str| format!("struct S {{\n    a: int\n}}\n\nenum E {{\n    A\n    B\n}}\n\nfn f(p: Ptr<{ty}>) void {{\n    println(1)\n}}\n\nfn main() void {{\n    println(1)\n}}\n");
+    let ptr_to = |ty: &str| format!("struct S {{\n    a: int\n}}\n\nenum E {{\n    A\n    B\n}}\n\n@tier(low)\nfn f(p: Ptr<{ty}>) void {{\n    println(1)\n}}\n\nfn main() void {{\n    println(1)\n}}\n");
     for ty in ["string", "S", "E", "List<int>"] {
         not_supported(&ptr_to(ty), "a pointer to this type");
     }
@@ -238,7 +219,7 @@ fn a_pointer_to_a_string_a_struct_an_enum_or_a_list_is_refused() {
 
 #[test]
 fn a_pointer_to_void_or_short_is_refused_with_its_own_words() {
-    let ptr_to = |ty: &str| format!("fn f(p: Ptr<{ty}>) void {{\n    println(1)\n}}\n\nfn main() void {{\n    println(1)\n}}\n");
+    let ptr_to = |ty: &str| format!("@tier(low)\nfn f(p: Ptr<{ty}>) void {{\n    println(1)\n}}\n\nfn main() void {{\n    println(1)\n}}\n");
     not_supported(&ptr_to("void"), "a pointer to `void`");
     not_supported(&ptr_to("short"), "a pointer to `short` or `ushort`");
     not_supported(&ptr_to("ushort"), "a pointer to `short` or `ushort`");
@@ -247,23 +228,18 @@ fn a_pointer_to_void_or_short_is_refused_with_its_own_words() {
 #[test]
 fn as_ptr_on_a_list_of_ubel_objects_is_refused() {
     for elem in ["string", "List<int>"] {
-        let src = program("", &format!("    let xs: List<{elem}> = List.new()\n    let p = xs.as_ptr()\n    println(1)"));
+        let src = with_list("", elem, "    let p = xs.as_ptr()\n    println(1)");
         not_supported(&src, "`as_ptr` on a list of strings, structs, enums or lists");
     }
-    let structs = "struct S {\n    a: int\n}\n\nfn main() void {\n    let xs: List<S> = List.new()\n    let p = xs.as_ptr()\n    println(1)\n}\n";
-    not_supported(structs, "`as_ptr` on a list of strings, structs, enums or lists");
+    let structs = with_list("struct S {\n    a: int\n}", "S", "    let p = xs.as_ptr()\n    println(1)");
+    not_supported(&structs, "`as_ptr` on a list of strings, structs, enums or lists");
 }
 
 #[test]
-fn printing_a_pointer_is_refused_directly_in_a_string_and_in_a_list() {
-    for body in [
-        "    let p = unsafe { get_buf() }\n    println(p)",
-        "    let p = unsafe { get_buf() }\n    println($\"at {p}\")",
-        "    let p = unsafe { get_buf() }\n    let s = $\"at {p}\"\n    println(s)",
-        "    let p = unsafe { get_buf() }\n    let ps: List<Ptr<u8>> = List.new()\n    ps.push(p)\n    println(ps)",
-    ] {
-        not_supported(&program(EXTERNS, body), "printing a pointer");
-    }
+fn printing_a_pointer_is_refused() {
+    // Only the direct form is reachable: an interpolated string or a list of pointers needs a pointer in HIGH or an
+    // allocation in LOW, and neither exists (D31).
+    not_supported(&program(EXTERNS, "    let p = unsafe { get_buf() }\n    println(p)"), "printing a pointer");
 }
 
 #[test]
@@ -274,14 +250,14 @@ fn an_address_and_a_null_test_print_through_a_cast_or_a_method() {
 
 #[test]
 fn an_optional_pointer_is_refused_wherever_it_is_written_or_inferred() {
-    let parameter = "fn show(p: Ptr<u8>?) void {\n    println(1)\n}\n\nfn main() void {\n    show(null)\n}\n";
+    let parameter = "@tier(low)\nfn show(p: Ptr<u8>?) void {\n    println(1)\n}\n\nfn main() void {\n    show(null)\n}\n";
     not_supported(parameter, "an optional pointer");
     let local = program(EXTERNS, "    let p = unsafe { get_buf() }\n    let m: Ptr<u8>? = p\n    println(1)");
     not_supported(&local, "an optional pointer");
     let field = "struct S {\n    p: Ptr<u8>?\n    n: int\n}\n\nfn main() void {\n    println(1)\n}\n";
     not_supported(field, "an optional pointer");
     // `pop` on a list of pointers gives `Ptr<u8>?` without the program writing it.
-    let popped = program(EXTERNS, "    let p = unsafe { get_buf() }\n    let ps: List<Ptr<u8>> = List.new()\n    ps.push(p)\n    let x = ps.pop()\n    println(1)");
+    let popped = with_list(EXTERNS, "Ptr<u8>", "    let x = xs.pop()\n    println(1)");
     not_supported(&popped, "an optional pointer");
 }
 
@@ -400,12 +376,8 @@ const BUFFERS_UBL: &str = r#"extern fn c_is_null(p: Ptr<u32>) i32
 extern fn c_fill(out: Ptr<u32>, n: usize)
 extern fn c_count_or_fill(out: Ptr<u32>, capacity: usize) i64
 
-fn main() void {
-    let none: List<u32> = List.new()
-    let buf: List<u32> = List.new()
-    for i in 0 .. 4 {
-        buf.push(0 as u32)
-    }
+@tier(low)
+fn exercise(none: List<u32>, buf: List<u32>) void {
     unsafe {
         println(none.as_ptr().is_null(), c_is_null(none.as_ptr()))
         println((0 as Ptr<u32>).is_null(), c_is_null(0 as Ptr<u32>))
@@ -417,6 +389,15 @@ fn main() void {
         let again = c_count_or_fill(buf.as_ptr(), buf.len() as usize)
         println(again, buf[0], buf[3])
     }
+}
+
+fn main() void {
+    let none: List<u32> = List.new()
+    let buf: List<u32> = List.new()
+    for i in 0 .. 4 {
+        buf.push(0 as u32)
+    }
+    exercise(none, buf)
 }
 "#;
 

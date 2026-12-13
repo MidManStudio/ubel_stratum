@@ -6,6 +6,7 @@
 extern fn c_size_echo(x: usize) usize
 extern fn c_ssize_neg(x: isize) isize
 
+@tier(low)
 fn main() void {
     unsafe {
         println(c_size_echo(41))

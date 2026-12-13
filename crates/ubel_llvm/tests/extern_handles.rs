@@ -18,8 +18,17 @@ const T64: Target = Target { ptr_bits: 64, long_bits: 64 };
 
 const EXTERNS: &str = "extern type Counter\nextern fn c_new(start: i64) Counter\nextern fn c_get(c: Counter) i64\nextern fn c_free(c: Counter)";
 
+/// The LOW functions that make and read a handle: an extern call is LOW-only (docs/FFI_DESIGN.md, D31), the other tiers
+/// hold the handle as a plain value and call these.
+const WRAP: &str = "@tier(low)\nfn new_counter(start: i64) Counter {\n    return unsafe { c_new(start) }\n}\n\n@tier(low)\nfn counter_get(c: Counter) i64 {\n    return unsafe { c_get(c) }\n}";
+
 fn program(externs: &str, body: &str) -> String {
-    format!("{externs}\n\nfn main() void {{\n{body}\n}}\n")
+    format!("{externs}\n\n@tier(low)\nfn main() void {{\n{body}\n}}\n")
+}
+
+/// `externs`, the LOW wrappers and a HIGH `main` holding `body`.
+fn program_high(externs: &str, body: &str) -> String {
+    format!("{externs}\n\n{WRAP}\n\nfn main() void {{\n{body}\n}}\n")
 }
 
 fn ir_for(source: &str, target: &Target) -> String {
@@ -89,26 +98,25 @@ fn a_handle_is_unsigned_so_it_widens_by_zero_extension() {
 #[test]
 fn handles_live_in_fields_lists_parameters_results_and_closures() {
     let src = format!(
-        "{EXTERNS}\n\nstruct Pair {{\n    left: Counter\n    right: Counter\n    tag: int\n}}\n\n\
-         fn make(n: i64) Counter {{\n    return unsafe {{ c_new(n) }}\n}}\n\n\
+        "{EXTERNS}\n\n{WRAP}\n\nstruct Pair {{\n    left: Counter\n    right: Counter\n    tag: int\n}}\n\n\
+         fn make(n: i64) Counter {{\n    return new_counter(n)\n}}\n\n\
          fn pick(p: Pair, second: bool) Counter {{\n    if second {{\n        return p.right\n    }}\n    return p.left\n}}\n\n\
-         fn main() void {{\n    unsafe {{\n        let p = Pair {{ left = make(1), right = make(2), tag = 0 }}\n\
-         \x20       let hs: List<Counter> = List.new()\n        hs.push(pick(p, true))\n        hs.push(pick(p, false))\n\
-         \x20       let show = fn(c: Counter) {{\n            return c_get(c)\n        }}\n\
-         \x20       println(show(hs[0]), show(hs[1]), hs[0] == p.right, hs[1] != p.right)\n    }}\n}}\n"
+         fn main() void {{\n    let p = Pair {{ left = make(1), right = make(2), tag = 0 }}\n\
+         \x20   let hs: List<Counter> = List.new()\n    hs.push(pick(p, true))\n    hs.push(pick(p, false))\n\
+         \x20   let show = fn(c: Counter) {{\n        return counter_get(c)\n    }}\n\
+         \x20   println(show(hs[0]), show(hs[1]), hs[0] == p.right, hs[1] != p.right)\n}}\n"
     );
     let out = ir(&src);
-    assert_eq!(out.matches("returned NULL, but its result type `Counter` is not optional").count(), 1, "one call, in `make`: {out}");
+    assert_eq!(out.matches("returned NULL, but its result type `Counter` is not optional").count(), 1, "one call, in `new_counter`: {out}");
 }
 
 #[test]
 fn a_handle_crosses_tiers_and_a_closure_can_return_one() {
-    let low = "@tier(low)\nfn get(c: Counter) i64 {\n    return unsafe { c_get(c) }\n}\n\n@tier(mid)\nfn run() i64 {\n    with arena(256) {\n\
-               \x20       let c = unsafe { c_new(7) }\n        return get(c)\n    }\n}\n\nfn main() void {\n    println(run())\n}\n";
-    let out = ir(&format!("{EXTERNS}\n\n{low}"));
+    let mid = format!("{EXTERNS}\n\n{WRAP}\n\n@tier(mid)\nfn run() i64 {{\n    with arena(256) {{\n        let c = new_counter(7)\n        return counter_get(c)\n    }}\n}}\n\nfn main() void {{\n    println(run())\n}}\n");
+    let out = ir(&mid);
     assert!(out.contains("call i64 @c_get(i64 "), "{out}");
     // The result type of the closure is sema's: the handle, as the integer it lowers to.
-    let closure = program(EXTERNS, "    unsafe {\n        let make = fn(n: i64) {\n            return c_new(n)\n        }\n        let c = make(5)\n        println(c_get(c))\n    }");
+    let closure = program_high(EXTERNS, "    let make = fn(n: i64) {\n        return new_counter(n)\n    }\n    let c = make(5)\n    println(counter_get(c))");
     let out = ir(&closure);
     assert_eq!(out.matches("returned NULL, but its result type `Counter` is not optional").count(), 1, "{out}");
 }
@@ -123,20 +131,20 @@ fn a_struct_literal_of_an_extern_type_is_refused() {
 #[test]
 fn printing_a_handle_is_refused_directly_in_a_string_and_in_a_list() {
     for body in [
-        "    let c = unsafe { c_new(1) }\n    println(c)",
-        "    let c = unsafe { c_new(1) }\n    println($\"at {c}\")",
-        "    let c = unsafe { c_new(1) }\n    let s = $\"at {c}\"\n    println(s)",
-        "    let c = unsafe { c_new(1) }\n    let hs: List<Counter> = List.new()\n    hs.push(c)\n    println(hs)",
+        "    let c = new_counter(1)\n    println(c)",
+        "    let c = new_counter(1)\n    println($\"at {c}\")",
+        "    let c = new_counter(1)\n    let s = $\"at {c}\"\n    println(s)",
+        "    let c = new_counter(1)\n    let hs: List<Counter> = List.new()\n    hs.push(c)\n    println(hs)",
     ] {
-        not_supported(&program(EXTERNS, body), "printing a handle");
+        not_supported(&program_high(EXTERNS, body), "printing a handle");
     }
 }
 
 #[test]
 fn printing_a_handle_is_refused_in_a_low_function_and_inside_with_arena() {
-    let low = format!("{EXTERNS}\n\n@tier(low)\nfn show(c: Counter) void {{\n    println(c)\n}}\n\nfn main() void {{\n    let c = unsafe {{ c_new(1) }}\n    show(c)\n}}\n");
+    let low = format!("{EXTERNS}\n\n{WRAP}\n\n@tier(low)\nfn show(c: Counter) void {{\n    println(c)\n}}\n\nfn main() void {{\n    let c = new_counter(1)\n    show(c)\n}}\n");
     not_supported(&low, "printing a handle");
-    let mid = format!("{EXTERNS}\n\n@tier(mid)\nfn run() void {{\n    with arena(256) {{\n        let c = unsafe {{ c_new(1) }}\n        println(c)\n    }}\n}}\n\nfn main() void {{\n    run()\n}}\n");
+    let mid = format!("{EXTERNS}\n\n{WRAP}\n\n@tier(mid)\nfn run() void {{\n    with arena(256) {{\n        let c = new_counter(1)\n        println(c)\n    }}\n}}\n\nfn main() void {{\n    run()\n}}\n");
     not_supported(&mid, "printing a handle");
 }
 
@@ -157,7 +165,7 @@ fn an_optional_handle_is_refused_wherever_it_is_written_or_inferred() {
     let field = "extern type Counter\n\nstruct S {\n    c: Counter?\n    n: int\n}\n\nfn main() void {\n    println(1)\n}\n";
     not_supported(field, "an optional handle");
     // `pop` on a list of handles gives `Counter?` without the program writing it.
-    let popped = program(EXTERNS, "    let c = unsafe { c_new(1) }\n    let hs: List<Counter> = List.new()\n    hs.push(c)\n    let x = hs.pop()\n    println(1)");
+    let popped = program_high(EXTERNS, "    let c = new_counter(1)\n    let hs: List<Counter> = List.new()\n    hs.push(c)\n    let x = hs.pop()\n    println(1)");
     not_supported(&popped, "an optional handle");
 }
 
@@ -172,7 +180,7 @@ fn an_attribute_on_an_extern_type_is_refused() {
 #[test]
 fn two_handle_types_do_not_mix_and_an_integer_is_not_a_handle_without_a_cast() {
     let two = "extern type Counter\nextern type Other\nextern fn c_new(start: i64) Counter\nextern fn o_use(o: Other)\n\n\
-               fn main() void {\n    let c = unsafe { c_new(1) }\n    unsafe { o_use(c) }\n}\n";
+               @tier(low)\nfn main() void {\n    let c = unsafe { c_new(1) }\n    unsafe { o_use(c) }\n}\n";
     assert!(refusal(two).contains("type mismatch"), "{}", refusal(two));
     let plain_int = program(EXTERNS, "    let n = unsafe { c_get(5) }\n    println(n)");
     assert!(refusal(&plain_int).contains("type mismatch"), "{}", refusal(&plain_int));

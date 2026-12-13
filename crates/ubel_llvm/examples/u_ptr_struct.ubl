@@ -6,6 +6,7 @@ struct Point {
     y: int
 }
 
+@tier(low)
 fn is_none(p: Ptr<Point>) bool {
     return p.is_null()
 }

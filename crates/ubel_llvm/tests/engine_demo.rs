@@ -55,8 +55,9 @@ fn a_buffer_and_an_out_pointer_are_integers_of_the_pointer_width_and_a_capacity_
 fn the_buffer_the_engine_fills_comes_from_the_list_and_null_is_not_trapped() {
     for target in [&T64, &T32] {
         let ir = ir_for(target);
-        // `ids.as_ptr()` twice and `out.as_ptr()` twice: one `ptrtoint` of a list array each.
-        assert_eq!(ir.matches("= ptrtoint ptr %").count(), 4, "{ir}");
+        // `ids.as_ptr()` in `list_children` and `out.as_ptr()` in `parent_of`, the two LOW wrappers that take a list
+        // (D31: a Ptr exists only in LOW): one `ptrtoint` of a list array each.
+        assert_eq!(ir.matches("= ptrtoint ptr %").count(), 2, "{ir}");
         // `0 as Ptr<u64>` is NULL, which the engine accepts: only the world is checked.
         assert!(!ir.contains("the integer cast to an extern type was 0"), "{ir}");
         assert_eq!(ir.matches("returned NULL").count(), 1, "{ir}");

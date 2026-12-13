@@ -3,6 +3,7 @@
 // expect-refusal: in an extern signature
 extern fn puts(s: string) i32
 
+@tier(low)
 fn main() void {
     let n = unsafe { puts("hello") }
     println(n)

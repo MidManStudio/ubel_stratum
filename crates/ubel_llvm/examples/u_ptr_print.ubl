@@ -1,8 +1,13 @@
 // Not supported yet: printing a pointer (docs/FFI_DESIGN.md, D29). An address differs between runs, so it is refused as a
 // handle is; `p as usize` prints the number and `p.is_null()` the test.
 // expect-refusal: printing a pointer
-fn main() void {
-    let xs: List<u8> = List.new()
+@tier(low)
+fn show(xs: List<u8>) void {
     let p = xs.as_ptr()
     println(p)
+}
+
+fn main() void {
+    let xs: List<u8> = List.new()
+    show(xs)
 }

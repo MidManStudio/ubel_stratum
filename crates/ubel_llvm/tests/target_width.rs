@@ -174,7 +174,7 @@ fn an_isize_literal_that_does_not_fit_is_refused_on_a_32_bit_target() {
 
 #[test]
 fn usize_and_isize_are_accepted_in_an_extern_signature() {
-    let src = "extern fn c_size(n: usize, m: isize) usize\n\nfn main() void {\n    let r = unsafe { c_size(1, 2) }\n    println(r)\n}\n";
+    let src = "extern fn c_size(n: usize, m: isize) usize\n\n@tier(low)\nfn main() void {\n    let r = unsafe { c_size(1, 2) }\n    println(r)\n}\n";
     assert!(ir_for(src, &T64).contains("declare i64 @c_size(i64, i64)"));
     assert!(ir_for(src, &T32).contains("declare i32 @c_size(i32, i32)"));
 }
@@ -309,7 +309,7 @@ fn the_same_program_matches_the_interpreter_at_32_bits() {
 const SIZE_C: &str = "#include <stddef.h>\n#include <stdint.h>\nsize_t c_size_echo(size_t x) { return x + 1; }\n\
                       ptrdiff_t c_ssize_neg(ptrdiff_t x) { return -x; }\n";
 
-const SIZE_UBL: &str = "extern fn c_size_echo(x: usize) usize\nextern fn c_ssize_neg(x: isize) isize\n\nfn main() void {\n    unsafe {\n\
+const SIZE_UBL: &str = "extern fn c_size_echo(x: usize) usize\nextern fn c_ssize_neg(x: isize) isize\n\n@tier(low)\nfn main() void {\n    unsafe {\n\
                         \x20       println(c_size_echo(41))\n        println(c_ssize_neg(5))\n        println(c_ssize_neg(-9))\n    }\n}\n";
 
 fn c_object(scratch: &Scratch, flags: &[&str]) -> PathBuf {

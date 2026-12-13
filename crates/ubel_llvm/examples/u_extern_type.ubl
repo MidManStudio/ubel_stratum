@@ -4,6 +4,7 @@
 extern type Counter
 extern fn c_counter_new(start: i64) Counter
 
+@tier(low)
 fn main() void {
     let c = unsafe { c_counter_new(1) }
     println(c)
