@@ -59,69 +59,69 @@ extern fn mid_ecs_world_set_parent(w: World, child: u64, parent: u64) i32
 extern fn mid_ecs_world_children(w: World, parent: u64, out_buf: Ptr<u64>, out_buf_capacity: usize) i32
 extern fn mid_ecs_world_parent(w: World, child: u64, out_parent: Ptr<u64>) i32
 
-@tier(low)
+@tier(low){
 fn new_world() World {
     return unsafe { mid_ecs_world_new() }
 }
 
-@tier(low)
+
 fn free_world(w: World) void {
     unsafe { mid_ecs_world_free(w) }
 }
 
-@tier(low)
+
 fn spawn(w: World) u64 {
     return unsafe { mid_ecs_world_spawn(w) }
 }
 
-@tier(low)
+
 fn despawn(w: World, entity: u64) i32 {
     return unsafe { mid_ecs_world_despawn(w, entity) }
 }
 
-@tier(low)
+
 fn is_alive(w: World, entity: u64) bool {
     return unsafe { mid_ecs_world_is_alive(w, entity) }
 }
 
-@tier(low)
+
 fn entity_count(w: World) usize {
     return unsafe { mid_ecs_world_entity_count(w) }
 }
 
-@tier(low)
+
 fn change_tick(w: World) u32 {
     return unsafe { mid_ecs_world_change_tick(w) }
 }
 
-@tier(low)
+
 fn increment_change_tick(w: World) u32 {
     return unsafe { mid_ecs_world_increment_change_tick(w) }
 }
 
-@tier(low)
+
 fn set_parent(w: World, child: u64, parent: u64) i32 {
     return unsafe { mid_ecs_world_set_parent(w, child, parent) }
 }
 
 // The first call of the two-call idiom: a NULL buffer returns the number of children.
-@tier(low)
+
 fn child_count(w: World, parent: u64) i32 {
     return unsafe { mid_ecs_world_children(w, parent, 0 as Ptr<u64>, 0) }
 }
 
 // The second call: the list's array is the buffer and `room` counts elements.
-@tier(low)
+
 fn list_children(w: World, parent: u64, ids: List<u64>, room: usize) i32 {
     return unsafe { mid_ecs_world_children(w, parent, ids.as_ptr(), room) }
 }
 
 // A scalar out-pointer: the one-element list's array receives the parent.
-@tier(low)
+
 fn parent_of(w: World, child: u64, out: List<u64>) i32 {
     return unsafe { mid_ecs_world_parent(w, child, out.as_ptr()) }
 }
-
+}
 fn main() void {
     let w = new_world()
     let empty = entity_count(w)
