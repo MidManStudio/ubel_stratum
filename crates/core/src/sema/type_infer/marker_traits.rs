@@ -44,7 +44,8 @@ impl<'a> InferCtx<'a> {
             | SemaType::Bool | SemaType::Char | SemaType::Str | SemaType::Void
             | SemaType::I8 | SemaType::I16 | SemaType::I32 | SemaType::I64
             | SemaType::U8 | SemaType::U16 | SemaType::U32 | SemaType::U64
-            | SemaType::F32 | SemaType::F64 | SemaType::Isize | SemaType::Usize => Some(true),
+            | SemaType::F32 | SemaType::F64 | SemaType::Isize | SemaType::Usize
+            | SemaType::Duration | SemaType::Instant => Some(true),
             SemaType::Tuple(elems) => self.marker_all(name, &elems),
             SemaType::Array { elem, .. } => self.marker_status(name, elem),
             SemaType::Optional(t) | SemaType::Fallible(t)

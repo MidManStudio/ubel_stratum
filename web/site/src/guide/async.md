@@ -521,7 +521,7 @@ the channel.
 
 A task that waits on a channel holds its worker thread while it waits, as every wait does. A program in
 which more tasks wait on one another than there are workers cannot finish: the producer above needs one
-worker, and four tasks that wait on one another need four. There are no timeouts and no `select` yet.
+worker, and four tasks that wait on one another need four. There is no `select` yet.
 
 ### Condition variables, semaphores and barriers
 
@@ -620,8 +620,68 @@ fn main() {
 Each of these waits holds the worker thread of the task that waits, as a wait on a channel does. A `Barrier`
 for `n` tasks needs `n` workers when all `n` are tasks: three tasks at a barrier of 3 never finish on a pool
 of two. The main thread is a party that needs no worker, as in the example above. The pools of Rust do not
-make up for a worker that waits either, and an engine that wants that supplies its own executor. There are no
-timeouts yet.
+make up for a worker that waits either, and an engine that wants that supplies its own executor.
+
+### Time and the timed waits
+
+A `Duration` is a length of time and an `Instant` is a point on a clock that only goes forward. `Duration.secs(n)`,
+`.millis(n)`, `.micros(n)` and `.nanos(n)` make a `Duration` from an `int` of at least 0, and `Duration.zero()`
+makes none. `Instant.now()` reads the clock and `i.elapsed()` is the time since. Durations add, subtract, scale by
+an `int` and compare, an `Instant` plus or minus a `Duration` is an `Instant`, and the difference of two
+`Instant`s is a `Duration`. Both are plain values that are copied and sent to tasks like an `int`. A `Duration`
+cannot be below zero: a subtraction that would go below is a panic, as is a negative count.
+
+<!-- ubel-test: run -->
+```ubel
+fn main() {
+    let a = Duration.millis(1500)
+    let b = Duration.secs(2)
+    println(a + b)
+    println(b - a)
+    println(a * 2)
+    println(a < b)
+    println(a.as_millis())
+    let start = Instant.now()
+    let later = start + Duration.secs(1)
+    println(later - start)
+    println(start.elapsed() < Duration.secs(60))
+}
+```
+
+The timed waits take a `Duration`. `s.acquire_timeout(d)` gives `true` when a permit was taken and `false` when the
+time ran out. `c.recv_timeout(d)` gives the value, or `null` when the time ran out or the channel is closed and
+empty (`is_closed()` says which). `cv.wait_timeout(g, d)` gives `true` when it was notified and `false` when the
+time ran out, and the guard shows the contents as they are then either way. A permit, a value or a notification
+that is there is taken even when the time is 0, and a wait lasts at least as long as asked.
+
+<!-- ubel-test: run -->
+```ubel
+fn main() {
+    let s = Semaphore.new(0)
+    println(s.acquire_timeout(Duration.millis(20)))
+    let c: Channel<int> = Channel.new()
+    println(c.recv_timeout(Duration.millis(20)))
+    let m = Mutex.new(0)
+    let cv = Condvar.new()
+    using let g = m.lock() {
+        println(cv.wait_timeout(g, Duration.millis(20)))
+    }
+}
+```
+
+A timeout is a `Duration` and not a number: `cv.wait_timeout(g, 5)` is a type mismatch
+([TYPE-101](../errors/type.md#type-101)).
+
+<!-- ubel-test: error TYPE-101 -->
+```ubel
+fn main() {
+    let m = Mutex.new(0)
+    let cv = Condvar.new()
+    using let g = m.lock() {
+        cv.wait_timeout(g, 5)
+    }
+}
+```
 
 ## The decided design (the async core, real threads, `SyncShared`, `Atomic`, `Mutex`, `RwLock`, `Channel`, `Condvar`, `Semaphore` and `Barrier` are built)
 
@@ -650,6 +710,6 @@ The record is `docs/ASYNC_SYNC_DESIGN.md`. In brief, the decisions are:
 
 The async core, the `using` cleanup and tasks on real threads, on a pool an engine can replace, are built (see
 [Generics and traits](./generics-traits.md#cleanup-with-using-and-dispose) for `using`). Delivery
-continues with the async-aware lock, timeouts, scopes and cancellation. The sharing rule (`Send`, `Sync`, the
+continues with `try_lock`, lock timeouts, the async-aware lock, scopes and cancellation. The sharing rule (`Send`, `Sync`, the
 `Task.spawn` check) and `SyncShared` are built. [Project Status](../project-status.md) tracks it, and this guide
 grows as those land.

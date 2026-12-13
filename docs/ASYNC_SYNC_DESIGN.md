@@ -92,6 +92,54 @@ those choices cost.
   cleaned up at the end, `fail` is accepted in a function that is not fallible (so a `dispose` can
   fail at run time), and the native backend reports `using` as unsupported.
 
+### AS5e decisions, part 1: time and the timed waits (2026-12-10)
+
+- Decided with the user:
+  - AS5e is cut into two slices: this one, time (`Duration`, `Instant`) with the timed waits
+    (`acquire_timeout`, `wait_timeout`, `recv_timeout`), and then locks (`try_lock`, lock timeouts) with
+    `AsyncMutex<T>`.
+  - The time types are `Duration` and `Instant` both, not `Duration` alone and not a plain count of
+    milliseconds.
+  - A `Duration` is unsigned as in Rust: a result below zero is a run-time panic (as recommended).
+  - The async-aware lock is named `AsyncMutex<T>` (as recommended). It comes in part 2.
+  - `using let g = m.try_lock() { ... }` runs its body only when the lock was taken (as recommended). It
+    comes in part 2.
+- Settled without a question (each follows Rust, and each can be changed):
+  - `Duration` and `Instant` are plain values of 64 bits of nanoseconds, copied like an `int`, `Send` and
+    `Sync`, valid in every tier, and they take no type argument. They are types of the checker
+    (`SemaType::Duration`, `SemaType::Instant`) and values of the interpreter (`Value::Duration`,
+    `Value::Instant`), not sync objects, so a struct, a list or a channel can hold them.
+  - Constructors: `Duration.secs(n)`, `.millis(n)`, `.micros(n)` and `.nanos(n)` with `n` an `int` of at least
+    0 (below 0, or longer than 64 bits of nanoseconds, about 584 years, is a run-time panic), and
+    `Duration.zero()`. `Instant.now()` reads a monotonic clock that counts from the start of the program.
+  - Methods: `as_secs()`, `as_millis()`, `as_micros()` and `as_nanos()` (whole units, as an `int`),
+    `as_secs_double()` (a `double` with the fraction), `is_zero()`, and `elapsed()` on an `Instant`. The
+    `elapsed()` of an `Instant` that is still ahead of the clock is 0, not a panic.
+  - Operators: `Duration + Duration`, `Duration - Duration`, `Duration * int`, `Duration / int`,
+    `Instant + Duration`, `Instant - Duration`, `Instant - Instant` (a `Duration`), and `==`, `!=`, `<`, `<=`,
+    `>` and `>=` on two of the same type. An `Instant` minus a later `Instant`, or minus a `Duration` that goes
+    before the clock started, is a panic like a `Duration` below zero, and so are a division by 0 or by a
+    negative count and a negative factor. `int * Duration` does not exist. Any other operator on the two types
+    is `TYPE-139`, and an operand of the wrong type is `TYPE-101`.
+  - A print shows a `Duration` in the largest unit that fits (`1.5s`, `250ms`, `10us`, `5ns`, `0ns`) and an
+    `Instant` as the time since the clock started (`Instant(+12.5s)`).
+  - The timed waits: `s.acquire_timeout(d)` gives a `bool` (true when a permit was taken),
+    `cv.wait_timeout(g, d)` gives a `bool` (true when notified, false when the time ran out; the lock is taken
+    again and the guard refreshed either way), and `c.recv_timeout(d)` gives a `T?` (null when the time ran out
+    and when the channel is closed and empty; `is_closed()` says which). A permit, a value or a notification
+    that is there when the time is up, or a time of 0, is still taken. A wait lasts at least as long as asked,
+    and how much longer is up to the scheduler.
+  - The `Executor` trait gets `park_until_deadline(ready, deadline)`, which gives `true` when the condition held
+    and `false` when the time ran out. It has a default that polls every millisecond, so that a host written
+    before AS5e keeps working, and the default executor overrides it with a timed wait on its condition
+    variable. `park::park_until_deadline` is what the timed waits call.
+  - A `CondvarCell` is now a queue of waiters, one flag each, and no longer two counters: a waiter that gives up
+    has to leave the queue, or a later `notify_one` would go to a task that is gone. `notify_one` takes the
+    oldest waiter off the queue and `notify_all` takes them all. A waiter whose time ran out takes itself off,
+    or finds that a notification had already taken it off and counts as notified.
+  - AS5e part 1 adds no diagnostic.
+  - There is no `Task.sleep(d)` yet: nothing asked for one, and the timed waits cover waiting for something.
+
 ### AS5d decisions (2026-12-09)
 
 - Decided with the user:
@@ -115,8 +163,8 @@ those choices cost.
   - AS5d adds no diagnostic. A `wait` with a value that is not a `MutexGuard` is `TYPE-101`, and a wrong
     argument count, a method that does not exist and a type argument are `TYPE-102`, `TYPE-104` and
     `TYPE-108`.
-  - `Condvar` has `wait(g)`, `notify_one()` and `notify_all()`. A waiter takes a ticket while it still
-    holds the mutex, so a notification sent the moment the mutex is free is not missed. `notify_one`
+  - `Condvar` has `wait(g)`, `notify_one()` and `notify_all()`. A waiter joins the queue of waiters while it
+    still holds the mutex, so a notification sent the moment the mutex is free is not missed. `notify_one`
     releases the oldest waiter, `notify_all` releases every task that waits now, and a notification with
     nobody waiting is lost, as in Rust. `wait` returns only after a notification, but another task may
     take what the notification was about before the waiter has the mutex again, so a program checks its
@@ -638,7 +686,8 @@ waits for its children before it returns. A scope is never an awaitable value in
 - `Condvar`, `Semaphore`, `Barrier`: built in AS5d. A `Condvar` waits with a `MutexGuard` (`wait(g)` in
   place, `notify_one`, `notify_all`), a `Semaphore` counts permits (`acquire`, `release`, `try_acquire`,
   `available`) and a `Barrier` is reusable and gives `true` to the last task of a round. `Barrier` together
-  with a scope is the frame lock-step primitive (2.9).
+  with a scope is the frame lock-step primitive (2.9). AS5e part 1 adds `acquire_timeout`, `wait_timeout` and
+  `recv_timeout`, which take a `Duration`.
 - `Atomic<T>` for integers and `bool`. Operations take an optional ordering (`Relaxed`,
   `Acquire`, `Release`, `AcqRel`, `SeqCst`) and default to `SeqCst` (A20). The interpreter makes
   every operation sequentially consistent, so a weaker ordering is only observable in native code,
@@ -907,7 +956,7 @@ for traits.
 | **AS4a** | **Done 2026-11-24.** `Send` and `Sync` as prelude marker traits, `unsafe impl`, impls checked against the fields (`TYPE-145`, `TYPE-146`), the rules for built-in types. | AS3 |
 | **AS4b** | **Done 2026-11-27.** The `Task.spawn` check (`TYPE-147`): a task is sendable by where it was built, and a function of the program has a type of its own that is `Send`. | AS4a |
 | **AS4c** | **Done 2026-11-29.** A real `SyncShared`: an `Arc` of a lock around plain data, a lock for each access, `TIER-014` lifted for it, `TYPE-148` for what cannot go in, and field access through `Unique`, `Shared` and `SyncShared`. | AS4a |
-| **AS5** | Delivered in slices. **AS5a, done 2026-11-30:** parking through the executor and `Atomic` with `MemoryOrder`. **AS5b, done 2026-12-03:** `Mutex`, `RwLock`, the guards and the guard rules. **AS5c, done 2026-12-08:** `Channel` with `bounded`, `close` and `T?` from `recv`. **AS5d, done 2026-12-09:** `Condvar`, `Semaphore`, `Barrier`. Next: AS5e the async-aware lock and timeouts. | AS1, AS3, AS4 |
+| **AS5** | Delivered in slices. **AS5a, done 2026-11-30:** parking through the executor and `Atomic` with `MemoryOrder`. **AS5b, done 2026-12-03:** `Mutex`, `RwLock`, the guards and the guard rules. **AS5c, done 2026-12-08:** `Channel` with `bounded`, `close` and `T?` from `recv`. **AS5d, done 2026-12-09:** `Condvar`, `Semaphore`, `Barrier`. **AS5e part 1, done 2026-12-10:** `Duration`, `Instant`, `acquire_timeout`, `wait_timeout`, `recv_timeout`. Next: AS5e part 2, `try_lock`, lock timeouts and `AsyncMutex`. | AS1, AS3, AS4 |
 | **AS6** | Scopes, cancellation, failure capture. | AS1, AS3, AS5 |
 | **AS7** | `async` methods in traits and boxed `dyn` calls. | AS2 |
 | **AS8** | Native backend items: thread-aware collector, coroutine lowering. Planned in the backend's own documents. | AS2 and the backend |

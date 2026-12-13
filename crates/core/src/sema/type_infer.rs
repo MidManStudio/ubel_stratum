@@ -135,6 +135,7 @@ mod atomics;
 mod locks;
 mod channels;
 mod waits;
+mod time;
 use self::impl_patterns::{ImplGuard, ImplPattern};
 use std::rc::Rc;
 
@@ -1558,6 +1559,19 @@ impl<'a> InferCtx<'a> {
                 // as `get`/`set`/`where` being reserved tokens elsewhere
                 // in the language; not diagnosed as a name collision yet.
                 // A built-in sync type (`Atomic<T>`, AS5).
+                // `Duration` and `Instant` (AS5e): plain values that take no type argument.
+                if path.len() == 1 && matches!(root, "Duration" | "Instant") {
+                    if !arg_ids.is_empty() {
+                        self.errors.add_type_error(TypeError::GenericArgCountMismatch {
+                            type_name: root.to_string(),
+                            expected:  0,
+                            found:     arg_ids.len(),
+                            span:      ty.span,
+                        });
+                        return self.unknown();
+                    }
+                    return self.ctx.types.intern(if root == "Duration" { SemaType::Duration } else { SemaType::Instant });
+                }
                 if let Some(kind) = SyncKind::from_name(root).filter(|_| path.len() == 1) {
                     if arg_ids.len() != kind.arity() {
                         self.errors.add_type_error(TypeError::GenericArgCountMismatch {
@@ -2434,7 +2448,8 @@ impl<'a> InferCtx<'a> {
             SemaType::Int | SemaType::Uint | SemaType::Long | SemaType::Ulong
             | SemaType::I8 | SemaType::I16 | SemaType::I32 | SemaType::I64
             | SemaType::U8 | SemaType::U16 | SemaType::U32 | SemaType::U64
-            | SemaType::Isize | SemaType::Usize | SemaType::Str => Some(all_five),
+            | SemaType::Isize | SemaType::Usize | SemaType::Str
+            | SemaType::Duration | SemaType::Instant => Some(all_five),
             SemaType::Float | SemaType::Double | SemaType::F32 | SemaType::F64 =>
                 Some(matches!(name, "PartialEq" | "PartialOrd" | "Clone" | "Display")),
             SemaType::Bool | SemaType::Char => Some(eq_like || name == "Display"),
@@ -5611,6 +5626,16 @@ impl<'a> InferCtx<'a> {
                     }
                 }
 
+                // AS5e: `Duration.secs(n)` and the like, and `Instant.now()`. Valid in every tier.
+                if let ExprKind::Field { target, field } = callee.kind {
+                    if let ExprKind::Ident(ns) = target.kind {
+                        let namespace = self.builtin_ns_name(target.span, ns).to_string();
+                        if namespace == "Duration" || namespace == "Instant" {
+                            return self.infer_time_ctor(&namespace, field, args, expr.span);
+                        }
+                    }
+                }
+
                 // AS5c: `Channel.bounded(n)`. Valid in every tier.
                 if let ExprKind::Field { target, field } = callee.kind {
                     if field == "bounded" {
@@ -7125,6 +7150,9 @@ impl<'a> InferCtx<'a> {
 
     fn binop_result(&mut self, op: BinOp, lhs: TypeId, rhs: TypeId, span: Span) -> TypeId {
         let (lhs, rhs) = (self.peel_arena_str(lhs), self.peel_arena_str(rhs));
+        if let Some(result) = self.time_binop(op, lhs, rhs, span) {
+            return result;
+        }
         match op {
             BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Rem
             | BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor | BinOp::Shl | BinOp::Shr => {
@@ -7194,7 +7222,8 @@ impl<'a> InferCtx<'a> {
                     _ => false,
                 };
                 let orderable = match self.ctx.types.get(resolved) {
-                    SemaType::Int | SemaType::Float | SemaType::Double | SemaType::Str => true,
+                    SemaType::Int | SemaType::Float | SemaType::Double | SemaType::Str
+                    | SemaType::Duration | SemaType::Instant => true,
                     // The sized integers and `f32`/`f64` were missing from
                     // this list, so `a < b` on two `u32`s was TYPE-118
                     // even though the interpreter's `sized_int_binop`
@@ -7697,7 +7726,8 @@ impl<'a> InferCtx<'a> {
             | SemaType::I8 | SemaType::I16 | SemaType::I32 | SemaType::I64
             | SemaType::U8 | SemaType::U16 | SemaType::U32 | SemaType::U64
             | SemaType::F32 | SemaType::F64 | SemaType::Isize | SemaType::Usize
-            | SemaType::Param(_) | SemaType::Var(_) | SemaType::Null | SemaType::Unknown => 0,
+            | SemaType::Param(_) | SemaType::Var(_) | SemaType::Null | SemaType::Unknown
+            | SemaType::Duration | SemaType::Instant => 0,
         }
     }
 
@@ -7746,7 +7776,7 @@ impl<'a> InferCtx<'a> {
             | SemaType::I8 | SemaType::I16 | SemaType::I32 | SemaType::I64
             | SemaType::U8 | SemaType::U16 | SemaType::U32 | SemaType::U64
             | SemaType::F32 | SemaType::F64 | SemaType::Isize | SemaType::Usize
-            | SemaType::Null => false,
+            | SemaType::Null | SemaType::Duration | SemaType::Instant => false,
         }
     }
 

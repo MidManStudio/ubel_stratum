@@ -45,6 +45,7 @@ pub mod channel;
 pub mod condvar;
 pub mod semaphore;
 pub mod barrier;
+pub mod time;
 pub mod pool;
 pub mod executor;
 pub mod env;

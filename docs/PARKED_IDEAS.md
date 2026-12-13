@@ -787,7 +787,7 @@ parked because the right behavior is a design choice, not because it is hard.
   or a `Semaphore` for something only a queued task can give. The ways out are those of AS5c.
 - Nothing detects a deadlock: a `wait` that nobody will notify, an `acquire` that nobody will release and a
   barrier that fewer than `n` tasks reach wait for good, on the main thread too. A notification sent
-  before the waiter took its ticket is lost, as in Rust, so the loop that checks the condition is the
+  before the waiter joined the queue is lost, as in Rust, so the loop that checks the condition is the
   program's job and nothing lints a `wait` that is not in a loop.
 - A `Condvar` is not tied to one mutex: two tasks may wait on it with different mutexes. Rust documents
   that as allowed to panic. Nothing here refuses it, and it works.
@@ -801,16 +801,42 @@ parked because the right behavior is a design choice, not because it is hard.
   task while it waits. A `fail` or a panic after the wait discards only what was changed since.
 
 `interpreter/condvar.rs`, `semaphore.rs` and `barrier.rs` (AS5d) are the state behind the three types. A
-`CondvarCell` is two counters: a task takes the next ticket while it holds the mutex, and `notify_one`
-raises the number served by one while `notify_all` raises it to the number of tickets, so a notification is
-never stored for a later waiter. A `SemaphoreCell` is one atomic count with a count of waiters, and a
+`CondvarCell` is a queue of waiters, one flag each: a task joins it while it holds the mutex, `notify_one`
+takes the oldest off and sets its flag and `notify_all` takes them all, so a notification is never stored for
+a later waiter. A `SemaphoreCell` is one atomic count with a count of waiters, and a
 `BarrierCell` is a count of arrivals behind a small mutex with the round number in an atomic, because the
 condition a waiter parks on may only read atomics. `GuardCell::wait_on` in `guard.rs` does the work of
-`cv.wait(g)`: it stores the copy, takes a ticket, lets the lock go, parks, takes the lock again and loads a
+`cv.wait(g)`: it stores the copy, joins the queue, lets the lock go, parks, takes the lock again and loads a
 fresh copy, and holds nothing in between so that a drop in that time lets nothing go twice.
 `interpreter/eval/sync_prims.rs` runs the constructors and the methods, `sema/type_infer/waits.rs` types
 them, and `SyncKind::Condvar`, `Semaphore` and `Barrier` are the types (arity 0). `crates/rd_parser/tests/
 waits.rs` covers them, and the three cells and `guard.rs` have unit tests.
+
+## Found while building AS5e part 1 (parked)
+
+- A wait lasts at least as long as asked and nothing more is promised: the default executor wakes every parked
+  caller on any wake, so a timed waiter may wake early, look at its condition and park again for what is left,
+  and a host that only has the polling default of `park_until_deadline` wakes up every millisecond. Tests
+  assert a lower bound on a wait and never an upper one. There is no clock that a test can set.
+- `recv_timeout` gives null for a timeout and for a closed empty channel, as `recv` does for the second, so
+  only `is_closed()` tells the two apart, and a channel of an optional element cannot be told from either.
+- `Duration` has no `Task.sleep(d)`, no `int * Duration`, no constructor from a `double` and no saturating or
+  checked forms: a result out of range is a panic. `as_secs` and the others cut off the rest. `Instant` has no
+  wall-clock time and cannot be turned into a date, and the numbers of one run mean nothing in another.
+- The native backend does not know `Duration` or `Instant`. What it does with a type it does not know is a
+  located "not supported yet" error, which has not been tried for these two.
+- A timed wait is not a deadlock detector: a wait with a long time on a condition nobody will set ends at the
+  time, and a program that waits with no time still waits for good.
+
+`interpreter/time.rs` holds the clock and the checked arithmetic of the two types (a `u64` of nanoseconds, a
+monotonic clock counted from the first use) with the messages of the panics and the print formats.
+`interpreter/eval/time_prims.rs` runs the constructors, the methods and the operators, and
+`sema/type_infer/time.rs` types them. The timed waits are `SemaphoreCell::acquire_until`,
+`ChannelCell::recv_until` and `GuardCell::wait_on_until`, each a loop that looks at its condition, parks through
+`park::park_until_deadline` and, when the time runs out, looks once more so that a change that came at the
+deadline is not lost. `CondvarCell::park_until_deadline` also takes the waiter off the queue when it gives up.
+`crates/rd_parser/tests/time.rs` covers the types and the timed waits, and the cells, `time.rs`, `executor.rs`
+and `park.rs` have unit tests.
 
 ## Built
 

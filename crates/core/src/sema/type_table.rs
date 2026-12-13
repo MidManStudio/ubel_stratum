@@ -312,6 +312,11 @@ pub enum SemaType {
     /// every kind is `Send` and `Sync` as far as its contents are.
     Sync { kind: SyncKind, args: Vec<TypeId> },
 
+    /// A length of time (AS5e): unsigned nanoseconds, copied like an `int`.
+    Duration,
+    /// A point on the monotonic clock (AS5e), copied like an `int`.
+    Instant,
+
     // ── Function types ───────────────────────────────────────────
     Function {
         params:      Vec<TypeId>,
@@ -421,6 +426,8 @@ impl SemaType {
             SemaType::Char    => "char".into(),
             SemaType::Str     => "string".into(),
             SemaType::Void    => "void".into(),
+            SemaType::Duration => "Duration".into(),
+            SemaType::Instant  => "Instant".into(),
             SemaType::Null    => "null".into(),
 
             SemaType::I8    => "i8".into(),
@@ -606,7 +613,7 @@ enum Internable {
     Float, Double, Bool, Char, Str, Void,
     I8, I16, I32, I64, U8, U16, U32, U64,
     F32, F64, Isize, Usize,
-    Null, Unknown,
+    Null, Unknown, Duration, Instant,
     /// `SemaType::Param(usize)` — see that variant's own doc comment.
     /// Interned by index alone (not per-declaration), so `Param(0)`
     /// inside one generic decl's stored signature and `Param(0)`
@@ -654,6 +661,8 @@ impl TypeTable {
             SemaType::Char    => Some(Internable::Char),
             SemaType::Str     => Some(Internable::Str),
             SemaType::Void    => Some(Internable::Void),
+            SemaType::Duration => Some(Internable::Duration),
+            SemaType::Instant  => Some(Internable::Instant),
             // BUG FIX (TYPE-101 "expected u8, found u8" et al.) — these
             // eight sized-integer/float variants were declared on
             // `Internable` itself (and on `SemaType`) but never actually

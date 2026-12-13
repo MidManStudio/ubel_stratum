@@ -716,6 +716,11 @@ fn eval_binop(op: BinOp, lhs: Value, rhs: Value) -> EvalResult {
         }
     }
 
+    // `Duration` and `Instant` (AS5e): checked arithmetic and ordering.
+    if let Some(result) = crate::interpreter::eval::time_prims::time_binop(op, &lhs, &rhs) {
+        return result;
+    }
+
     // Range operators → produce a list of integers.
     match op {
         BinOp::Range => {
@@ -1336,6 +1341,12 @@ fn eval_call_with_receiver<'ast>(
             let args = eval_args(interp, raw_args)?;
             return interp.sync_prim_namespace_call(&namespace, method_name, args);
         }
+        // `Duration.secs(n)` and the like, and `Instant.now()` (AS5e).
+        if matches!(canon_name, "Duration" | "Instant") {
+            let namespace = canon_name.to_string();
+            let args = eval_args(interp, raw_args)?;
+            return interp.time_namespace_call(&namespace, method_name, args);
+        }
         if canon_name == "Pool" && method_name == "new" {
             let cap = interp.pool_capacity_stack.last().copied().ok_or_else(|| {
                 Signal::Panic(
@@ -1708,6 +1719,7 @@ fn eval_method_call(
             return eval_method_call(interp, inner_val, method_name, args);
         }
         Value::Sync(obj) => return interp.sync_object_method(obj, method_name, args),
+        Value::Duration(_) | Value::Instant(_) => return interp.time_method(&receiver, method_name, args),
         // A method called on a guard (AS5b) runs on the copy of the contents that it holds.
         Value::Guard(g) => {
             let inner_val = g.value().map_err(Signal::Panic)?;
