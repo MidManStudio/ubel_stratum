@@ -70,6 +70,7 @@ extern_type = attrs [ "pub" ] "extern" "type" name
 | D28 | C pointers (chat 13): written `Ptr<T>`, a type of its own; made by `List<T>.as_ptr()`, a real builtin with methods; any `Ptr<T>` may be NULL, raw C style (`is_null()`, `0 as Ptr<T>`), no traps | slice 2a (2a-1 and 2a-2 built, provisional) |
 | D29 | Pointees and pointer casts (chat 13, decided 2026-12-09): a `Ptr<T>` may point to a number, a `bool`, another pointer or a handle, and any pointer type may be cast to any other, C style; a struct, an enum, a string, a list, an optional or a function type is refused as a pointee until slice 3 | slice 2a-2 (built in chat 14, provisional) |
 | D30 | C strings, Rust's way (chat 14, decided 2026-12-10 after asking how Rust does it): a `c"..."` literal first, a static NUL-terminated `Ptr<u8>`, then an explicit copy `s.to_cstr()` for a string made at run time; a Ubel string is not made NUL-terminated | slice 2b-1 (the literal, built in chat 14, provisional) and 2b-2 (the copy, not started) |
+| D31 | FFI is LOW only (chat 15, decided 2026-12-11, after the question where the `s.to_cstr()` copy lives): an extern call and a `Ptr<T>` value only inside `@tier(low)` functions; an `extern type` handle is a plain value in any tier; enforced in sema as a TIER error, not only in the emitter | step 1 (the migration of tests, examples and the engine demo) built in chat 15, the rule not built, provisional |
 
 ### D13. The form of the keyword
 Alternatives: a block `extern { fn ... }` (Rust and Go style, could later take a library name), or both.
@@ -237,12 +238,15 @@ Each step is applied before the next is started, and each is verified on a fresh
 | 7b | Slice 2a-2 (D28, D29): the emitter lowers `Ptr<T>` (extern signatures, `as_ptr`, `is_null`, pointer casts; printing, an optional pointer and a pointer to a struct, string, list or `void` refused), the `ffi_06_buffers` example with a C file, three `u_ptr_` refusals, `ptr_native.rs` | **delivered in chat 14** |
 | 7b2 | The engine demo grows the two-call `children` listing (a parent and three children, `set_parent`, `children` with a NULL buffer, then a `List<u64>` of the size it returned), and `parent` through an out-pointer | **delivered in chat 14** (section 23): passes against the real engine in the sandbox; the workflow has not run it yet |
 | 7c | Slice 2b-1 (D30): the `c"..."` literal, a static NUL-terminated `Ptr<u8>` written as in Rust (lexer, parser, sema, interpreter message, emitter; `cstring_literal.rs`, `cstring_native.rs`, `ffi_07_cstrings`) | **delivered in chat 14** (section 24) |
-| 7d | Slice 2b-2 (D30): `s.to_cstr()`, a NUL-terminated copy of a string made at run time, and reading a C string back; needs design questions and an allocation story first | not started |
+| 7d | Slice 2b-2 (D30): `s.to_cstr()`, a NUL-terminated copy of a string made at run time, and reading a C string back; needs design questions and an allocation story first; it waits for the LOW design (D31) | not started |
+| 7e | D31 step 1: tests, examples and the engine demo call C through small `@tier(low)` functions (passes with and without the rule) | **delivered in chat 15** (section 25) |
+| 7f | D31 step 2: the 28 front-end tests in `crates/rd_parser/tests` (cstring_literal, extern_decls, extern_unsafe, ptr_type) migrated by a patch, passing with and without the rule | proposed |
+| 7g | D31 step 3: the rule itself, a TIER error in `tier_check.rs`, with its refusal tests | proposed |
 
 ## 6. The slices after the first (proposed, not decided)
 
 1. Scalars and handles (steps 1 to 6 above). Demo: create a world, spawn and despawn entities, count, free.
-2. Raw buffers (pointer plus length, in and out) and C strings. In progress (chat 13, section 21): the pointer type first (2a-1, built), then the emitter (2a-2, built in chat 14, section 22), then C strings: the `c"..."` literal (2b-1, built in chat 14, section 24) and the copy (2b-2, which needs an allocation story).
+2. Raw buffers (pointer plus length, in and out) and C strings. In progress (chat 13, section 21): the pointer type first (2a-1, built), then the emitter (2a-2, built in chat 14, section 22), then C strings: the `c"..."` literal (2b-1, built in chat 14, section 24) and the copy (2b-2, which waits for the LOW design: D31, section 25).
 3. Pointers to `repr(C)` structs, including reading `FfiSpan` data.
 4. By-value structs for mid-math, through clang-compiled C shims generated from headers (hand-written IR
    cannot get the per-target ABI classification right). The engine has hand-written headers for ecs, net, log,
@@ -803,5 +807,13 @@ is not updated; a `c"..."` inside an interpolation hole or as a `match` pattern 
 The Log entry in `docs/LLVM_POC.md` has the numbers and what was not verified.
 
 
+
+## 25. D31: FFI is LOW only (decided 2026-12-11; step 1 built, the rule not yet; provisional)
+
+Decided by the owner in chat 15, one question at a time. (1) Asked where the `s.to_cstr()` copy of 2b-2 should live, the owner answered that everything FFI should be LOW, and that the work has to switch to the core LLVM backend, because LOW cannot handle strings (it refuses strings, lists, structs and the closures that allocate; HIGH and MID handle strings as before): 2b-2 waits for the LOW design (docs/LLVM_ROADMAP.md, B3). (2) "LOW only" is the strict reading: an extern call and a value of type `Ptr<T>` may appear only inside a `@tier(low)` function, not D18 as built (an extern is an implicit LOW function that every tier may call). (3) An `extern type` handle is a plain value in any tier; only the calls and the pointers are LOW-only. (4) The rule is enforced in sema, as a TIER error seen by `ubel check` and the editor, next to the unsafe rule (TIER-018), not only in the emitter.
+
+The rule, exactly (my small decisions, for the owner to overrule): (a) any mention of an `extern fn` outside a LOW function is an error, a `safe extern fn` and a mention as a value included; (b) any expression of type `Ptr<T>` outside a LOW function is an error (a `c"..."` literal, `as_ptr()`, a cast to a pointer, a field or an element of pointer type); (c) a function that is not LOW and names `Ptr` in its signature is an error; (d) a type that only contains a pointer (`List<Ptr<u8>>`, a struct with a pointer field) may be written anywhere, since it cannot be filled outside LOW; (e) a closure has the tier of the function it is written in, as before.
+
+Built in chat 15 (step 1, passing with and without the rule): the eight native test files, the examples `ffi_01` to `ffi_07` and six `u_` refusals, and the engine demo call C through small `@tier(low)` functions. Not built: the rule (step 3) and the migration of the 28 front-end tests in `crates/rd_parser/tests` (step 2). After them comes the LOW design, one question at a time, before 2b-2. The measurements (what the collector does with a pointer, 91 of 2205 tests failing under a prototype of the rule), the coverage that waits for LOW to allocate and the answer on Rust's c-string literals are in docs/FFI_LOW_ONLY.md.
 
 
