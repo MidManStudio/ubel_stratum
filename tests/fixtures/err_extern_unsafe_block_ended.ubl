@@ -4,6 +4,7 @@
 
 extern fn labs(x: i64) i64
 
+@tier(low)
 fn main() void {
     unsafe { println(labs(-1)) }
     println(labs(-2))

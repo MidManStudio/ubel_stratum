@@ -168,6 +168,25 @@ pub enum TierError {
         span: Span,
     },
 
+    // -- FFI is LOW only (D31) ------------------------------------------
+    /// An `extern fn` was named in a function that is not `@tier(low)`. An extern call and a raw pointer are
+    /// LOW-only (docs/FFI_LOW_ONLY.md): the other tiers reach C through a small LOW function. Any mention counts,
+    /// `safe extern fn` included.
+    ExternCallOutsideLow {
+        name: String,
+        tier: TierAnnotation,
+        span: Span,
+    },
+
+    /// A value of type `Ptr<T>`, or a `Ptr<T>` in a function signature, outside a `@tier(low)` function. A pointer
+    /// that exists only inside LOW cannot be in a heap field when a collection runs, because LOW allocates nothing
+    /// in the GC heap and calls nothing above it.
+    PtrOutsideLow {
+        type_name: String,
+        tier:      TierAnnotation,
+        span:      Span,
+    },
+
     // ── Trait method tiers ───────────────────────────────────────────
     /// A method of an `impl Trait for Type` has a tier different from the one
     /// the trait declares for it. A call through a bound is checked against the
@@ -203,6 +222,8 @@ impl TierError {
             TierError::TraitMethodTierMismatch { span, .. } => *span,
             TierError::LowCallsUnknownClosure { span, .. } => *span,
             TierError::UnsafeFunctionOutsideUnsafe { span, .. } => *span,
+            TierError::ExternCallOutsideLow { span, .. } => *span,
+            TierError::PtrOutsideLow { span, .. } => *span,
         }
     }
 
@@ -270,6 +291,20 @@ impl TierError {
             TierError::PoolConstructedOutsideBlock { .. } =>
                 "`Pool.new()` requires an enclosing `with pool<T>(count) { }` block to supply \
                  its element type and capacity".to_string(),
+
+            TierError::ExternCallOutsideLow { name, tier, .. } =>
+                format!(
+                    "`{}` is an `extern fn`, and an `extern fn` can only be used inside a `@tier(low)` function; this function is `@tier({})`",
+                    name,
+                    tier_name(*tier)
+                ),
+
+            TierError::PtrOutsideLow { type_name, tier, .. } =>
+                format!(
+                    "a value of type `{}` can only exist inside a `@tier(low)` function; this function is `@tier({})`",
+                    type_name,
+                    tier_name(*tier)
+                ),
 
             TierError::UnsafeFunctionOutsideUnsafe { name, .. } =>
                 format!(
@@ -349,6 +384,12 @@ impl TierError {
             TierError::StaticAccessOutsideHigh { .. } =>
                 Some("read the static in a `@tier(high)` function and pass the value in as a parameter, or return a result for a `@tier(high)` caller to store".to_string()),
 
+            TierError::ExternCallOutsideLow { .. } =>
+                Some("put the call in a small `@tier(low)` function and call that function from here (every tier may call a LOW function)".to_string()),
+
+            TierError::PtrOutsideLow { .. } =>
+                Some("move the code that makes or uses the pointer into a `@tier(low)` function and pass it what it needs (a list or a handle) as a parameter".to_string()),
+
             TierError::UnsafeFunctionOutsideUnsafe { .. } =>
                 Some("wrap the use in `unsafe { ... }`, or declare the function `safe extern fn` if it is sound to call with any arguments".to_string()),
 
@@ -414,6 +455,8 @@ impl crate::error_management::render::Diagnosable for TierError {
             TierError::StaticAccessOutsideHigh { .. }        => "TIER-015",
             TierError::TraitMethodTierMismatch { .. }        => "TIER-016",
             TierError::UnsafeFunctionOutsideUnsafe { .. }    => "TIER-018",
+            TierError::ExternCallOutsideLow { .. }           => "TIER-019",
+            TierError::PtrOutsideLow { .. }                  => "TIER-020",
             TierError::LowCallsUnknownClosure { .. }         => "TIER-017",
         }
     }

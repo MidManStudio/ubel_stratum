@@ -239,6 +239,7 @@ A function from a C library can break memory safety in ways the compiler cannot 
 ```ubel
 extern fn labs(x: i64) i64
 
+@tier(low)
 fn main() void {
     let a = labs(-3)
     println(a)
@@ -247,9 +248,9 @@ fn main() void {
 
 ```text
 >>> error[TIER-018]: `labs` is an `extern fn` that is not declared `safe`, so it can only be used inside `unsafe { }`
-  --> 4:13
+  --> 5:13
     |
-  4 |     let a = labs(-3)
+  5 |     let a = labs(-3)
     |             ^^^^
   ~> help: wrap the use in `unsafe { ... }`, or declare the function `safe extern fn` if it is sound to call with any arguments
   <~
@@ -257,6 +258,62 @@ fn main() void {
 ```
 
 **Fix:** Wrap the use in `unsafe { ... }`, or declare the function `safe extern fn` if it is sound to call with any arguments.
+
+### TIER-019
+
+**ExternCallOutsideLow** — `` `name` is an `extern fn`, and an `extern fn` can only be used inside a `@tier(low)` function; this function is `@tier(high)` ``
+
+An `extern fn` may be named only in a LOW function, and any mention counts, a pipe stage included. A `safe extern fn` is not exempt: safe to call is not the same as allowed outside LOW. The other tiers reach C through a small LOW function, which every tier may call. An `extern type` handle is an ordinary value in every tier; only the calls are LOW-only.
+
+<!-- ubel-test: error TIER-019 -->
+```ubel
+extern fn labs(x: i64) i64
+
+fn main() void {
+    let a = unsafe { labs(-3) }
+    println(a)
+}
+```
+
+```text
+>>> error[TIER-019]: `labs` is an `extern fn`, and an `extern fn` can only be used inside a `@tier(low)` function; this function is `@tier(high)`
+  --> 4:22
+    |
+  4 |     let a = unsafe { labs(-3) }
+    |                      ^^^^
+  ~> help: put the call in a small `@tier(low)` function and call that function from here (every tier may call a LOW function)
+  <~
+<<<
+```
+
+**Fix:** Put the call in a small `@tier(low)` function and call that function from here.
+
+### TIER-020
+
+**PtrOutsideLow** — `` a value of type `Ptr<T>` can only exist inside a `@tier(low)` function; this function is `@tier(high)` ``
+
+A raw pointer (a `c"..."` literal, `xs.as_ptr()`, a cast to `Ptr<T>`, a pointer field or element) exists only inside a LOW function, and a function that is not LOW may not take or return one. A pointer that stays inside LOW cannot be in a heap field when a collection runs, because LOW allocates nothing in the GC heap. It is reported once per function, at its first use. A type that only contains a pointer, such as `List<Ptr<u8>>`, may be named anywhere.
+
+<!-- ubel-test: error TIER-020 -->
+```ubel
+fn main() void {
+    let p = c"hi"
+    println(p.is_null())
+}
+```
+
+```text
+>>> error[TIER-020]: a value of type `Ptr<u8>` can only exist inside a `@tier(low)` function; this function is `@tier(high)`
+  --> 2:13
+    |
+  2 |     let p = c"hi"
+    |             ^^^^^
+  ~> help: move the code that makes or uses the pointer into a `@tier(low)` function and pass it what it needs (a list or a handle) as a parameter
+  <~
+<<<
+```
+
+**Fix:** Move the code that makes or uses the pointer into a `@tier(low)` function and pass it what it needs (a list or a handle) as a parameter.
 
 ## Arenas and pools
 

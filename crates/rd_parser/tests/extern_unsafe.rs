@@ -17,7 +17,7 @@ fn codes(source: &str) -> Vec<&'static str> {
 
 /// A program with the two externs and a `main` holding `body`.
 fn main_with(body: &str) -> String {
-    format!("{}fn main() void {{\n{}\n}}\n", EXTERN, body)
+    format!("{}@tier(low) fn main() void {{\n{}\n}}\n", EXTERN, body)
 }
 
 // -- Where the rule applies ----------------------------------------------------------------------------------
@@ -83,7 +83,7 @@ fn leaving_an_inner_block_keeps_the_outer_context() {
 #[test]
 fn the_context_does_not_leak_into_the_next_function() {
     let src = format!(
-        "{}fn first() void {{\n    unsafe {{ println(labs(-1)) }}\n}}\n\nfn second() void {{\n    println(labs(-2))\n}}\n\nfn main() void {{\n    first()\n    second()\n}}\n",
+        "{}@tier(low) fn first() void {{\n    unsafe {{ println(labs(-1)) }}\n}}\n\n@tier(low) fn second() void {{\n    println(labs(-2))\n}}\n\nfn main() void {{\n    first()\n    second()\n}}\n",
         EXTERN
     );
     assert_eq!(codes(&src), vec!["TIER-018"]);
@@ -92,7 +92,7 @@ fn the_context_does_not_leak_into_the_next_function() {
 #[test]
 fn a_closure_written_inside_an_unsafe_block_inherits_the_context() {
     // Provisional (docs/FFI_DESIGN.md, D19): unsafe is lexical, as in Rust.
-    assert!(codes(&main_with("    let f = unsafe { fn(x: i64) labs(x) }\n    println(f(-1))")).is_empty());
+    assert!(codes(&main_with("    let f = unsafe { fn(x: i64) labs(x) }\n    println(1)")).is_empty());
 }
 
 #[test]

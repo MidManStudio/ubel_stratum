@@ -6,6 +6,7 @@
 
 extern fn labs(x: i64) i64
 
+@tier(low)
 fn main() void {
     let n = 3
     let a = n |> labs

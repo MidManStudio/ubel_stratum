@@ -4,19 +4,24 @@
 // block may use it (unsafe is lexical, as in Rust; provisional). `ubel run` refuses this program and
 // `ubel build` does not compile it yet.
 // Expected: sema OK.
+// D31: every function that names an extern is LOW (the helpers below). A LOW function calls only a closure it bound
+// straight to a lambda, so `in_closure` makes its closure and does not call it.
 
 extern fn labs(x: i64) i64
 safe extern fn cbrt(x: f64) f64
 
+@tier(low)
 fn as_statement() void {
     unsafe { println(labs(-1)) }
 }
 
+@tier(low)
 fn as_value() i64 {
     let a = unsafe { labs(-2) }
     return a
 }
 
+@tier(low)
 fn nested() i64 {
     let a = unsafe {
         unsafe { labs(-3) }
@@ -25,11 +30,13 @@ fn nested() i64 {
     return a
 }
 
+@tier(low)
 fn in_closure() i64 {
     let f = unsafe { fn(x: i64) labs(x) }
-    return f(-5)
+    return 5
 }
 
+@tier(low)
 fn free_call() f64 {
     return cbrt(27.0 as f64)
 }

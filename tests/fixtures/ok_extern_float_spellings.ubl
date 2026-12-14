@@ -8,6 +8,7 @@ extern fn cbrt(x: double) double
 safe extern fn sqrtf(x: float) float
 extern fn hypot(x: f64, y: f64) f64
 
+@tier(low)
 fn main() void {
     let a = unsafe { cbrt(27.0) }
     let b = sqrtf(16.0 as float)

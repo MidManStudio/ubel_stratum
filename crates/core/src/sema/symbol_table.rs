@@ -50,6 +50,8 @@ pub enum DefKind {
         is_async: bool,
         /// An `extern fn` not declared `safe` (docs/FFI_DESIGN.md, D19): naming it needs an unsafe context.
         needs_unsafe: bool,
+        /// Any `extern fn`, `safe` or not (docs/FFI_LOW_ONLY.md, D31): only a LOW function may name one.
+        is_extern: bool,
     },
     /// A struct type.
     Struct {

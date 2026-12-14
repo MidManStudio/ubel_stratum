@@ -90,11 +90,14 @@ struct TierChecker<'a> {
     /// body starts at 0 because functions do not nest in Ubel (a `fn` inside a block is a closure); a closure
     /// inherits the context it is written in, as in Rust. If nested functions are ever added they must reset it.
     unsafe_depth: u32,
+    /// D31: a `Ptr<T>` outside a LOW function has been reported in the function being checked; the later uses of
+    /// the same pointer are the same mistake and stay quiet.
+    ptr_reported: bool,
 }
 
 impl<'a> TierChecker<'a> {
     fn new(ctx: &'a SemaContext, errors: &'a mut ErrorManager) -> Self {
-        TierChecker { ctx, errors, current_tier: TierAnnotation::High, lambda_lets: std::collections::HashSet::new(), unsafe_depth: 0 }
+        TierChecker { ctx, errors, current_tier: TierAnnotation::High, lambda_lets: std::collections::HashSet::new(), unsafe_depth: 0, ptr_reported: false }
     }
 
     // ── Top level ─────────────────────────────────────────────────
@@ -142,6 +145,8 @@ impl<'a> TierChecker<'a> {
 
         let prev = self.current_tier;
         self.current_tier = f.tier;
+        self.ptr_reported = false;
+        self.check_ptr_signature(f);
         self.check_block(&f.body);
         self.current_tier = prev;
     }
@@ -150,6 +155,7 @@ impl<'a> TierChecker<'a> {
         let tier = self.ctx.method_tier(m);
         let prev = self.current_tier;
         self.current_tier = tier;
+        self.ptr_reported = false;
         self.check_block(&m.body);
         self.current_tier = prev;
     }
@@ -317,6 +323,7 @@ impl<'a> TierChecker<'a> {
     // ── Expressions ───────────────────────────────────────────────
 
     fn check_expr<'ast>(&mut self, expr: &Expr<'ast>) {
+        self.check_ptr_low_only(expr.span);
         match &expr.kind {
             // `await` is legal in every tier (async functions are too).
             ExprKind::Await(inner) => {
@@ -354,6 +361,7 @@ impl<'a> TierChecker<'a> {
             // ordinary `Ident` expression) is HIGH-tier only.
             ExprKind::Ident(name) => {
                 self.check_unsafe_use(name, expr.span);
+                self.check_extern_low_only(name, expr.span);
                 if self.current_tier != TierAnnotation::High {
                     if let Some(id) = self.ctx.resolutions.get(expr.span) {
                         if matches!(self.ctx.symbols.lookup(id).kind, DefKind::Static) {
@@ -490,6 +498,56 @@ impl<'a> TierChecker<'a> {
                 reason: reason.to_string(),
                 span:   call_span,
             });
+        }
+    }
+
+    /// D31 (docs/FFI_LOW_ONLY.md): an `extern fn` may be named only in a `@tier(low)` function. Any mention counts, as
+    /// in the unsafe rule: a pipe stage or a function value would otherwise be a way around it. `safe extern fn` is
+    /// not exempt: safe to call is not the same as allowed outside LOW.
+    fn check_extern_low_only(&mut self, name: &str, span: Span) {
+        if self.current_tier == TierAnnotation::Low { return; }
+        let Some(id) = self.ctx.resolutions.get(span) else { return; };
+        if matches!(self.ctx.symbols.lookup(id).kind, DefKind::Function { is_extern: true, .. }) {
+            self.errors.add_tier_error(TierError::ExternCallOutsideLow {
+                name: name.to_string(),
+                tier: self.current_tier,
+                span,
+            });
+        }
+    }
+
+    /// D31: a value of type `Ptr<T>` exists only in a `@tier(low)` function (a `c"..."` literal, `xs.as_ptr()`, a cast
+    /// to a pointer, a field or an element of pointer type). Reported once per function, at the first such
+    /// expression: every later use of the same pointer is the same mistake.
+    fn check_ptr_low_only(&mut self, span: Span) {
+        if self.current_tier == TierAnnotation::Low || self.ptr_reported { return; }
+        let Some(t) = self.ctx.expr_type(span) else { return; };
+        if matches!(self.ctx.types.get(t), SemaType::Ptr(_)) {
+            let display = self.ctx.types.get(t).display(&self.ctx.types, &self.ctx.symbols);
+            self.ptr_reported = true;
+            self.errors.add_tier_error(TierError::PtrOutsideLow { type_name: display, tier: self.current_tier, span });
+        }
+    }
+
+    /// D31: a function that is not LOW may not take or return a `Ptr<T>` or a `Ptr<T>?`: it could never be called
+    /// with a pointer, because none exists outside LOW. Only free functions: a method's signature is not looked up
+    /// here, and a pointer parameter of a method that is used is still caught by `check_ptr_low_only`.
+    fn check_ptr_signature<'ast>(&mut self, f: &FunctionDecl<'ast>) {
+        if f.tier == TierAnnotation::Low { return; }
+        let Some(def_id) = self.ctx.top_level.get(f.name).copied() else { return; };
+        let Some(fn_ty)  = self.ctx.def_types.get(&def_id).copied() else { return; };
+        let (params, ret) = match self.ctx.types.get(fn_ty) {
+            SemaType::Function { params, return_type, .. } => (params.clone(), *return_type),
+            _ => return,
+        };
+        for t in params.iter().copied().chain(std::iter::once(ret)) {
+            let inner = match self.ctx.types.get(t) { SemaType::Optional(i) => *i, _ => t };
+            if matches!(self.ctx.types.get(inner), SemaType::Ptr(_)) {
+                let display = self.ctx.types.get(t).display(&self.ctx.types, &self.ctx.symbols);
+                self.ptr_reported = true;
+                self.errors.add_tier_error(TierError::PtrOutsideLow { type_name: display, tier: f.tier, span: f.span });
+                return;
+            }
         }
     }
 

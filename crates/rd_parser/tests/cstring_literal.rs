@@ -11,15 +11,17 @@ use ubel_stratum::lexer::{tokenize, TokenType};
 use ubel_stratum_rd::{check_source, Stage};
 
 fn codes(source: &str) -> Vec<&'static str> {
-    check_source(source).diagnostics.iter().map(|d| d.code).collect()
+    // Without TIER-020: these tests are about the literal, and most of their programs keep it in a HIGH `main`, which
+    // the tier rule refuses (D31; the rule is pinned in tests/low_only.rs).
+    check_source(source).diagnostics.iter().map(|d| d.code).filter(|c| *c != "TIER-020").collect()
 }
 
 fn messages(source: &str) -> Vec<String> {
-    check_source(source).diagnostics.iter().map(|d| d.message.clone()).collect()
+    check_source(source).diagnostics.iter().filter(|d| d.code != "TIER-020").map(|d| d.message.clone()).collect()
 }
 
 fn is_clean(source: &str) -> bool {
-    matches!(check_source(source).stage, Stage::Clean)
+    codes(source).is_empty()
 }
 
 /// A program whose `main` is the given statements.
@@ -166,6 +168,17 @@ fn run_error(source: &str) -> String {
 
 #[test]
 fn the_interpreter_says_a_c_string_exists_only_in_a_native_build() {
-    let msg = run_error(&in_main("    let p = c\"hi\"\n    println(p.is_null())"));
+    // A c-string literal is a pointer, so it is written in LOW (D31), where a program that goes on to run can have one.
+    let src = r#"@tier(low)
+fn show() void {
+    let p = c"hi"
+    println(p.is_null())
+}
+
+fn main() void {
+    show()
+}
+"#;
+    let msg = run_error(src);
     assert!(msg.contains("a c-string literal is a raw pointer, which exists only in a native build"), "{msg}");
 }

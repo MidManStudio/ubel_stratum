@@ -8,18 +8,20 @@
 use ubel_stratum::ast::arena::AstArena;
 use ubel_stratum::builtins::instance::{is_builtin_instance_method_name, method_names, ReceiverKind};
 use ubel_stratum::interpreter::Interpreter;
-use ubel_stratum_rd::{check_source, Stage};
+use ubel_stratum_rd::check_source;
 
 fn codes(source: &str) -> Vec<&'static str> {
-    check_source(source).diagnostics.iter().map(|d| d.code).collect()
+    // Without TIER-020: these tests are about the pointer's type, and most of their programs keep their pointers in a
+    // HIGH `main`, which the tier rule refuses (D31; the rule is pinned in tests/low_only.rs).
+    check_source(source).diagnostics.iter().map(|d| d.code).filter(|c| *c != "TIER-020").collect()
 }
 
 fn messages(source: &str) -> Vec<String> {
-    check_source(source).diagnostics.iter().map(|d| d.message.clone()).collect()
+    check_source(source).diagnostics.iter().filter(|d| d.code != "TIER-020").map(|d| d.message.clone()).collect()
 }
 
 fn is_clean(source: &str) -> bool {
-    matches!(check_source(source).stage, Stage::Clean)
+    codes(source).is_empty()
 }
 
 /// A `main` that makes a list of `u32` and a list of `u8`, and takes a pointer to each.
@@ -141,7 +143,19 @@ fn run_error(source: &str) -> String {
 
 #[test]
 fn the_interpreter_says_a_pointer_exists_only_in_a_native_build() {
-    let msg = run_error(&with_lists("    println(p.is_null())"));
+    // A pointer exists only in LOW (D31), and a program that goes on to run has to pass the tier check.
+    let src = r#"@tier(low)
+fn show(xs: List<u8>) void {
+    println(xs.as_ptr().is_null())
+}
+
+fn main() void {
+    let xs: List<u8> = List.new()
+    xs.push(1)
+    show(xs)
+}
+"#;
+    let msg = run_error(src);
     assert!(msg.contains("as_ptr gives a raw pointer, which exists only in a native build"), "{msg}");
 }
 
@@ -168,9 +182,21 @@ fn recorded_pointer_types(source: &str) -> Vec<String> {
 }
 
 #[test]
-fn the_types_sema_records_name_the_pointee_also_when_it_was_found_out_late() {
+fn the_types_sema_records_name_the_pointee() {
     // `zonk` has an arm for `Ptr`: what the emitter reads must say `Ptr<u8>`, not a pointer to a type still unknown.
-    let src = "fn main() void {\n    let xs = List.new()\n    let p = xs.as_ptr()\n    xs.push(5 as u8)\n    let q: Ptr<u8> = p\n    println(q.is_null())\n}\n";
+    let src = r#"@tier(low)
+fn made(xs: List<u8>) void {
+    let p = xs.as_ptr()
+    let q: Ptr<u8> = p
+    println(q.is_null())
+}
+
+fn main() void {
+    let xs: List<u8> = List.new()
+    xs.push(5 as u8)
+    made(xs)
+}
+"#; // The element type is no longer found out late here: a pointer exists only in LOW (D31), where no list can be made.
     let recorded = recorded_pointer_types(src);
     assert!(!recorded.is_empty());
     assert!(recorded.iter().all(|t| t == "Ptr<u8>"), "{recorded:?}");

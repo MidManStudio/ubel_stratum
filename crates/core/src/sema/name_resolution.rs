@@ -235,6 +235,7 @@ impl<'a> Resolver<'a> {
             Item::Function(f) => {
                 self.declare_top_level(f.name.to_string(), DefKind::Function {
                     tier: f.tier, is_async: f.is_async,
+                    is_extern: f.attributes.iter().any(|a| a.name == "extern"),
                     needs_unsafe: f.attributes.iter().any(|a| a.name == "extern" && !a.args.iter().any(|g| matches!(g, crate::ast::common::AttrArg::Ident("safe")))),
                 }, f.span, f.visibility);
             }

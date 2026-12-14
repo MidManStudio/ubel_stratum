@@ -168,6 +168,7 @@ safe extern fn cbrt(x: f64) f64
 @link_name(\"labs\")
 extern fn c_labs(x: i64) i64
 
+@tier(low)
 fn main() void {
     let a = unsafe { labs(-3) }
     let b = cbrt(27.0 as f64)
