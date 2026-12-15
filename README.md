@@ -218,8 +218,7 @@ What goes into a task is **copied**: a change made inside a task is not seen
 by the code that spawned it, and a value that cannot be copied (a `Shared`, a
 closure, another task) is refused with an error that names it. The browser
 playground has no threads, so `Task.spawn` reports an error there.
-`ubel run --workers N` (or the `UBEL_WORKERS` environment variable) sets how many worker
-threads the pool has. How tasks will share data safely is the next piece of design work.
+`ubel run --workers N` (or the `UBEL_WORKERS` environment variable) sets how many workers can run at once, and the pool starts extra ones when tasks wait. How tasks will share data safely is the next piece of design work.
 
 ### Errors have stable codes
 

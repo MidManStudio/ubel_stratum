@@ -92,6 +92,43 @@ those choices cost.
   cleaned up at the end, `fail` is accepted in a function that is not fallible (so a `dispose` can
   fail at run time), and the native backend reports `using` as unsupported.
 
+### AS5f decisions: a task that waits does not hold the program back (2026-12-15)
+
+- Decided with the user: the method that Rust uses is the one to use for a worker that has to block (the
+  answer of 2026-12-13, "clearly rust has an equivalent, use what method it uses"). The model is the
+  `block_in_place` of tokio. Its numbers were taken as defaults, and the user was told which ones come from
+  tokio and that they can change.
+- Built:
+  - `Executor::start_extra_worker()` (default `false`): the pool asks the host for one more worker, which runs
+    `Lend::worker` with an index of `Lend::workers()` or more. `DefaultExecutor` starts it on a thread of its
+    scope through a manager thread (`ubel-worker-manager`), named `ubel-worker-<index>`, with the stack of the
+    other workers.
+  - `park::Blocking` (`begin` and `end`): a thread that is a worker of a pool attaches the pool, and
+    `park_until` and `park_until_deadline` tell it when a task is about to wait (a condition that already holds
+    is no wait). The idle wait of a worker with no task goes through the executor directly and is not
+    counted, and the main thread has no pool attached, so it is never counted.
+  - `PoolShared` counts the tasks that wait (`blocked`) and the extra workers (on their way, and running).
+    With `N` workers asked for, `N + extras - blocked` can run, so another is asked for when
+    `blocked > extras`, a task is queued, the cap is not reached and the host has not refused. The check runs
+    when a task begins to wait and when a task is queued.
+  - An extra worker that finds nothing to do for the whole keep-alive retires. The check and the drop of the
+    count are one step under the queue lock, so a task queued just then sees the true count. Workers asked for
+    at the start never retire.
+  - Defaults from the blocking pool of tokio: at most 512 extra workers (`PoolLimits::extra_cap`, and 0 turns
+    the growing off) and 10 seconds of idle time (`PoolLimits::keep_alive`). No flag or environment variable
+    sets them. AS5f adds no diagnostic.
+- Settled without a question (each can be changed):
+  - Growing is lazy: no worker is started for a task that waits while nothing is queued. The first task
+    queued behind a waiting one, or the next wait with one queued, starts it.
+  - `--workers` and `UBEL_WORKERS` are the number of workers able to run: a worker whose task waits is not
+    counted against it while it waits.
+  - A host written before has no extra workers (`start_extra_worker` answers `false`), and the pool then
+    behaves as it did before AS5f. A host that grows brings its own `start_extra_worker`.
+  - An extra worker has an interpreter of its own, so a `static` that holds a collection is one more copy for
+    it, as for every worker (AS3a).
+  - The thread of an extra worker has the stack of the others, 128 MiB of address space, so the cap of 512
+    reserves 64 GiB of it. Address space is not memory until it is used.
+
 ### AS5e decisions, part 2: try and timed locks, and AsyncMutex (2026-12-13)
 
 - Decided with the user:
@@ -206,7 +243,7 @@ those choices cost.
     against blocking inside a pool), and tokio adds a thread only when asked, through `block_in_place` and
     `spawn_blocking`. A host that wants that supplies an executor (AS3b). The options offered were to
     document it and keep the pool, to start one more thread when every worker waits, and to run queued
-    tasks while a worker waits. If the intent was the second, it can be added with AS5e. The user corrected the reading on 2026-12-13: see the AS5e part 2 decisions above.
+    tasks while a worker waits. If the intent was the second, it can be added with AS5e. The user corrected the reading on 2026-12-13: see the AS5e part 2 decisions above. AS5f built it, as `block_in_place`.
 - Settled without a question:
   - `Condvar`, `Semaphore` and `Barrier` take no type argument and hold no value of the program, so each
     is `Send` and `Sync` with no condition and can be made in every tier. They are shared handles, as a
@@ -227,9 +264,9 @@ those choices cost.
   - A `Barrier` is reusable: once a round is over the next `n` calls make the next round, which is what a
     frame lock-step needs (2.9). The last task to arrive does not wait.
   - A print shows `Condvar(2 waiting)`, `Semaphore(2 available)` and `Barrier(1 of 3 waiting)`.
-  - Every wait holds a worker thread, so a `Barrier` for `n` tasks needs `n` workers when all `n` are
-    tasks: with 2 workers, 3 tasks at a barrier of 3 never finish. The main thread is a party that needs
-    no worker.
+  - A wait holds a worker thread, so a `Barrier` for `n` tasks needs `n` of them when all `n` are tasks.
+    Since AS5f the pool starts extra workers for that: three tasks at a barrier of 3 finish at any worker
+    count. The main thread is a party that needs no worker.
   - Timeouts (`wait_timeout`, a timed `acquire`) need the time type and wait for AS5e.
 
 ### AS5c decisions (2026-12-08)
@@ -255,9 +292,8 @@ those choices cost.
     of the channel by `recv` alone; `is_closed` and `len` can.
   - A print shows `Channel(2 queued)` and `Channel(2 queued, closed)`.
   - A wait parks through the executor and holds a worker thread of the default pool, as every other wait
-    does. A program in which more tasks wait on one another than there are workers cannot finish: one
-    producer on a bounded channel with the main thread as the reader needs one worker, and four tasks that
-    wait on one another need four.
+    does. Since AS5f the pool starts an extra worker when a task is queued and every worker able to run is
+    held by a task that waits, so tasks that wait on one another no longer need a worker each.
   - Timeouts need a time type and wait for AS5e. `select` stays parked.
 
 ### AS5b decisions (2026-12-03)
@@ -1008,7 +1044,7 @@ for traits.
 | **AS4a** | **Done 2026-11-24.** `Send` and `Sync` as prelude marker traits, `unsafe impl`, impls checked against the fields (`TYPE-145`, `TYPE-146`), the rules for built-in types. | AS3 |
 | **AS4b** | **Done 2026-11-27.** The `Task.spawn` check (`TYPE-147`): a task is sendable by where it was built, and a function of the program has a type of its own that is `Send`. | AS4a |
 | **AS4c** | **Done 2026-11-29.** A real `SyncShared`: an `Arc` of a lock around plain data, a lock for each access, `TIER-014` lifted for it, `TYPE-148` for what cannot go in, and field access through `Unique`, `Shared` and `SyncShared`. | AS4a |
-| **AS5** | Delivered in slices. **AS5a, done 2026-11-30:** parking through the executor and `Atomic` with `MemoryOrder`. **AS5b, done 2026-12-03:** `Mutex`, `RwLock`, the guards and the guard rules. **AS5c, done 2026-12-08:** `Channel` with `bounded`, `close` and `T?` from `recv`. **AS5d, done 2026-12-09:** `Condvar`, `Semaphore`, `Barrier`. **AS5e part 1, done 2026-12-10:** `Duration`, `Instant`, `acquire_timeout`, `wait_timeout`, `recv_timeout`. **AS5e part 2, done 2026-12-14:** `try_lock`, the lock timeouts and `AsyncMutex`. Next: AS5f, a replacement worker when a worker has to wait. | AS1, AS3, AS4 |
+| **AS5** | Delivered in slices. **AS5a, done 2026-11-30:** parking through the executor and `Atomic` with `MemoryOrder`. **AS5b, done 2026-12-03:** `Mutex`, `RwLock`, the guards and the guard rules. **AS5c, done 2026-12-08:** `Channel` with `bounded`, `close` and `T?` from `recv`. **AS5d, done 2026-12-09:** `Condvar`, `Semaphore`, `Barrier`. **AS5e part 1, done 2026-12-10:** `Duration`, `Instant`, `acquire_timeout`, `wait_timeout`, `recv_timeout`. **AS5e part 2, done 2026-12-14:** `try_lock`, the lock timeouts and `AsyncMutex`. **AS5f, done 2026-12-15:** a replacement worker when a task on a worker has to wait. Next: AS6, scopes, cancellation and failure capture. | AS1, AS3, AS4 |
 | **AS6** | Scopes, cancellation, failure capture. | AS1, AS3, AS5 |
 | **AS7** | `async` methods in traits and boxed `dyn` calls. | AS2 |
 | **AS8** | Native backend items: thread-aware collector, coroutine lowering. Planned in the backend's own documents. | AS2 and the backend |

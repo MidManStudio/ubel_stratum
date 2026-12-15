@@ -55,7 +55,7 @@ renderer `examples/diagnose.rs` uses, so the text matches everywhere. With
 then runs `main` through the interpreter. A failed check is reported exactly
 as `check` reports it (`check::report` is shared).
 
-`--workers N` sets the number of worker threads for a program that spawns tasks (`Task.spawn`).
+`--workers N` sets the number of worker threads for a program that spawns tasks (`Task.spawn`). A task that waits does not count against it: extra workers start for the tasks queued behind it (AS5f).
 Without the flag the `UBEL_WORKERS` environment variable is read, and without that the runtime
 uses the logical cores minus one, at least one. `resolve_workers` settles it: the flag wins even
 when the variable is not a number, an empty or blank variable is unset, the value is trimmed, zero

@@ -766,7 +766,8 @@ parked because the right behavior is a design choice, not because it is hard.
   both tasks hang, and so do two tasks that wait on one another with any number of workers below two. The
   pool cannot see it. Ways out: start one more thread when every worker waits (as the thread pools of .NET
   and of tokio's `block_in_place` do), run queued tasks while a worker waits (needs a rule against deep
-  nesting), or an async-aware channel that gives its worker back (AS5e).
+  nesting), or an async-aware channel that gives its worker back (AS5e). The first way out was built in AS5f, as the
+  `block_in_place` of tokio.
 - Nothing detects a deadlock on a channel: `recv` on a channel that nobody will send to or close waits for
   good, on the main thread too. A channel does not count its senders, so a forgotten `close()` is that
   case.
@@ -784,7 +785,7 @@ parked because the right behavior is a design choice, not because it is hard.
 - Every wait holds its worker thread, so a `Barrier` for `n` tasks needs `n` workers when all `n` are
   tasks: with `UBEL_WORKERS=1` or `2`, three tasks at a barrier of 3 never finish, and with 3 or 4 they do.
   The main thread counts as a party without a worker. The same holds for a task that waits on a `Condvar`
-  or a `Semaphore` for something only a queued task can give. The ways out are those of AS5c.
+  or a `Semaphore` for something only a queued task can give. The ways out are those of AS5c, and AS5f built the first.
 - Nothing detects a deadlock: a `wait` that nobody will notify, an `acquire` that nobody will release and a
   barrier that fewer than `n` tasks reach wait for good, on the main thread too. A notification sent
   before the waiter joined the queue is lost, as in Rust, so the loop that checks the condition is the
@@ -868,6 +869,27 @@ ended. `LockKind::AsyncMutex` and `SyncObject::AsyncMutex` are the lock of an `A
 is its lock task and `Interpreter::await_lock` runs it. `sema/type_infer/locks.rs` types the forms
 (`check_awaited_lock_guard`, `is_thread_bound_guard`) and `SyncKind::AsyncMutex` and `AsyncMutexGuard` are the
 types. `crates/rd_parser/tests/lock_try.rs` covers it, and `lock.rs` and `guard.rs` have unit tests.
+
+## Found while building AS5f (parked)
+
+- A thread that cannot be started leaves its request counted, so the pool believes that an extra worker is on
+  its way and starts fewer than it needs. Before AS5f no such worker existed, so this is the old behaviour at
+  worst. The count would need an answer from the host when the start fails.
+- The cap and the keep-alive are `PoolLimits` of `PoolShared::with_limits`. No flag, environment variable or
+  API call of the interpreter sets them.
+- Nothing detects a deadlock. A wait that no task will end holds its thread for good, and the tasks queued
+  behind it start more workers up to the cap, which is then the end of the growing and the rest wait.
+- A timed wait counts as a wait for all its length, and so does a wait on a task that is still running.
+  A wait on a task that is still queued runs that task on the waiting thread and is not counted.
+- The growing is lazy: a task that waits with nothing queued behind it starts no thread, which matches the
+  numbers of tokio but is later than its `block_in_place`, which hands the work over at once.
+- Each extra worker has its own interpreter and 128 MiB of address space for its stack, so a program that
+  reaches the cap of 512 reserves 64 GiB of address space and builds 512 interpreters.
+- The wiring that marks a worker as an extra one (`index >= workers` in `run_main_with_pool`, which calls
+  `extra_started` and lets the worker retire) is covered by the unit tests of `PoolShared::next_for` and
+  `extra_started`, and by no program-level test: the limits are not settable from the interpreter, so no test
+  waits out the 10 second keep-alive. A mutant that treats every worker as a normal one survives the run
+  of the tests for that reason, and differs only after the keep-alive.
 
 ## Built
 

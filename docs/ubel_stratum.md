@@ -95,7 +95,7 @@ functions and checks `Send` (`TYPE-148`). `crates/rd_parser/tests/sync_shared.rs
 
 `interpreter/park.rs` (AS5a) is how a thread waits: `attach` gives a thread the executor of the run
 (`run_main_with_pool` does it for each worker and for `main`), `park_until` waits through it, and `wake`
-tells its waiters that something changed. A thread with no executor polls with `yield_now`. `SyncCell` is
+tells its waiters that something changed. A thread with no executor polls with `yield_now`. `attach_blocking` gives a worker thread its pool, and a wait that has to wait tells it (`Blocking::begin` and `end`), so that the pool starts an extra worker through `Executor::start_extra_worker` when a task is queued and every worker able to run is held by a waiting task (AS5f). `interpreter/pool.rs` counts the tasks that wait and the extra workers, and an extra worker with nothing to do for 10 seconds retires. `crates/rd_parser/tests/workers_grow.rs` covers it, and `pool.rs`, `park.rs` and `executor.rs` have unit tests. `SyncCell` is
 the first user: it counts its waiters, parks on `owner == 0`, and wakes after it lets the lock go.
 `interpreter/sync_prim.rs` holds `SyncObject`, the one thing a `Value::Sync` points at, and `AtomicCell`,
 whose value is the canonical bits of one `AtomicU64`. `interpreter/eval/sync_prims.rs` runs `Atomic.new`

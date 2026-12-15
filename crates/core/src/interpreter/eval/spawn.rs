@@ -25,7 +25,7 @@ use crate::builtins::global::io::{attach_capture_sink, detach_capture_sink, shar
 use crate::interpreter::park;
 use crate::interpreter::env::Environment;
 use crate::interpreter::executor::{DefaultExecutor, Executor, Lend};
-use crate::interpreter::pool::{Outcome, PoolShared, SendFn, SendTask, TaskHook, TaskSlot};
+use crate::interpreter::pool::{Next, Outcome, PoolShared, SendFn, SendTask, TaskHook, TaskSlot};
 use crate::interpreter::send::{self, Sent};
 use crate::interpreter::value::{EvalResult, FunctionId, Signal, TaskState, Value};
 
@@ -325,14 +325,22 @@ impl<'ast> Interpreter<'ast> {
         let shared = PoolShared::new(exec.clone(), self.task_hook.clone());
         let sink = share_capture_sink();
 
-        let worker = |_index: usize| {
+        let worker = |index: usize| {
             attach_capture_sink(sink.clone());
             park::attach(exec.clone());
+            // An index past the workers that were asked for is an extra one (AS5f): the pool started it
+            // because a task on a worker had to wait, and it ends when it has nothing to do for a while.
+            let extra = index >= workers;
+            if extra {
+                shared.extra_started();
+            }
+            park::attach_blocking(shared.clone());
             let mut interp = Interpreter::<'ast>::new_detached();
             interp.prepare_worker(program, &setup, shared.clone());
-            interp.worker_loop(&shared);
+            interp.worker_loop(&shared, extra);
             // The thread may be one the host keeps: leave no capture buffer and no executor
             // attached to it.
+            park::detach_blocking();
             park::detach();
             attach_capture_sink(None);
         };
@@ -409,8 +417,12 @@ impl<'ast> Interpreter<'ast> {
         self.is_worker = true;
     }
 
-    fn worker_loop(&mut self, shared: &Arc<PoolShared>) {
-        while let Some(slot) = shared.next() {
+    fn worker_loop(&mut self, shared: &Arc<PoolShared>, extra: bool) {
+        loop {
+            let slot = match shared.next_for(extra) {
+                Next::Task(slot) => slot,
+                Next::Stop | Next::Retire => break,
+            };
             if let Some(task) = slot.claim() {
                 if let Some(hook) = &shared.hook {
                     hook();

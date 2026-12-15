@@ -157,7 +157,7 @@ sent. A task sees the constants and statics as they were when the pool started, 
 write a static.
 
 A panic in a task reaches the one that awaits it, with its message, and a `fail` arrives as a
-failure. The pool has one worker fewer than the machine has logical cores, and at least one. `ubel run
+failure. The pool has one worker fewer than the machine has logical cores, and at least one, and it starts extra ones for tasks that wait (see [Tasks that wait](#tasks-that-wait)). `ubel run
 --workers N` or the `UBEL_WORKERS` environment variable sets another number, and a program that
 embeds the interpreter calls `set_worker_count`. There are no threads in the browser playground, so
 `Task.spawn` reports an error there.
@@ -170,7 +170,7 @@ system thread. An engine that owns its threads, to pin them to cores or to run t
 of its job system, brings an executor of its own and gives it to the interpreter with
 `set_executor`. Every wait of the pool goes through the executor (`park_until`), and so does every
 change a waiter could be waiting for (`wake`), so a fiber host can park a fiber where a thread host
-would block a thread. An executor may also say how many workers it wants (`preferred_workers`); an
+would block a thread. An executor may also say how many workers it wants (`preferred_workers`), and start an extra one when a task on a worker waits (`start_extra_worker`); an
 explicit `--workers` or `UBEL_WORKERS` count wins over that. A thread or fiber that runs a worker
 needs at least 128 MiB of stack, which the runtime cannot check.
 
@@ -519,9 +519,9 @@ queued before it can still be received, and a `send` after it queues nothing. A 
 senders, so somebody has to call `close()`, or a receiver waits for good. `len()` and `is_closed()` look at
 the channel.
 
-A task that waits on a channel holds its worker thread while it waits, as every wait does. A program in
-which more tasks wait on one another than there are workers cannot finish: the producer above needs one
-worker, and four tasks that wait on one another need four. There is no `select` yet.
+A task that waits on a channel holds its worker thread while it waits, as every wait does, and the pool
+starts an extra worker when a task is queued behind it (see [Tasks that wait](#tasks-that-wait)), so tasks
+that wait on one another need no worker each. There is no `select` yet.
 
 ### Condition variables, semaphores and barriers
 
@@ -617,10 +617,10 @@ fn main() {
 }
 ```
 
-Each of these waits holds the worker thread of the task that waits, as a wait on a channel does. A `Barrier`
-for `n` tasks needs `n` workers when all `n` are tasks: three tasks at a barrier of 3 never finish on a pool
-of two. The main thread is a party that needs no worker, as in the example above. The pools of Rust do not
-make up for a worker that waits either, and an engine that wants that supplies its own executor.
+Each of these waits holds the worker thread of the task that waits, as a wait on a channel does. The pool
+starts an extra worker for the task queued behind it (see [Tasks that wait](#tasks-that-wait)), so three tasks
+at a barrier of 3 finish on a pool of one. The main thread is a party that needs no worker, as in the example
+above.
 
 ### Time and the timed waits
 
@@ -682,6 +682,36 @@ fn main() {
     }
 }
 ```
+
+### Tasks that wait
+
+A task that waits for a lock, a channel, a condition variable, a semaphore, a barrier or a task that is
+still running holds its worker thread while it waits. The pool makes up for it, the way the
+`block_in_place` of tokio does: when a task on a worker is about to wait and another task is queued, the
+pool starts an extra worker, so that the number of workers able to run stays the number that was asked for
+(`--workers`, `UBEL_WORKERS`). Three tasks at a barrier of 3 finish on a pool of one:
+
+<!-- ubel-test: run -->
+```ubel
+async fn party(b: Barrier, id: int) Task<int> {
+    let leader = b.wait()
+    return id
+}
+
+fn main() {
+    let b = Barrier.new(3)
+    let a = Task.spawn(party(b, 1))
+    let c = Task.spawn(party(b, 2))
+    let d = Task.spawn(party(b, 3))
+    println(a.join() + c.join() + d.join())
+}
+```
+
+Nothing is started for a task that waits while nothing is queued behind it. The pool has at most 512 extra
+workers, as the blocking pool of tokio does, and an extra worker that has nothing to do for 10 seconds ends.
+Nothing detects a deadlock: a wait that no task will end holds its thread for good, and the tasks queued
+behind it start more workers up to that limit. A program that gives the interpreter an executor of its own
+gets extra workers only when that executor starts them (`start_extra_worker`).
 
 ## Taking a lock without waiting, or for a while
 
@@ -822,6 +852,6 @@ The record is `docs/ASYNC_SYNC_DESIGN.md`. In brief, the decisions are:
 
 The async core, the `using` cleanup and tasks on real threads, on a pool an engine can replace, are built (see
 [Generics and traits](./generics-traits.md#cleanup-with-using-and-dispose) for `using`). Delivery
-continues with a replacement worker for a task that has to wait, scopes and cancellation. The sharing rule (`Send`, `Sync`, the
+continues with scopes, cancellation and failure capture. The sharing rule (`Send`, `Sync`, the
 `Task.spawn` check) and `SyncShared` are built. [Project Status](../project-status.md) tracks it, and this guide
 grows as those land.
