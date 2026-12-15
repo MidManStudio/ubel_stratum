@@ -1,0 +1,96 @@
+// tests/fixtures/ok_workers_grow_isolated.ubl
+// A task that waits does not hold the program back (AS5f). A task that waits for a `Barrier`, a
+// `Semaphore`, a `Channel` or a `Condvar` holds its worker thread while it waits, so a program in which
+// more tasks wait on one another than there are workers could not finish. Now the pool starts an extra
+// worker when a task on a worker is about to wait and another task is queued (the `block_in_place` of
+// tokio), so every program here finishes at one worker, at two and at four. `UBEL_WORKERS` is the number
+// of workers able to run, and extra ones end after a while with nothing to do.
+// A line that starts with `*` continues the line before it, so that line ends with `;`.
+// Expected: sema OK, interpret OK.
+
+async fn party(b: Barrier, id: int) Task<int> {
+    let leader = b.wait()
+    return id
+}
+
+async fn first(waits: Semaphore) Task<int> {
+    waits.acquire()
+    return 0
+}
+
+async fn middle(waits: Semaphore, next_one: Semaphore, id: int) Task<int> {
+    waits.acquire()
+    next_one.release()
+    return id
+}
+
+async fn last(next_one: Semaphore) Task<int> {
+    next_one.release()
+    return 3
+}
+
+async fn consumer(c: Channel<int>) Task<int> {
+    let a = c.recv()
+    let b = c.recv()
+    if a == 10 and b == 20 {
+        return 1
+    }
+    return 0
+}
+
+async fn producer(c: Channel<int>) Task<int> {
+    c.send(10)
+    c.send(20)
+    return 2
+}
+
+async fn waiter(m: Mutex<int>, cv: Condvar) Task<int> {
+    using let g = m.lock() {
+        while *g == 0 {
+            cv.wait(g)
+        }
+        return *g
+    }
+    return -1
+}
+
+async fn notifier(m: Mutex<int>, cv: Condvar) Task<int> {
+    using let g = m.lock() {
+        *g = 7
+    }
+    cv.notify_all()
+    return 1
+}
+
+fn main() void {
+    // Three tasks at a barrier of three: all of them have to be waiting at the same time.
+    let b = Barrier.new(3)
+    let p1 = Task.spawn(party(b, 1))
+    let p2 = Task.spawn(party(b, 2))
+    let p3 = Task.spawn(party(b, 3))
+    assert(p1.join() + p2.join() + p3.join() == 6, "all three passed the barrier")
+
+    // A chain in the wrong order: the first task waits for the second, which waits for the third, and
+    // only the last one queued can go.
+    let s0 = Semaphore.new(0)
+    let s1 = Semaphore.new(0)
+    let s2 = Semaphore.new(0)
+    let a = Task.spawn(first(s0))
+    let b2 = Task.spawn(middle(s1, s0, 1))
+    let c2 = Task.spawn(middle(s2, s1, 2))
+    let d = Task.spawn(last(s2))
+    assert(a.join() + b2.join() + c2.join() + d.join() == 6, "the chain ran from its last task to its first")
+
+    // A consumer waits on a channel that the producer, queued behind it, fills.
+    let c: Channel<int> = Channel.new()
+    let r = Task.spawn(consumer(c))
+    let q = Task.spawn(producer(c))
+    assert(r.join() == 1 and q.join() == 2, "the consumer got both values in order")
+
+    // A task waits on a `Condvar` for the task that notifies, queued behind it.
+    let m = Mutex.new(0)
+    let cv = Condvar.new()
+    let w = Task.spawn(waiter(m, cv))
+    let n = Task.spawn(notifier(m, cv))
+    assert(w.join() == 7 and n.join() == 1, "the waiter saw what the notifier wrote")
+}

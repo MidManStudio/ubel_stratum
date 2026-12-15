@@ -24,6 +24,7 @@
 //! * `wake` is called after the state a waiter looks at has changed, and never while the caller
 //!   holds a lock that `ready` takes.
 
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Condvar, Mutex};
 
 use crate::stack::WORKER_STACK_BYTES;
@@ -122,6 +123,19 @@ pub trait Executor: Send + Sync {
         }
     }
 
+    /// Start one more worker beyond the `Lend::workers()` that `run` started (AS5f). The pool asks for
+    /// one when a task on a worker has to wait and a task is queued, so that the number of workers able
+    /// to run stays the number that was asked for: the `block_in_place` model of tokio. The new worker
+    /// runs `Lend::worker` with an index of `Lend::workers()` or more, and ends when the pool tells it
+    /// to (a worker with that index that has nothing to do for a while returns on its own).
+    ///
+    /// Called from a worker thread while `run` is running. `true` means that a worker will be started;
+    /// `false`, the default, means that this host cannot, and the pool goes on with the workers it has,
+    /// as it did before AS5f, so a host written before keeps working.
+    fn start_extra_worker(&self) -> bool {
+        false
+    }
+
     /// How many workers this executor wants when nothing else sets the number. `None` leaves it to
     /// the runtime's default. An explicit count (`--workers`, `UBEL_WORKERS`, the API) wins.
     fn preferred_workers(&self) -> Option<usize> {
@@ -144,11 +158,63 @@ impl Drop for StopOnDrop<'_> {
 pub struct DefaultExecutor {
     lock: Mutex<()>,
     cv:   Condvar,
+    /// Extra workers the pool has asked for and the manager has not started yet (AS5f).
+    extra_requests: AtomicUsize,
+    /// How many extra workers were started, which numbers them after the ones `run` starts.
+    extras_started: AtomicUsize,
+    /// True while `run` is running and can still start a worker.
+    accepting: AtomicBool,
 }
 
 impl DefaultExecutor {
     pub fn new() -> DefaultExecutor {
-        DefaultExecutor { lock: Mutex::new(()), cv: Condvar::new() }
+        DefaultExecutor {
+            lock: Mutex::new(()),
+            cv: Condvar::new(),
+            extra_requests: AtomicUsize::new(0),
+            extras_started: AtomicUsize::new(0),
+            accepting: AtomicBool::new(false),
+        }
+    }
+
+    /// The thread that starts the extra workers. A worker cannot start a scoped thread itself, because
+    /// it does not hold the scope, so it asks (`start_extra_worker`) and this thread, which does, starts
+    /// it. It ends when `run` closes.
+    fn manage_extras<'scope, 'env>(
+        &'env self,
+        scope: &'scope std::thread::Scope<'scope, 'env>,
+        worker: &'env (dyn Fn(usize) + Sync),
+        base: usize,
+    ) {
+        loop {
+            {
+                let mut guard = self.lock.lock().unwrap();
+                while self.extra_requests.load(Ordering::SeqCst) == 0 && self.accepting.load(Ordering::SeqCst) {
+                    guard = self.cv.wait(guard).unwrap();
+                }
+                if !self.accepting.load(Ordering::SeqCst) {
+                    return;
+                }
+            }
+            for _ in 0..self.extra_requests.swap(0, Ordering::SeqCst) {
+                let index = base + self.extras_started.fetch_add(1, Ordering::SeqCst);
+                // A thread that cannot be started leaves the pool one worker short, as it was before.
+                let _ = std::thread::Builder::new()
+                    .name(format!("ubel-worker-{index}"))
+                    .stack_size(WORKER_STACK_BYTES)
+                    .spawn_scoped(scope, move || worker(index));
+            }
+        }
+    }
+}
+
+/// Stops accepting requests for extra workers when it is dropped, and tells the manager so.
+struct CloseOnDrop<'a>(&'a DefaultExecutor);
+
+impl Drop for CloseOnDrop<'_> {
+    fn drop(&mut self) {
+        self.0.accepting.store(false, Ordering::SeqCst);
+        self.0.wake();
     }
 }
 
@@ -162,8 +228,14 @@ impl Executor for DefaultExecutor {
     fn run(&self, mut lend: Lend<'_>) -> Result<(), String> {
         let worker = lend.worker();
         let stop = lend.stop_fn();
+        let base = lend.workers();
+        self.extra_requests.store(0, Ordering::SeqCst);
+        self.extras_started.store(0, Ordering::SeqCst);
+        self.accepting.store(true, Ordering::SeqCst);
         std::thread::scope(|scope| -> Result<(), String> {
             let _stop_when_done = StopOnDrop(stop);
+            // Dropped first: no request for a worker is taken once the program is over.
+            let _close_when_done = CloseOnDrop(self);
             for i in 0..lend.workers() {
                 let started = std::thread::Builder::new()
                     .name(format!("ubel-worker-{i}"))
@@ -173,9 +245,24 @@ impl Executor for DefaultExecutor {
                     return Err(format!("cannot start a worker thread: {e}"));
                 }
             }
+            let managed = std::thread::Builder::new()
+                .name("ubel-worker-manager".to_string())
+                .spawn_scoped(scope, move || self.manage_extras(scope, worker, base));
+            if let Err(e) = managed {
+                return Err(format!("cannot start a worker thread: {e}"));
+            }
             lend.run_main();
             Ok(())
         })
+    }
+
+    fn start_extra_worker(&self) -> bool {
+        if !self.accepting.load(Ordering::SeqCst) {
+            return false;
+        }
+        self.extra_requests.fetch_add(1, Ordering::SeqCst);
+        self.wake();
+        true
     }
 
     fn park_until(&self, ready: &dyn Fn() -> bool) {
@@ -447,5 +534,71 @@ mod tests {
     #[test]
     fn the_default_executor_has_no_preferred_worker_count() {
         assert_eq!(DefaultExecutor::new().preferred_workers(), None);
+    }
+
+    // ── AS5f: extra workers ────────────────────────────────────────────────────────────────────
+
+    #[test]
+    fn a_host_written_before_cannot_start_an_extra_worker() {
+        assert!(!OldHost.start_extra_worker());
+    }
+
+    #[test]
+    fn the_default_executor_starts_extra_workers_with_the_next_indices_while_it_runs() {
+        let exec = DefaultExecutor::new();
+        assert!(!exec.start_extra_worker(), "nothing runs yet, so nothing can be started");
+        let stopped = AtomicBool::new(false);
+        let seen = Mutex::new(Vec::<(usize, String)>::new());
+        let worker = |i: usize| {
+            seen.lock().unwrap().push((i, std::thread::current().name().unwrap_or("").to_string()));
+            while !stopped.load(Ordering::SeqCst) {
+                std::thread::sleep(Duration::from_millis(2));
+            }
+        };
+        let stop = || stopped.store(true, Ordering::SeqCst);
+        let mut main = || {
+            assert!(exec.start_extra_worker());
+            assert!(exec.start_extra_worker());
+            for _ in 0..500 {
+                if seen.lock().unwrap().len() == 3 {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        };
+        let result = exec.run(Lend::new(1, &worker, &mut main, &stop));
+        assert!(result.is_ok());
+        let mut seen = seen.into_inner().unwrap();
+        seen.sort();
+        assert_eq!(
+            seen,
+            vec![
+                (0, "ubel-worker-0".to_string()),
+                (1, "ubel-worker-1".to_string()),
+                (2, "ubel-worker-2".to_string()),
+            ],
+            "the workers asked for come first and the extra ones follow, numbered in the order they were asked for"
+        );
+        assert!(!exec.start_extra_worker(), "and nothing can be started once the run is over");
+    }
+
+    #[test]
+    fn a_run_ends_with_its_extra_workers_and_the_manager_gone() {
+        // The scope that holds the threads only ends when every one has returned, so `run` coming back
+        // is the proof that the manager and the extra workers ended.
+        let exec = DefaultExecutor::new();
+        let stopped = AtomicBool::new(false);
+        let worker = |_: usize| {
+            while !stopped.load(Ordering::SeqCst) {
+                std::thread::sleep(Duration::from_millis(2));
+            }
+        };
+        let stop = || stopped.store(true, Ordering::SeqCst);
+        let mut main = || {
+            assert!(exec.start_extra_worker());
+        };
+        let began = std::time::Instant::now();
+        assert!(exec.run(Lend::new(2, &worker, &mut main, &stop)).is_ok());
+        assert!(began.elapsed() < Duration::from_secs(10));
     }
 }

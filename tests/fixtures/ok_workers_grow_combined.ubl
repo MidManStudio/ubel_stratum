@@ -1,0 +1,84 @@
+// tests/fixtures/ok_workers_grow_combined.ubl
+// The pool that starts an extra worker when a task on a worker has to wait (AS5f), beside the other
+// primitives. Six tasks pass a `Barrier` of six twice. A task holds a `Mutex` while it waits on a
+// `Semaphore`, a second task needs that lock, and a third releases the semaphore: all three have to be
+// alive at once. A timed wait (`acquire_timeout`) holds a worker too, and ends at the release and not at
+// its 30 seconds. Tasks that never wait run beside them and give the same answer at every worker count.
+// Expected: sema OK, interpret OK.
+
+async fn lap(b: Barrier, total: Atomic<int>, id: int) Task<int> {
+    let first = b.wait()
+    total.fetch_add(id)
+    let second = b.wait()
+    return id
+}
+
+async fn holder(m: Mutex<int>, s: Semaphore) Task<int> {
+    using let g = m.lock() {
+        *g = 1
+        s.acquire()
+    }
+    return 1
+}
+
+async fn needs_the_lock(m: Mutex<int>) Task<int> {
+    using let g = m.lock() {
+        return 5
+    }
+    return 0
+}
+
+async fn releaser(s: Semaphore) Task<int> {
+    s.release()
+    return 10
+}
+
+async fn patient(s: Semaphore) Task<int> {
+    if s.acquire_timeout(Duration.secs(30)) {
+        return 1
+    }
+    return 0
+}
+
+async fn square(n: int) Task<int> {
+    return n * n
+}
+
+fn main() void {
+    let began = Instant.now()
+
+    // Two rounds at a barrier of six, with a counter that every task adds to between the rounds.
+    let b = Barrier.new(6)
+    let total = Atomic.new(0)
+    let t1 = Task.spawn(lap(b, total, 1))
+    let t2 = Task.spawn(lap(b, total, 2))
+    let t3 = Task.spawn(lap(b, total, 3))
+    let t4 = Task.spawn(lap(b, total, 4))
+    let t5 = Task.spawn(lap(b, total, 5))
+    let t6 = Task.spawn(lap(b, total, 6))
+    assert(t1.join() + t2.join() + t3.join() + t4.join() + t5.join() + t6.join() == 21, "all six laps ended")
+    assert(total.load() == 21, "every task added its number between the rounds")
+
+    // A lock held across a wait, a task that needs the lock, and the task that releases the wait.
+    let m = Mutex.new(0)
+    let s = Semaphore.new(0)
+    let h = Task.spawn(holder(m, s))
+    let l = Task.spawn(needs_the_lock(m))
+    let r = Task.spawn(releaser(s))
+    assert(h.join() + l.join() + r.join() == 16, "the holder, the one that needed the lock and the releaser all ended")
+    using let g = m.try_lock() {
+        assert(*g == 1, "the holder wrote under its lock")
+    }
+
+    // A timed wait that the next task ends by releasing, long before its time.
+    let timed = Semaphore.new(0)
+    let w = Task.spawn(patient(timed))
+    let rel = Task.spawn(releaser(timed))
+    assert(w.join() == 1 and rel.join() == 10, "the timed wait took the permit")
+    assert(began.elapsed() < Duration.secs(20), "and did not wait for its 30 seconds")
+
+    // Tasks that never wait, mixed in.
+    let a = Task.spawn(square(3))
+    let c = Task.spawn(square(4))
+    assert(a.join() + c.join() == 25, "plain tasks are unaffected")
+}

@@ -11,10 +11,12 @@
 
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use crate::ast::common::Span;
 
 use super::executor::Executor;
+use super::park::Blocking;
 use super::send::Sent;
 use super::value::FunctionId;
 
@@ -116,6 +118,40 @@ impl TaskSlot {
 struct Queue {
     slots:    VecDeque<Arc<TaskSlot>>,
     shutdown: bool,
+    /// Tasks on workers that wait for something other than the queue (AS5f).
+    blocked: usize,
+    /// Extra workers that were asked for and have not started yet.
+    extras_pending: usize,
+    /// Extra workers that are running.
+    extras_live: usize,
+    /// The executor said it cannot start a worker: stop asking.
+    cannot_grow: bool,
+}
+
+/// How far the pool grows when tasks on its workers have to wait (AS5f). The numbers are the ones of
+/// tokio's blocking pool: it holds up to 512 threads and lets an idle one end after 10 seconds.
+#[derive(Debug, Clone, Copy)]
+pub struct PoolLimits {
+    /// The most extra workers there are at one time. 0 turns the growing off.
+    pub extra_cap: usize,
+    /// How long an extra worker with nothing to do waits before it ends.
+    pub keep_alive: Duration,
+}
+
+impl Default for PoolLimits {
+    fn default() -> PoolLimits {
+        PoolLimits { extra_cap: 512, keep_alive: Duration::from_secs(10) }
+    }
+}
+
+/// What a worker does after it asked for its next task.
+pub enum Next {
+    /// Run this task.
+    Task(Arc<TaskSlot>),
+    /// The pool is shut down and the queue is empty.
+    Stop,
+    /// An extra worker that had nothing to do for the whole keep-alive. It is no longer counted.
+    Retire,
 }
 
 /// Run by a worker just before it starts a task. Only tests set one.
@@ -126,16 +162,68 @@ pub type TaskHook = Arc<dyn Fn() + Send + Sync>;
 pub struct PoolShared {
     exec:  Arc<dyn Executor>,
     queue: Mutex<Queue>,
+    limits: PoolLimits,
     pub hook: Option<TaskHook>,
 }
 
 impl PoolShared {
     pub fn new(exec: Arc<dyn Executor>, hook: Option<TaskHook>) -> Arc<PoolShared> {
+        PoolShared::with_limits(exec, hook, PoolLimits::default())
+    }
+
+    pub fn with_limits(exec: Arc<dyn Executor>, hook: Option<TaskHook>, limits: PoolLimits) -> Arc<PoolShared> {
         Arc::new(PoolShared {
             exec,
-            queue: Mutex::new(Queue { slots: VecDeque::new(), shutdown: false }),
+            queue: Mutex::new(Queue {
+                slots: VecDeque::new(),
+                shutdown: false,
+                blocked: 0,
+                extras_pending: 0,
+                extras_live: 0,
+                cannot_grow: false,
+            }),
+            limits,
             hook,
         })
+    }
+
+    /// Ask the executor for one more worker when the workers able to run have fallen below the number
+    /// asked for and a task is waiting for one (AS5f). With `N` workers started and `extras` extra ones,
+    /// `N + extras - blocked` can run, so that is fewer than `N` exactly when `blocked > extras`.
+    fn grow_if_needed(&self) {
+        let ask = {
+            let mut q = self.queue.lock().unwrap();
+            let extras = q.extras_live + q.extras_pending;
+            if q.cannot_grow || q.slots.is_empty() || q.blocked <= extras || extras >= self.limits.extra_cap {
+                false
+            } else {
+                q.extras_pending += 1;
+                true
+            }
+        };
+        if ask && !self.exec.start_extra_worker() {
+            let mut q = self.queue.lock().unwrap();
+            q.extras_pending -= 1;
+            q.cannot_grow = true;
+        }
+    }
+
+    /// An extra worker has started and runs its loop.
+    pub fn extra_started(&self) {
+        let mut q = self.queue.lock().unwrap();
+        q.extras_pending = q.extras_pending.saturating_sub(1);
+        q.extras_live += 1;
+    }
+
+    /// How many extra workers are running or on their way, for the tests.
+    pub fn extra_workers(&self) -> usize {
+        let q = self.queue.lock().unwrap();
+        q.extras_live + q.extras_pending
+    }
+
+    /// How many tasks on workers are waiting for something other than the queue, for the tests.
+    pub fn blocked_tasks(&self) -> usize {
+        self.queue.lock().unwrap().blocked
     }
 
     /// The executor this pool waits and wakes through.
@@ -145,6 +233,8 @@ impl PoolShared {
 
     pub fn submit(&self, slot: Arc<TaskSlot>) {
         self.queue.lock().unwrap().slots.push_back(slot);
+        // Every worker able to run may be held by a task that waits: then this one needs another.
+        self.grow_if_needed();
         self.exec.wake();
     }
 
@@ -157,26 +247,59 @@ impl PoolShared {
     /// The next task to run, parking until there is one. `None` once the pool is shut down and the
     /// queue is empty.
     pub fn next(&self) -> Option<Arc<TaskSlot>> {
+        match self.next_for(false) {
+            Next::Task(slot) => Some(slot),
+            Next::Stop | Next::Retire => None,
+        }
+    }
+
+    /// `next` for a worker that may be an extra one (AS5f). An extra worker that finds nothing for the
+    /// whole keep-alive retires; the decision and the count are one step under the queue lock, so a task
+    /// queued just then is seen by the pool as one more that needs a worker.
+    pub fn next_for(&self, extra: bool) -> Next {
         loop {
             {
                 let mut q = self.queue.lock().unwrap();
                 if let Some(slot) = q.slots.pop_front() {
-                    return Some(slot);
+                    return Next::Task(slot);
                 }
                 if q.shutdown {
-                    return None;
+                    return Next::Stop;
                 }
             }
-            self.exec.park_until(&|| {
+            let ready = || {
                 let q = self.queue.lock().unwrap();
                 !q.slots.is_empty() || q.shutdown
-            });
+            };
+            if extra {
+                if !self.exec.park_until_deadline(&ready, Instant::now() + self.limits.keep_alive) {
+                    let mut q = self.queue.lock().unwrap();
+                    if q.slots.is_empty() && !q.shutdown {
+                        q.extras_live -= 1;
+                        return Next::Retire;
+                    }
+                }
+            } else {
+                self.exec.park_until(&ready);
+            }
         }
     }
 
     pub fn shut_down(&self) {
         self.queue.lock().unwrap().shutdown = true;
         self.exec.wake();
+    }
+}
+
+impl Blocking for PoolShared {
+    fn begin(&self) {
+        self.queue.lock().unwrap().blocked += 1;
+        self.grow_if_needed();
+    }
+
+    fn end(&self) {
+        let mut q = self.queue.lock().unwrap();
+        q.blocked = q.blocked.saturating_sub(1);
     }
 }
 
@@ -412,5 +535,182 @@ mod tests {
         pool.executor().park_until(&|| slot.is_done());
         assert!(matches!(slot.take(), Outcome::Panicked(m) if m == "late"));
         handle.join().unwrap();
+    }
+
+    // ── AS5f: growing when a task on a worker has to wait ──────────────────────────────────────
+
+    /// An executor that records the requests for an extra worker, and accepts or refuses them.
+    struct Asking {
+        inner: DefaultExecutor,
+        asked: AtomicUsize,
+        accept: bool,
+    }
+
+    impl Asking {
+        fn new(accept: bool) -> Arc<Asking> {
+            Arc::new(Asking { inner: DefaultExecutor::new(), asked: AtomicUsize::new(0), accept })
+        }
+        fn asked(&self) -> usize {
+            self.asked.load(Ordering::SeqCst)
+        }
+    }
+
+    impl Executor for Asking {
+        fn run(&self, _lend: Lend<'_>) -> Result<(), String> {
+            Err("not used in these tests".to_string())
+        }
+        fn park_until(&self, ready: &dyn Fn() -> bool) {
+            self.inner.park_until(ready)
+        }
+        fn park_until_deadline(&self, ready: &dyn Fn() -> bool, deadline: std::time::Instant) -> bool {
+            self.inner.park_until_deadline(ready, deadline)
+        }
+        fn wake(&self) {
+            self.inner.wake()
+        }
+        fn start_extra_worker(&self) -> bool {
+            self.asked.fetch_add(1, Ordering::SeqCst);
+            self.accept
+        }
+    }
+
+    fn pool_asking(exec: &Arc<Asking>, limits: PoolLimits) -> Arc<PoolShared> {
+        let exec: Arc<dyn Executor> = exec.clone();
+        PoolShared::with_limits(exec, None, limits)
+    }
+
+    fn short() -> PoolLimits {
+        PoolLimits { extra_cap: 512, keep_alive: Duration::from_millis(40) }
+    }
+
+    #[test]
+    fn a_task_that_waits_with_nothing_queued_asks_for_no_worker() {
+        let exec = Asking::new(true);
+        let pool = pool_asking(&exec, short());
+        pool.begin();
+        assert_eq!((pool.blocked_tasks(), exec.asked()), (1, 0));
+        pool.end();
+        assert_eq!(pool.blocked_tasks(), 0);
+    }
+
+    #[test]
+    fn a_task_that_waits_while_another_is_queued_asks_for_one_worker() {
+        let exec = Asking::new(true);
+        let pool = pool_asking(&exec, short());
+        pool.submit(TaskSlot::new(task()));
+        assert_eq!(exec.asked(), 0, "nothing waits yet, so the workers asked for are enough");
+        pool.begin();
+        assert_eq!((exec.asked(), pool.extra_workers()), (1, 1));
+        pool.begin();
+        assert_eq!(exec.asked(), 2, "every task that waits needs a worker of its own to take its place");
+    }
+
+    #[test]
+    fn a_task_queued_after_the_workers_are_all_held_asks_for_one() {
+        let exec = Asking::new(true);
+        let pool = pool_asking(&exec, short());
+        pool.begin();
+        assert_eq!(exec.asked(), 0);
+        pool.submit(TaskSlot::new(task()));
+        assert_eq!((exec.asked(), pool.extra_workers()), (1, 1));
+    }
+
+    #[test]
+    fn a_second_waiting_task_asks_for_a_second_worker_and_the_cap_stops_it() {
+        let exec = Asking::new(true);
+        let pool = pool_asking(&exec, PoolLimits { extra_cap: 2, keep_alive: Duration::from_millis(40) });
+        pool.submit(TaskSlot::new(task()));
+        pool.begin();
+        pool.begin();
+        assert_eq!((exec.asked(), pool.extra_workers()), (2, 2));
+        pool.begin();
+        assert_eq!((exec.asked(), pool.extra_workers()), (2, 2), "the cap of 2 extra workers holds");
+    }
+
+    #[test]
+    fn a_cap_of_zero_turns_the_growing_off() {
+        let exec = Asking::new(true);
+        let pool = pool_asking(&exec, PoolLimits { extra_cap: 0, keep_alive: Duration::from_millis(40) });
+        pool.submit(TaskSlot::new(task()));
+        pool.begin();
+        assert_eq!((exec.asked(), pool.extra_workers()), (0, 0));
+    }
+
+    #[test]
+    fn a_host_that_cannot_start_a_worker_is_asked_once_and_not_counted() {
+        let exec = Asking::new(false);
+        let pool = pool_asking(&exec, short());
+        pool.submit(TaskSlot::new(task()));
+        pool.begin();
+        pool.begin();
+        pool.submit(TaskSlot::new(task()));
+        assert_eq!(exec.asked(), 1, "once refused, the pool stops asking");
+        assert_eq!(pool.extra_workers(), 0, "and a worker that was refused is not counted");
+    }
+
+    #[test]
+    fn an_extra_worker_that_has_started_is_one_that_is_running_and_not_one_on_its_way() {
+        let exec = Asking::new(true);
+        let pool = pool_asking(&exec, short());
+        pool.submit(TaskSlot::new(task()));
+        pool.begin();
+        assert_eq!(pool.extra_workers(), 1);
+        pool.extra_started();
+        assert_eq!(pool.extra_workers(), 1, "the same worker, now running");
+        pool.end();
+        pool.begin();
+        assert_eq!(exec.asked(), 1, "one extra worker covers one waiting task, so this one asks for no more");
+    }
+
+    #[test]
+    fn an_extra_worker_with_nothing_to_do_retires_after_the_keep_alive_and_a_normal_one_does_not() {
+        let exec = Asking::new(true);
+        let pool = pool_asking(&exec, short());
+        pool.submit(TaskSlot::new(task()));
+        pool.begin();
+        pool.extra_started();
+        // Take the queued task, as a worker would.
+        assert!(matches!(pool.next_for(true), Next::Task(_)));
+        let began = std::time::Instant::now();
+        assert!(matches!(pool.next_for(true), Next::Retire));
+        assert!(began.elapsed() >= Duration::from_millis(40), "it waited out the keep-alive");
+        assert_eq!(pool.extra_workers(), 0, "a retired worker is no longer counted");
+
+        // A worker that was asked for at the start waits for work for good: it retires at no time.
+        let pool2 = pool_asking(&exec, short());
+        let waiter = {
+            let pool2 = pool2.clone();
+            std::thread::spawn(move || matches!(pool2.next_for(false), Next::Stop))
+        };
+        std::thread::sleep(Duration::from_millis(150));
+        pool2.shut_down();
+        assert!(waiter.join().unwrap(), "it was still waiting after three keep-alives and stopped with the pool");
+    }
+
+    #[test]
+    fn a_retiring_worker_leaves_the_count_so_the_next_task_asks_for_a_new_one() {
+        let exec = Asking::new(true);
+        let pool = pool_asking(&exec, short());
+        pool.submit(TaskSlot::new(task()));
+        pool.begin();
+        pool.extra_started();
+        assert!(matches!(pool.next_for(true), Next::Task(_)));
+        assert!(matches!(pool.next_for(true), Next::Retire));
+        pool.submit(TaskSlot::new(task()));
+        assert_eq!(exec.asked(), 2, "the worker that retired no longer covers the task that waits");
+    }
+
+    #[test]
+    fn a_shut_down_pool_stops_an_extra_worker_at_once() {
+        let exec = Asking::new(true);
+        let pool = pool_asking(&exec, PoolLimits { extra_cap: 4, keep_alive: Duration::from_secs(30) });
+        pool.submit(TaskSlot::new(task()));
+        pool.begin();
+        pool.extra_started();
+        assert!(matches!(pool.next_for(true), Next::Task(_)));
+        pool.shut_down();
+        let began = std::time::Instant::now();
+        assert!(matches!(pool.next_for(true), Next::Stop));
+        assert!(began.elapsed() < Duration::from_secs(5));
     }
 }
