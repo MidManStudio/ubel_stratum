@@ -757,7 +757,7 @@ parked because the right behavior is a design choice, not because it is hard.
   block (a return, a store in a longer-lived value) needs a notion of where a value may go.
 - The cost of taking a lock grows with the size of what it holds: the contents are decoded for each
   guard and encoded again when a guard that writes ends.
-- There is no `try_lock`, `try_read`, `try_write` or timeout. They wait for AS5e and a time type.
+- The try and timed forms came with AS5e part 2.
 
 ## Found while building AS5c (parked)
 
@@ -837,6 +837,37 @@ monotonic clock counted from the first use) with the messages of the panics and 
 deadline is not lost. `CondvarCell::park_until_deadline` also takes the waiter off the queue when it gives up.
 `crates/rd_parser/tests/time.rs` covers the types and the timed waits, and the cells, `time.rs`, `executor.rs`
 and `park.rs` have unit tests.
+
+## Found while building AS5e part 2 (parked)
+
+- A `Task.spawn` that appears only inside the hole of an interpolated string (`println($"{Task.spawn(f()).join()}")`)
+  is not found by the scan that decides whether the run needs worker threads: sema accepts the program and the
+  run stops with "`Task.spawn` is not available here: this run has no worker threads". A spawn in a plain
+  statement works. Found by the tests of this slice, older than it, and not changed here.
+- A `try_*` or `*_timeout` guard that was not taken cannot be asked about: the only effect is that the `using`
+  body does not run. Code that has to run when the lock was busy goes after the block, and an else form of
+  `using` is not built.
+- A `*_timeout` call on a lock the same task holds is an error and not a wait, and a `try_*` call on it gets
+  nothing. A timed writer that waits holds back new readers, as a plain waiting writer does.
+- An awaited `AsyncMutex` lock is taken on the current thread and parks that thread like a `Mutex`, so it does
+  not give its worker back while it waits: the worker starvation above holds for it too. The plan for it is
+  AS5f, a replacement worker when a worker is about to wait (the `block_in_place` model of tokio, decided with
+  the user on 2026-12-13).
+- A spawned task that needs an `AsyncMutex` that its awaiter holds while it joins the task is a deadlock that
+  nothing detects. An awaited inner task that takes the lock the outer task holds is the "already locked by this
+  task" error, because an unspawned task runs on the thread of its awaiter.
+- Leaving the `await` out of `m.lock()` of an `AsyncMutex` gives `TYPE-114` ("`*`/`deref` requires a reference
+  type") that names `Task<AsyncMutexGuard<T>>`. A hint that says to `await` the lock would need a suggestion on
+  that code or a diagnostic of its own.
+- A `Condvar` waits with a `MutexGuard` only, so there is no wait for a notification under an
+  `AsyncMutexGuard`. An async-aware wait for a notification is not built.
+
+`interpreter/lock.rs` has `acquire_until` (a deadline, with a final look at it) and `try_acquire`; `guard.rs`
+makes a guard that was not taken (`GuardCell::is_untaken`), which `eval_using` skips with the bindings before it
+ended. `LockKind::AsyncMutex` and `SyncObject::AsyncMutex` are the lock of an `AsyncMutex`, `TaskState::Lock`
+is its lock task and `Interpreter::await_lock` runs it. `sema/type_infer/locks.rs` types the forms
+(`check_awaited_lock_guard`, `is_thread_bound_guard`) and `SyncKind::AsyncMutex` and `AsyncMutexGuard` are the
+types. `crates/rd_parser/tests/lock_try.rs` covers it, and `lock.rs` and `guard.rs` have unit tests.
 
 ## Built
 

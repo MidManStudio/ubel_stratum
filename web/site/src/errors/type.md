@@ -1662,7 +1662,7 @@ fn main() {
 
 **GuardNotInUsing** — `` `lock` gives a lock guard, which has to be bound by `using`, or the lock is never let go ``
 
-`m.lock()`, `rw.read()` and `rw.write()` take a lock and give a guard that holds it until its `using` block ends. Bound any other way, as a plain `let` or as a statement, nothing would ever let the lock go.
+`m.lock()`, `rw.read()` and `rw.write()` take a lock and give a guard that holds it until its `using` block ends. So do `try_lock`, `try_read`, `try_write` and the `*_timeout` forms, and `await m.lock()` of an `AsyncMutex`. Bound any other way, as a plain `let` or as a statement, nothing would ever let the lock go.
 
 <!-- ubel-test: error TYPE-152 -->
 ```ubel
@@ -1722,7 +1722,7 @@ fn main() {
 
 **GuardAcrossAwait** — `` a lock guard is held across `await`: the task can resume on another thread while the lock stays held ``
 
-An `await` inside a `using` block that holds a lock guard would keep the lock while the task waits, and the task can resume on another thread. The `await` has to come before the block or after it.
+An `await` inside a `using` block that holds a lock guard would keep the lock while the task waits, and the task can resume on another thread. The `await` has to come before the block or after it. The guard of an `AsyncMutex` is the exception: it may stay held across an `await`.
 
 <!-- ubel-test: error TYPE-154 -->
 ```ubel

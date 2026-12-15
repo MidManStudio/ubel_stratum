@@ -31,6 +31,10 @@ pub enum TaskState {
     /// Handed to the workers with `Task.spawn`. The slot is where its outcome is left. Awaiting or
     /// joining it waits for that outcome, and counts as the one await.
     Spawned(std::sync::Arc<crate::interpreter::pool::TaskSlot>),
+    /// `m.lock()` or `m.lock_timeout(d)` of an `AsyncMutex` (AS5e part 2): the lock to take when the task is
+    /// awaited, and the time to wait for it in nanoseconds (`None` waits for good). The clock of the
+    /// wait starts at the `await`. A lock task is awaited where the lock is needed and never spawned.
+    Lock { lock: Arc<SyncObject>, within: Option<u64> },
     /// Already awaited. A second `await` of the same task is an error.
     Awaited,
 }

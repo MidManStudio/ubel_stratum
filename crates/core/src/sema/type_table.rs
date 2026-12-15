@@ -72,6 +72,9 @@ pub enum SyncKind {
     Mutex,
     /// `RwLock<T>` (AS5b): many readers or one writer, through guards.
     RwLock,
+    /// `AsyncMutex<T>` (AS5e part 2): a `Mutex` whose lock is awaited, and whose guard may be held across an
+    /// `await`.
+    AsyncMutex,
     /// `Channel<T>` (AS5c): a queue that tasks send values into and receive values from.
     Channel,
     /// `Condvar` (AS5d): the queue of tasks that wait for a change under a `Mutex`.
@@ -86,6 +89,9 @@ pub enum SyncKind {
     RwLockReadGuard,
     /// What `rw.write()` gives.
     RwLockWriteGuard,
+    /// What `await m.lock()` of an `AsyncMutex` gives: held until the `using` block that binds it ends, and
+    /// allowed to stay held across an `await`.
+    AsyncMutexGuard,
 }
 
 impl SyncKind {
@@ -95,6 +101,7 @@ impl SyncKind {
             SyncKind::Atomic            => "Atomic",
             SyncKind::Mutex             => "Mutex",
             SyncKind::RwLock            => "RwLock",
+            SyncKind::AsyncMutex        => "AsyncMutex",
             SyncKind::Channel           => "Channel",
             SyncKind::Condvar           => "Condvar",
             SyncKind::Semaphore         => "Semaphore",
@@ -102,6 +109,7 @@ impl SyncKind {
             SyncKind::MutexGuard        => "MutexGuard",
             SyncKind::RwLockReadGuard   => "RwLockReadGuard",
             SyncKind::RwLockWriteGuard  => "RwLockWriteGuard",
+            SyncKind::AsyncMutexGuard   => "AsyncMutexGuard",
         }
     }
 
@@ -119,6 +127,7 @@ impl SyncKind {
             "Atomic"           => Some(SyncKind::Atomic),
             "Mutex"            => Some(SyncKind::Mutex),
             "RwLock"           => Some(SyncKind::RwLock),
+            "AsyncMutex"      => Some(SyncKind::AsyncMutex),
             "Channel"          => Some(SyncKind::Channel),
             "Condvar"          => Some(SyncKind::Condvar),
             "Semaphore"        => Some(SyncKind::Semaphore),
@@ -126,6 +135,7 @@ impl SyncKind {
             "MutexGuard"       => Some(SyncKind::MutexGuard),
             "RwLockReadGuard"  => Some(SyncKind::RwLockReadGuard),
             "RwLockWriteGuard" => Some(SyncKind::RwLockWriteGuard),
+            "AsyncMutexGuard" => Some(SyncKind::AsyncMutexGuard),
             _ => None,
         }
     }
@@ -133,7 +143,10 @@ impl SyncKind {
     /// A guard: it holds a lock, belongs to the thread that took it, and is looked through to what the
     /// lock holds.
     pub fn is_guard(self) -> bool {
-        matches!(self, SyncKind::MutexGuard | SyncKind::RwLockReadGuard | SyncKind::RwLockWriteGuard)
+        matches!(
+            self,
+            SyncKind::MutexGuard | SyncKind::RwLockReadGuard | SyncKind::RwLockWriteGuard | SyncKind::AsyncMutexGuard
+        )
     }
 }
 

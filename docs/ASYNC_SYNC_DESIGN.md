@@ -92,6 +92,57 @@ those choices cost.
   cleaned up at the end, `fail` is accepted in a function that is not fallible (so a `dispose` can
   fail at run time), and the native backend reports `using` as unsupported.
 
+### AS5e decisions, part 2: try and timed locks, and AsyncMutex (2026-12-13)
+
+- Decided with the user:
+  - The try and timed forms go on all three locks, `Mutex`, `RwLock` and `AsyncMutex`, with the current
+    naming (as recommended): `m.try_lock()` and `m.lock_timeout(d)`, `rw.try_read()`, `rw.try_write()`,
+    `rw.read_timeout(d)` and `rw.write_timeout(d)`. The `parking_lot` naming (`try_lock_for(d)`) was the
+    alternative.
+  - The lock of an `AsyncMutex` is taken as `using let g = await m.lock() { ... }` and its guard is
+    `AsyncMutexGuard<T>` (as recommended). A guard that is a `MutexGuard<T>` exempted from `TYPE-154` was the
+    alternative.
+  - `using let g = m.try_lock() { ... }` runs its body only when the lock was taken, with no else block and no
+    optional guard in the body (decided with part 1).
+  - Worker starvation: the answer "use what rust does" was read in AS5d as keeping the pool. The user
+    corrected the reading: Rust has an equivalent, and the method it uses is the one to use. Tokio has two.
+    `block_in_place` hands the other tasks of a worker to a new thread before the task blocks, so the number
+    of workers that can run stays the same. `spawn_blocking` sends blocking work to a separate pool that grows
+    on demand, up to 512 threads by default, and ends an idle thread after 10 seconds by default. The waits of
+    Ubel are built in and not marked by the programmer, so the `block_in_place` model fits: the pool starts a
+    replacement worker when a worker is about to park in a wait that is not satisfied yet. This is its own
+    slice, AS5f, after part 2. The sequencing, and the cap and the idle time taken from tokio, are open to
+    change.
+- Settled without a question (each can be changed):
+  - A `try_*` or `*_timeout` call that did not get the lock gives a guard that was not taken, and not `null`.
+    The guard has the type of the guard of `lock()`, so no optional type shows up anywhere. The call has to be
+    the initializer of a `using` binding like `lock()` (`TYPE-152`), and the `using` that binds a guard that was
+    not taken runs no body, so inside the body the guard is always held.
+  - With several bindings in one `using`, the first that gets nothing ends the statement, and the guards taken
+    before it end as they would after the body.
+  - A `try_*` call on a lock that the same task holds gets nothing, as in Rust. A `*_timeout` call on such a
+    lock is the "already locked by this task" error of `lock()`, because the wait could only end at the deadline
+    with nothing gained.
+  - A `try_*` call, and a timed wait that is already due, take a lock that is free. A timed wait looks at the
+    lock once more at its deadline. A writer that gives up leaves the count of waiting writers and wakes the
+    readers it was holding back.
+  - A timeout takes exactly one `Duration` (`TYPE-101` for another type, `TYPE-102` for the wrong count), a
+    `try_*` takes none, and a form that another lock has is `TYPE-104` (`try_read` on a `Mutex`). AS5e part 2
+    adds no diagnostic.
+  - `AsyncMutex.new(v)` needs a `Send` value (`TYPE-151`). `m.lock()` and `m.lock_timeout(d)` of an `AsyncMutex`
+    give a task (`Task<AsyncMutexGuard<T>>`, a `TaskState::Lock` in the interpreter) that takes the lock when it
+    is awaited, and the clock of a timeout starts at the `await`. `m.try_lock()` is a plain call. The `await`
+    has to be the initializer of a `using` binding (`TYPE-152`, with `await` in the help). Leaving the `await` out
+    leaves a `Task` where a guard is needed, which shows up as `TYPE-114`. The lock task cannot be spawned
+    (`TYPE-147`).
+  - The guard of an `AsyncMutex` is the one guard that may stay held across an `await`, so `TYPE-154` does not
+    apply to it. It is not `Send`, and a `Condvar` waits with a `MutexGuard` only, so `cv.wait(g)` with an
+    `AsyncMutexGuard` is `TYPE-101`.
+  - In the interpreter an `await` of a task that was never spawned runs it on the current thread, a spawned task
+    is joined, and the owner of a lock is tracked by thread. A task that awaits a lock it already holds, directly
+    or through an awaited inner task, gets the "already locked by this task" error and not a hang. A spawned task
+    that needs a lock that its awaiter holds while it joins the task is a deadlock that nothing detects.
+
 ### AS5e decisions, part 1: time and the timed waits (2026-12-10)
 
 - Decided with the user:
@@ -155,7 +206,7 @@ those choices cost.
     against blocking inside a pool), and tokio adds a thread only when asked, through `block_in_place` and
     `spawn_blocking`. A host that wants that supplies an executor (AS3b). The options offered were to
     document it and keep the pool, to start one more thread when every worker waits, and to run queued
-    tasks while a worker waits. If the intent was the second, it can be added with AS5e.
+    tasks while a worker waits. If the intent was the second, it can be added with AS5e. The user corrected the reading on 2026-12-13: see the AS5e part 2 decisions above.
 - Settled without a question:
   - `Condvar`, `Semaphore` and `Barrier` take no type argument and hold no value of the program, so each
     is `Send` and `Sync` with no condition and can be made in every tier. They are shared handles, as a
@@ -253,8 +304,7 @@ those choices cost.
     (`TYPE-154`), by the lexical rule: an `await` inside the block, not one in a closure or an async
     block written inside it.
   - `Mutex.new(v)` and `RwLock.new(v)` need a `Send` value (`TYPE-151`), as `SyncShared.new` does.
-  - `try_lock`, `try_read`, `try_write` and every timeout wait for AS5e with the other timed waits: there
-    is no time type yet.
+  - `try_lock`, `try_read`, `try_write` and the lock timeouts came with AS5e part 2, after the time type.
   - A `using` can bind several guards, each with its own `let`: they end in the reverse order.
   - A statement that starts with `*g` continues the line before it, because statements need no
     terminator, so the line before ends with `;`. This is how the parser has always read a line that
@@ -678,8 +728,10 @@ waits for its children before it returns. A scope is never an awaitable value in
 ### 2.5 Synchronization primitives (A11, A16, A19, A20, A21)
 
 - `Mutex<T>`, `RwLock<T>`: owned lock containers. `lock`, `read` and `write` return a guard bound
-  with `using`. A guard may not be live across `await` (A15). `AsyncMutex<T>` (name open) is the
-  variant whose `lock` is awaited.
+  with `using`. A guard may not be live across `await` (A15). `try_lock`, `try_read`, `try_write` and the
+  `*_timeout` forms give a guard that was not taken when the lock could not be had, and the `using` runs no
+  body then (AS5e part 2). `AsyncMutex<T>` is the variant whose `lock` is awaited, with a guard that may stay
+  held across an `await`.
 - `SyncShared<T>`: shared ownership with a built-in lock (A16). Cloning the handle shares it. Built in AS4c:
   an `Arc` of a lock around plain data, reached by a field, an index, a method, `SyncShared.load`,
   `SyncShared.store` and `SyncShared.update`.
@@ -956,7 +1008,7 @@ for traits.
 | **AS4a** | **Done 2026-11-24.** `Send` and `Sync` as prelude marker traits, `unsafe impl`, impls checked against the fields (`TYPE-145`, `TYPE-146`), the rules for built-in types. | AS3 |
 | **AS4b** | **Done 2026-11-27.** The `Task.spawn` check (`TYPE-147`): a task is sendable by where it was built, and a function of the program has a type of its own that is `Send`. | AS4a |
 | **AS4c** | **Done 2026-11-29.** A real `SyncShared`: an `Arc` of a lock around plain data, a lock for each access, `TIER-014` lifted for it, `TYPE-148` for what cannot go in, and field access through `Unique`, `Shared` and `SyncShared`. | AS4a |
-| **AS5** | Delivered in slices. **AS5a, done 2026-11-30:** parking through the executor and `Atomic` with `MemoryOrder`. **AS5b, done 2026-12-03:** `Mutex`, `RwLock`, the guards and the guard rules. **AS5c, done 2026-12-08:** `Channel` with `bounded`, `close` and `T?` from `recv`. **AS5d, done 2026-12-09:** `Condvar`, `Semaphore`, `Barrier`. **AS5e part 1, done 2026-12-10:** `Duration`, `Instant`, `acquire_timeout`, `wait_timeout`, `recv_timeout`. Next: AS5e part 2, `try_lock`, lock timeouts and `AsyncMutex`. | AS1, AS3, AS4 |
+| **AS5** | Delivered in slices. **AS5a, done 2026-11-30:** parking through the executor and `Atomic` with `MemoryOrder`. **AS5b, done 2026-12-03:** `Mutex`, `RwLock`, the guards and the guard rules. **AS5c, done 2026-12-08:** `Channel` with `bounded`, `close` and `T?` from `recv`. **AS5d, done 2026-12-09:** `Condvar`, `Semaphore`, `Barrier`. **AS5e part 1, done 2026-12-10:** `Duration`, `Instant`, `acquire_timeout`, `wait_timeout`, `recv_timeout`. **AS5e part 2, done 2026-12-14:** `try_lock`, the lock timeouts and `AsyncMutex`. Next: AS5f, a replacement worker when a worker has to wait. | AS1, AS3, AS4 |
 | **AS6** | Scopes, cancellation, failure capture. | AS1, AS3, AS5 |
 | **AS7** | `async` methods in traits and boxed `dyn` calls. | AS2 |
 | **AS8** | Native backend items: thread-aware collector, coroutine lowering. Planned in the backend's own documents. | AS2 and the backend |

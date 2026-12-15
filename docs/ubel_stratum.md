@@ -106,7 +106,10 @@ covers it, and `sync_prim.rs` and `park.rs` have unit tests.
 `interpreter/lock.rs` (AS5b) is the lock behind `Mutex` and `RwLock`: a `LockCell` holds the contents as
 `Sent` behind a mutex that is held only to read or replace them, and the lock itself as a state taken by a
 compare-exchange, with the owner, a count of waiters and a count of waiting writers. `acquire` parks through
-`park.rs` and tells a thread that holds the lock that it does; `release` wakes when someone waits.
+`park.rs` and tells a thread that holds the lock that it does; `release` wakes when someone waits. `acquire_until` (a deadline, with a last look at it) and `try_acquire` (no
+wait) are the timed and the try forms (AS5e part 2), and a cell of `LockKind::AsyncMutex` is the lock of an
+`AsyncMutex`, whose `m.lock()` is a `TaskState::Lock` task that `await_lock` runs when it is awaited. A try or
+timed call that gets nothing gives a guard that was not taken (`is_untaken`), and `eval_using` skips the body.
 `interpreter/guard.rs` is `Value::Guard`: a `GuardCell` takes the lock, holds a private copy, and ends by
 putting the copy back or discarding it; `eval_using` ends each guard it bound, with the discard flag set when
 a panic is unwinding, and `Drop` lets a lock go that a guard never ended. `get_field`, `set_field`,
@@ -114,7 +117,8 @@ a panic is unwinding, and `Drop` lets a lock go that a guard never ended. `get_f
 through a guard. `interpreter/eval/sync_prims.rs` runs `Mutex.new`, `RwLock.new` and the calls that give a
 guard. `sema/type_infer/locks.rs` types them (`TYPE-151` to `TYPE-154`); `SyncKind` has the lock and guard
 kinds, and `using_inits` and `guards_live` carry the two guard rules. `crates/rd_parser/tests/locks.rs` covers
-it, and `lock.rs` and `guard.rs` have unit tests.
+it, `crates/rd_parser/tests/lock_try.rs` covers the try and timed forms and `AsyncMutex` (AS5e part 2), and
+`lock.rs` and `guard.rs` have unit tests.
 
 `interpreter/channel.rs` (AS5c) is the queue behind `Channel`: a `ChannelCell` holds `Sent` items in a
 `VecDeque` behind a mutex that is held only to push or pop, with the length, the closed flag and a count of

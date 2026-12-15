@@ -149,8 +149,10 @@ pub enum TypeError {
     /// `m.lock()`, `rw.read()` or `rw.write()` that is not the initializer of a `using` binding: the
     /// guard would hold the lock for good.
     GuardNotInUsing {
-        method: String,
-        span:   Span,
+        method:  String,
+        /// The guard comes from `await m.lock()` of an `AsyncMutex` (AS5e part 2).
+        awaited: bool,
+        span:    Span,
     },
 
     /// A write to something that lies inside a read guard.
@@ -703,8 +705,8 @@ impl TypeError {
             TypeError::ChannelNotSend { reason, .. } =>
                 format!("`Channel.send` needs a value that is `Send`, but {}", reason),
 
-            TypeError::GuardNotInUsing { method, .. } =>
-                format!("`{}` gives a lock guard, which has to be bound by `using`, or the lock is never let go", method),
+            TypeError::GuardNotInUsing { method, awaited, .. } =>
+                format!("`{}{}` gives a lock guard, which has to be bound by `using`, or the lock is never let go", if *awaited { "await " } else { "" }, method),
 
             TypeError::WriteThroughReadGuard { guard, .. } =>
                 format!("cannot write through a `{}`: a read guard only reads", guard),
@@ -917,9 +919,11 @@ impl TypeError {
             TypeError::ChannelNotSend { .. } =>
                 Some("a channel copies what it carries: send a value that is `Send` (an `impl Send` for a struct or an enum), or send a handle that is shared, such as a `SyncShared`".to_string()),
 
-            TypeError::GuardNotInUsing { method, .. } => {
-                let lock = if method == "lock" { "m" } else { "rw" };
-                Some(format!("bind the guard with `using`: `using let g = {}.{}() {{ ... }}`", lock, method))
+            TypeError::GuardNotInUsing { method, awaited, .. } => {
+                let lock = if matches!(method.as_str(), "lock" | "try_lock" | "lock_timeout") { "m" } else { "rw" };
+                let arg = if method.ends_with("_timeout") { "d" } else { "" };
+                let wait = if *awaited { "await " } else { "" };
+                Some(format!("bind the guard with `using`: `using let g = {}{}.{}({}) {{ ... }}`", wait, lock, method, arg))
             }
 
             TypeError::WriteThroughReadGuard { .. } =>

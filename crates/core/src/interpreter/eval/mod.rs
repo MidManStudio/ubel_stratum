@@ -802,6 +802,7 @@ impl<'ast> Interpreter<'ast> {
             crate::interpreter::value::TaskState::Cold { func, receiver: Some(r), args } => self.run_method(func, r, &args),
             crate::interpreter::value::TaskState::Cold { func, receiver: None, args }    => self.run_function(func, &args),
             crate::interpreter::value::TaskState::Spawned(slot) => self.join_slot(slot),
+            crate::interpreter::value::TaskState::Lock { lock, within } => self.await_lock(lock, within),
             crate::interpreter::value::TaskState::Awaited => Err(Signal::Panic(
                 "a task can be awaited only once, and this one already was".to_string())),
         }

@@ -4991,7 +4991,7 @@ impl<'a> InferCtx<'a> {
                         self.ctx.set_def_type(def_id, ty);
                         self.ctx.set_binding_type(b.span, ty);
                     }
-                    if self.is_guard_type(ty) { guard_held = true; }
+                    if self.is_thread_bound_guard(ty) { guard_held = true; }
                 }
                 if guard_held { self.guards_live += 1; }
                 self.infer_block(body);
@@ -5656,7 +5656,7 @@ impl<'a> InferCtx<'a> {
                                 return self.infer_atomic_new(args, expr.span);
                             }
                             // `Mutex.new(v)` and `RwLock.new(v)` (AS5b).
-                            if namespace == "Mutex" || namespace == "RwLock" {
+                            if namespace == "Mutex" || namespace == "RwLock" || namespace == "AsyncMutex" {
                                 return self.infer_lock_new(&namespace, args, expr.span);
                             }
                             // `Channel.new()` (AS5c).
@@ -6349,7 +6349,10 @@ impl<'a> InferCtx<'a> {
                     self.errors.add_type_error(TypeError::GuardAcrossAwait { span: expr.span });
                 }
                 let inner_ty = self.infer_expr(inner);
-                self.unwrap_task(inner_ty, expr.span)
+                let awaited = self.unwrap_task(inner_ty, expr.span);
+                // `await m.lock()` of an `AsyncMutex` gives a guard, which a `using` has to bind (AS5e part 2).
+                self.check_awaited_lock_guard(inner, awaited, expr.span);
+                awaited
             }
             ExprKind::As { expr: inner, ty } => {
                 let inner_ty = self.infer_expr(inner);

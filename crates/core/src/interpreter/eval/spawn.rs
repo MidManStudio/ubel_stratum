@@ -162,6 +162,8 @@ impl<'ast> Interpreter<'ast> {
         };
         let (func, receiver, args) = match &*cell.borrow() {
             TaskState::Cold { func, receiver, args } => (*func, receiver.clone(), args.clone()),
+            TaskState::Lock { .. } => return Err(Signal::Panic(
+                "the lock task of an `AsyncMutex` cannot be spawned: `await` it where the lock is needed".to_string())),
             _ => return Err(Signal::Panic(
                 "a task can be spawned only once, and only before it is awaited".to_string())),
         };

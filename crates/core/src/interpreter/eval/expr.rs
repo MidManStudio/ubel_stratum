@@ -1336,7 +1336,7 @@ fn eval_call_with_receiver<'ast>(
         }
         // `Atomic.new(v)`, `Mutex.new(v)`, `RwLock.new(v)`, `Channel.new()`, `Channel.bounded(n)`, `Condvar.new()`,
         // `Semaphore.new(n)` and `Barrier.new(n)` (AS5).
-        if matches!(canon_name, "Atomic" | "Mutex" | "RwLock" | "Channel" | "Condvar" | "Semaphore" | "Barrier") {
+        if matches!(canon_name, "Atomic" | "Mutex" | "RwLock" | "AsyncMutex" | "Channel" | "Condvar" | "Semaphore" | "Barrier") {
             let namespace = canon_name.to_string();
             let args = eval_args(interp, raw_args)?;
             return interp.sync_prim_namespace_call(&namespace, method_name, args);

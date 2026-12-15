@@ -683,6 +683,118 @@ fn main() {
 }
 ```
 
+## Taking a lock without waiting, or for a while
+
+A `Mutex` has `try_lock()` and `lock_timeout(d)`, and a `RwLock` has `try_read()`, `try_write()`,
+`read_timeout(d)` and `write_timeout(d)`. A `try_*` call never waits. A `*_timeout` call waits for at most the
+`Duration`, and a lock that is free is taken even when the time is 0. Each is bound by `using` like `lock()`
+and gives the same guard. When the lock could not be had, the `using` runs no body, so inside the body the
+guard is always held. There is no else branch: code that has to run when the lock was busy goes after the
+block.
+
+<!-- ubel-test: run -->
+```ubel
+fn main() {
+    let m = Mutex.new(1)
+    using let held = m.lock() {
+        // This task holds the lock, so try_lock gets nothing and the body does not run.
+        using let g = m.try_lock() {
+            println("never printed")
+        }
+    }
+    using let g = m.try_lock() {
+        *g = 5
+        println("taken")
+    }
+    using let h = m.lock_timeout(Duration.millis(20)) {
+        println(*h)
+    }
+}
+```
+
+A `using` can bind several guards. The first that gets nothing ends the statement, and the guards taken before it
+are let go again. A `*_timeout` call on a lock that the same task already holds is the error that `lock()`
+gives, and not a wait, because the wait could only end at the deadline. A timeout is a `Duration`, and a form
+that another lock has (`try_read` on a `Mutex`) does not exist. Like `lock()`, each call has to be the
+initializer of a `using` binding ([TYPE-152](../errors/type.md#type-152)).
+
+<!-- ubel-test: error TYPE-152 -->
+```ubel
+fn main() {
+    let m = Mutex.new(0)
+    let g = m.try_lock()
+}
+```
+
+## The lock of an AsyncMutex
+
+An `AsyncMutex<T>` is a `Mutex` whose lock is awaited. `AsyncMutex.new(v)` makes one in every tier. `m.lock()` and
+`m.lock_timeout(d)` give a task that takes the lock when it is awaited, `await m.lock()` gives an
+`AsyncMutexGuard<T>`, and a `using` binds it like any other guard. It is the one guard that may stay held across
+an `await`: the task keeps the lock while it waits for something else, and no other task gets in.
+`m.try_lock()` is a plain call, and `await m.lock_timeout(d)` gives up when the time runs out.
+
+<!-- ubel-test: run -->
+```ubel
+async fn pause() Task<int> {
+    return 1
+}
+
+async fn add(m: AsyncMutex<int>, by: int) Task<int> {
+    using let g = await m.lock() {
+        let v = *g
+        let gap = await pause();
+        *g = v + by + gap - 1
+    }
+    return by
+}
+
+fn main() {
+    let m = AsyncMutex.new(0)
+    let a = Task.spawn(add(m, 3))
+    let b = Task.spawn(add(m, 4))
+    println(a.join() + b.join())
+    using let g = m.try_lock() {
+        println(*g)
+    }
+}
+```
+
+The guard of a `Mutex` is still refused across an `await`, whichever way it was taken
+([TYPE-154](../errors/type.md#type-154)).
+
+<!-- ubel-test: error TYPE-154 -->
+```ubel
+async fn pause() Task<int> {
+    return 1
+}
+
+async fn work(m: Mutex<int>) Task<int> {
+    using let g = m.try_lock() {
+        let gap = await pause()
+    }
+    return 0
+}
+
+fn main() {
+}
+```
+
+A task that awaits a lock it already holds, directly or through an awaited task, gets an error and not a hang. A
+spawned task that needs a lock that the task which spawned and joins it holds waits for good, and nothing detects
+that. The lock of an `AsyncMutex` is a task, so leaving the `await` out leaves a `Task` where a guard is needed
+([TYPE-114](../errors/type.md#type-114)), and a `Condvar` waits under a `MutexGuard` only.
+
+<!-- ubel-test: error TYPE-114 -->
+```ubel
+fn main() {
+    let m = AsyncMutex.new(0)
+    using let k = m.lock() {
+        let v = *k
+    }
+}
+```
+
 ## The decided design (the async core, real threads, `SyncShared`, `Atomic`, `Mutex`, `RwLock`, `Channel`, `Condvar`, `Semaphore` and `Barrier` are built)
 
 The record is `docs/ASYNC_SYNC_DESIGN.md`. In brief, the decisions are:
@@ -702,14 +814,14 @@ The record is `docs/ASYNC_SYNC_DESIGN.md`. In brief, the decisions are:
   sharing goes through `SyncShared`, channels, atomics and the lock types.
 - **`SyncShared<T>`.** Shared ownership with a built-in lock in one wrapper, created in
   every tier (built, 2026-11-29; see [Sharing with SyncShared](#sharing-with-syncshared)).
-- **Synchronisation primitives.** A Rust-like set: `Mutex`, `RwLock`,
+- **Synchronisation primitives.** A Rust-like set: `Mutex`, `RwLock`, `AsyncMutex`,
   `Condvar`, `Semaphore`, `Barrier`, `Atomic` and `Channel`, with lock guards
-  written as `using` blocks and forbidden across an `await`.
+  written as `using` blocks and forbidden across an `await` (the guard of an `AsyncMutex` excepted).
 - **The playground.** The browser build has no threads, so starting parallel
   work there is an error.
 
 The async core, the `using` cleanup and tasks on real threads, on a pool an engine can replace, are built (see
 [Generics and traits](./generics-traits.md#cleanup-with-using-and-dispose) for `using`). Delivery
-continues with `try_lock`, lock timeouts, the async-aware lock, scopes and cancellation. The sharing rule (`Send`, `Sync`, the
+continues with a replacement worker for a task that has to wait, scopes and cancellation. The sharing rule (`Send`, `Sync`, the
 `Task.spawn` check) and `SyncShared` are built. [Project Status](../project-status.md) tracks it, and this guide
 grows as those land.

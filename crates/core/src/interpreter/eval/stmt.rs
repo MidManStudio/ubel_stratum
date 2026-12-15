@@ -94,9 +94,17 @@ fn eval_using<'ast>(
     interp.env.push();
     let mut bound: Vec<Value> = Vec::with_capacity(bindings.len());
     let mut outcome: EvalResult = Ok(Value::Void);
+    let mut skipped = false;
 
     for b in bindings.iter() {
         match expr::eval_expr(interp, b.value) {
+            // A guard that a `try_*` or `*_timeout` call did not get (AS5e part 2): there is nothing to
+            // hold or let go, the body does not run, and the bindings before this one end as they would
+            // after the body.
+            Ok(Value::Guard(g)) if g.is_untaken() => {
+                skipped = true;
+                break;
+            }
             Ok(val) => {
                 bound.push(val.clone());
                 interp.env.define(b.name, val);
@@ -107,7 +115,7 @@ fn eval_using<'ast>(
             }
         }
     }
-    if outcome.is_ok() {
+    if outcome.is_ok() && !skipped {
         outcome = eval_block_in_scope(interp, body);
     }
 

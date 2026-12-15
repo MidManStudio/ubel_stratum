@@ -214,8 +214,8 @@ verified safe.
   task that is `Send` (2026-11-27). `SyncShared<T>` has a lock of its own and can be made in every tier
   (2026-11-29), and `Atomic<T>` with the `MemoryOrder` orderings exists, with every wait going through the
   executor (2026-11-30), and `Mutex<T>` and `RwLock<T>` exist, with guards that `using` binds (2026-12-03), and `Channel<T>` exists, bounded or not, ended by `close()`
-  (2026-12-08), and `Condvar`, `Semaphore` and `Barrier` exist (2026-12-09), and so do `Duration`, `Instant` and the timed waits (2026-12-10). Next: `try_lock`, lock
-  timeouts and the async-aware lock
+  (2026-12-08), and `Condvar`, `Semaphore` and `Barrier` exist (2026-12-09), and so do `Duration`, `Instant` and the timed waits (2026-12-10), and so do the try and timed forms of the locks and `AsyncMutex<T>` (2026-12-14). Next: a replacement
+  worker for a task that has to wait
 - Modules (`summon`) are designed and not built (`docs/MODULE_DESIGN.md`, decided 2026-11-15): a
   module is a file named by its path, cycles between modules are allowed, everything is private
   unless marked `pub`, impls apply program-wide, and a whole module can set a default tier.

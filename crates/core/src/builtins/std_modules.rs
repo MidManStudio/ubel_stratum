@@ -22,7 +22,7 @@ pub static STD_MODULES: &[(&str, &[&str])] = &[
     ("collections", &["List", "Dictionary", "Set", "Queue", "Stack", "InlineList"]),
     ("memory",      &["Pool", "Unique", "Shared", "SyncShared"]),
     ("task",        &["Task"]),
-    ("sync",        &["Atomic", "Mutex", "RwLock", "Channel", "Condvar", "Semaphore", "Barrier"]),
+    ("sync",        &["Atomic", "Mutex", "RwLock", "AsyncMutex", "Channel", "Condvar", "Semaphore", "Barrier"]),
     ("time",        &["Duration", "Instant"]),
     ("io",          &["println", "print", "log"]),
     ("debug",       &["assert", "panic", "typeof"]),
