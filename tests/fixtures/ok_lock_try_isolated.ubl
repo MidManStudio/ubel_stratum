@@ -1,0 +1,98 @@
+// tests/fixtures/ok_lock_try_isolated.ubl
+// The try and timed forms of the locks (AS5e part 2), on their own. A `Mutex` has `try_lock()` and
+// `lock_timeout(d)`, a `RwLock` has `try_read()`, `try_write()`, `read_timeout(d)` and `write_timeout(d)`,
+// and an `AsyncMutex<T>` (a `Mutex` whose lock is awaited) has `await m.lock()`, `await m.lock_timeout(d)`
+// and `m.try_lock()`. A `try_*` call never waits and a `*_timeout` call waits for at most the `Duration`.
+// Each is bound by `using` like `lock()`, and when the lock could not be had the `using` runs no body, so
+// inside the body the guard is always held. A `try_*` call on a lock the same task holds gets nothing;
+// the guard of an `AsyncMutex` may stay held across an `await`.
+// A line that starts with `*` continues the line before it, so that line ends with `;`.
+// Expected: sema OK, interpret OK.
+
+async fn pause() Task<int> {
+    return 1
+}
+
+async fn add_async(m: AsyncMutex<int>, by: int) Task<int> {
+    using let g = await m.lock() {
+        let v = *g
+        let gap = await pause();
+        *g = v + by + gap - 1
+    }
+    return by
+}
+
+async fn peek_async(m: AsyncMutex<int>) Task<int> {
+    using let g = await m.lock_timeout(Duration.millis(10)) {
+        return *g
+    }
+    return -1
+}
+
+fn main() void {
+    // A Mutex: try_lock and lock_timeout take a free lock and keep what they write.
+    let m = Mutex.new(1)
+    let mut ran = 0
+    using let g = m.try_lock() {
+        ran = ran + 1;
+        *g = 5
+    }
+    using let h = m.lock_timeout(Duration.millis(10)) {
+        ran = ran + 10
+        assert(*h == 5, "the timed lock sees what try_lock wrote")
+    }
+    using let held = m.lock() {
+        using let again = m.try_lock() {
+            ran = ran + 1000
+        }
+    }
+    assert(ran == 11, "a try_lock on a lock this task holds runs no body")
+
+    // A RwLock: readers share, a writer needs them gone.
+    let rw = RwLock.new(3)
+    using let r = rw.try_read() {
+        using let r2 = rw.try_read() {
+            ran = ran + 1
+        }
+        using let w = rw.try_write() {
+            ran = ran + 100
+        }
+    }
+    using let w2 = rw.try_write() {
+        *w2 = 9
+        using let r3 = rw.try_read() {
+            ran = ran + 1000
+        }
+    }
+    using let r4 = rw.read_timeout(Duration.zero()) {
+        assert(*r4 == 9, "a read after a write sees the write")
+    }
+    using let w3 = rw.write_timeout(Duration.millis(10)) {
+        ran = ran + 10
+    }
+    assert(ran == 22, "ran counts only the bodies that held their lock")
+
+    // Several bindings: the first that gets nothing ends the statement, and the ones before it are let go.
+    let a = Mutex.new(0)
+    let b = Mutex.new(0)
+    using let hold = b.lock() {
+        using let x = a.try_lock(), let y = b.try_lock() {
+            ran = ran + 1000
+        }
+        using let again = a.lock() {
+            ran = ran + 1
+        }
+    }
+    assert(ran == 23, "a was let go again when b gave nothing")
+
+    // An AsyncMutex: the lock is awaited and the guard stays held across the await inside add_async.
+    let am = AsyncMutex.new(0)
+    let t1 = Task.spawn(add_async(am, 3))
+    let t2 = Task.spawn(add_async(am, 4))
+    assert(t1.join() + t2.join() == 7, "both additions ran")
+    let seen = Task.spawn(peek_async(am)).join()
+    assert(seen == 7, "the awaited timed lock took the lock and saw both additions")
+    using let t = am.try_lock() {
+        assert(*t == 7, "try_lock of an AsyncMutex sees the same contents")
+    }
+}

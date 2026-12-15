@@ -1,0 +1,68 @@
+// tests/fixtures/err_lock_try_isolated.ubl
+// The try and timed lock forms (AS5e part 2) used wrongly. Every form makes a guard, so a call that no
+// `using` binds is `TYPE-152`, and the help shows the call. A timeout takes one `Duration` (a number, a
+// string or a bool is a mismatch, none or two is a count error) and a `try_*` takes nothing. A form of
+// another lock does not exist (`try_read` on a `Mutex`, `try_lock` on a `RwLock`). A guard from
+// `try_read` or `read_timeout` only reads. The lock of an `AsyncMutex` is a task, so its guard comes from
+// an `await`, and leaving the `await` out leaves a task where a guard is needed. These reuse the codes
+// that already existed: AS5e part 2 adds no diagnostic.
+// Expected: sema FAIL (TypeMismatch TYPE-101 four times, ArgumentCountMismatch TYPE-102 nine times,
+// NoSuchMethod TYPE-104 four times, DerefOnNonReference TYPE-114 once, GuardNotInUsing TYPE-152
+// eight times, WriteThroughReadGuard TYPE-153 twice).
+
+fn unbound(m: Mutex<int>, rw: RwLock<int>) void {
+    let a = m.try_lock()
+    let b = m.lock_timeout(Duration.secs(1))
+    let c = rw.try_read()
+    let d = rw.try_write()
+    let e = rw.read_timeout(Duration.secs(1))
+    let f = rw.write_timeout(Duration.secs(1))
+}
+
+fn arguments(m: Mutex<int>, rw: RwLock<int>) void {
+    using let a = m.lock_timeout(5) { }
+    using let b = rw.read_timeout("soon") { }
+    using let c = rw.write_timeout(true) { }
+    using let d = m.lock_timeout() { }
+    using let e = m.try_lock(1) { }
+    using let f = rw.try_read(1) { }
+    using let g = rw.try_write(1) { }
+    using let h = rw.read_timeout() { }
+    using let i = rw.write_timeout(Duration.secs(1), Duration.secs(2)) { }
+}
+
+fn other_locks(m: Mutex<int>, rw: RwLock<int>) void {
+    using let a = m.try_read() { }
+    using let b = m.read_timeout(Duration.secs(1)) { }
+    using let c = rw.try_lock() { }
+    using let d = rw.lock_timeout(Duration.secs(1)) { }
+}
+
+fn read_only(rw: RwLock<int>) void {
+    using let r = rw.try_read() {
+        *r = 5
+    }
+    using let s = rw.read_timeout(Duration.secs(1)) {
+        *s = 6
+    }
+}
+
+async fn async_forms(m: AsyncMutex<int>) Task<int> {
+    let g = await m.lock()
+    let h = await m.lock_timeout(Duration.secs(1))
+    using let a = await m.lock(5) { }
+    using let b = await m.lock_timeout() { }
+    using let c = await m.lock_timeout(5) { }
+    using let d = m.try_lock(1) { }
+    return 0
+}
+
+fn forgot_the_await() void {
+    let m = AsyncMutex.new(0)
+    using let k = m.lock() {
+        let v = *k
+    }
+}
+
+fn main() void {
+}

@@ -10,6 +10,13 @@
 //! | `m.lock()` | `MutexGuard<T>` |
 //! | `rw.read()` | `RwLockReadGuard<T>` |
 //! | `rw.write()` | `RwLockWriteGuard<T>` |
+//! | `m.try_lock()`, `m.lock_timeout(d)` | `MutexGuard<T>` |
+//! | `rw.try_read()`, `rw.read_timeout(d)` | `RwLockReadGuard<T>` |
+//! | `rw.try_write()`, `rw.write_timeout(d)` | `RwLockWriteGuard<T>` |
+//!
+//! The `try_*` forms never wait and the `*_timeout` forms wait for at most the `Duration` (AS5e part 2).
+//! They give the same guard type, and a call that did not get the lock gives a guard that was not
+//! taken: the `using` that binds it runs no body, so inside the body the guard is always held.
 //!
 //! A guard holds the lock until the `using` block that binds it ends, so the call has to be the
 //! initializer of a `using` binding (`TYPE-152`): bound any other way, nothing would ever let the lock
@@ -32,9 +39,13 @@ impl<'a> InferCtx<'a> {
         }
     }
 
-    /// `Mutex.new(v)` and `RwLock.new(v)`.
+    /// `Mutex.new(v)`, `RwLock.new(v)` and `AsyncMutex.new(v)`.
     pub(super) fn infer_lock_new<'ast>(&mut self, name: &str, args: &'ast [Arg<'ast>], span: Span) -> TypeId {
-        let kind = if name == "Mutex" { SyncKind::Mutex } else { SyncKind::RwLock };
+        let kind = match name {
+            "Mutex" => SyncKind::Mutex,
+            "AsyncMutex" => SyncKind::AsyncMutex,
+            _ => SyncKind::RwLock,
+        };
         let exprs = arg_exprs(args);
         if exprs.len() != 1 {
             self.errors.add_type_error(TypeError::ArgumentCountMismatch { expected: 1, found: exprs.len(), span });
@@ -56,10 +67,20 @@ impl<'a> InferCtx<'a> {
         span:    Span,
     ) -> TypeId {
         let exprs = arg_exprs(args);
-        let guard_kind = match (kind, method) {
-            (SyncKind::Mutex, "lock")   => SyncKind::MutexGuard,
-            (SyncKind::RwLock, "read")  => SyncKind::RwLockReadGuard,
-            (SyncKind::RwLock, "write") => SyncKind::RwLockWriteGuard,
+        // `try_*` and `*_timeout` (AS5e part 2) give the same guard types: the only place a guard can
+        // be made is a `using` binding, and a guard that was not taken runs no body there.
+        // The lock of an `AsyncMutex` is awaited: `m.lock()` and `m.lock_timeout(d)` give a task, and the
+        // guard comes from the `await`. Its `try_lock()` is a plain call like the others.
+        let (guard_kind, timed, awaited) = match (kind, method) {
+            (SyncKind::Mutex, "lock" | "try_lock")      => (SyncKind::MutexGuard, false, false),
+            (SyncKind::Mutex, "lock_timeout")           => (SyncKind::MutexGuard, true, false),
+            (SyncKind::RwLock, "read" | "try_read")     => (SyncKind::RwLockReadGuard, false, false),
+            (SyncKind::RwLock, "read_timeout")          => (SyncKind::RwLockReadGuard, true, false),
+            (SyncKind::RwLock, "write" | "try_write")   => (SyncKind::RwLockWriteGuard, false, false),
+            (SyncKind::RwLock, "write_timeout")         => (SyncKind::RwLockWriteGuard, true, false),
+            (SyncKind::AsyncMutex, "try_lock")          => (SyncKind::AsyncMutexGuard, false, false),
+            (SyncKind::AsyncMutex, "lock")              => (SyncKind::AsyncMutexGuard, false, true),
+            (SyncKind::AsyncMutex, "lock_timeout")      => (SyncKind::AsyncMutexGuard, true, true),
             _ => {
                 let on_type = format!("{}<{}>", kind.name(), self.shown(element));
                 self.errors.add_type_error(TypeError::NoSuchMethod { method: method.to_string(), on_type, span });
@@ -67,21 +88,54 @@ impl<'a> InferCtx<'a> {
                 return self.unknown();
             }
         };
-        if !exprs.is_empty() {
-            self.errors.add_type_error(TypeError::ArgumentCountMismatch { expected: 0, found: exprs.len(), span });
+        let needed = usize::from(timed);
+        if exprs.len() != needed {
+            self.errors.add_type_error(TypeError::ArgumentCountMismatch { expected: needed, found: exprs.len(), span });
             for e in &exprs { self.infer_expr(e); }
+        } else if timed {
+            let found = self.infer_expr(exprs[0]);
+            let duration = self.duration_ty();
+            self.unify(duration, found, exprs[0].span);
+        }
+        let guard = self.ctx.types.insert(SemaType::Sync { kind: guard_kind, args: vec![element] });
+        if awaited {
+            // A task: nothing is locked until it is awaited, and the `await` is what a `using` binds.
+            return self.ctx.types.insert(SemaType::Task(guard));
         }
         // The call is the initializer of a `using` binding, or nothing lets the lock go.
         if !self.using_inits.contains(&span) {
-            self.errors.add_type_error(TypeError::GuardNotInUsing { method: method.to_string(), span });
+            self.errors.add_type_error(TypeError::GuardNotInUsing { method: method.to_string(), awaited: false, span });
         }
-        self.ctx.types.insert(SemaType::Sync { kind: guard_kind, args: vec![element] })
+        guard
     }
 
-    /// Is `ty` the type of a guard?
-    pub(super) fn is_guard_type(&mut self, ty: TypeId) -> bool {
+    /// `await` of the lock task of an `AsyncMutex` gives a guard, which has to be the initializer of a
+    /// `using` binding like any other guard (`TYPE-152`).
+    pub(super) fn check_awaited_lock_guard<'ast>(&mut self, inner: &'ast Expr<'ast>, awaited: TypeId, span: Span) {
+        let awaited = self.apply(awaited);
+        let is_lock_guard =
+            matches!(self.ctx.types.get(awaited), SemaType::Sync { kind: SyncKind::AsyncMutexGuard, .. });
+        if !is_lock_guard || self.using_inits.contains(&span) {
+            return;
+        }
+        let method = match &inner.kind {
+            ExprKind::Call { callee, .. } => match &callee.kind {
+                ExprKind::Field { field, .. } => field.to_string(),
+                _ => "lock".to_string(),
+            },
+            _ => "lock".to_string(),
+        };
+        self.errors.add_type_error(TypeError::GuardNotInUsing { method, awaited: true, span });
+    }
+
+    /// Is `ty` the type of a guard that belongs to the thread that took the lock? Holding one across an
+    /// `await` is `TYPE-154`. The guard of an `AsyncMutex` is the one that may stay held.
+    pub(super) fn is_thread_bound_guard(&mut self, ty: TypeId) -> bool {
         let ty = self.apply(ty);
-        matches!(self.ctx.types.get(ty), SemaType::Sync { kind, .. } if kind.is_guard())
+        matches!(
+            self.ctx.types.get(ty),
+            SemaType::Sync { kind, .. } if kind.is_guard() && *kind != SyncKind::AsyncMutexGuard
+        )
     }
 
     /// Does the place `e` name something that lies inside a read guard, so that writing to it would

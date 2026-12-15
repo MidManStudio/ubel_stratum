@@ -1,0 +1,99 @@
+// tests/fixtures/ok_lock_try_combined.ubl
+// The try and timed lock forms (AS5e part 2) beside tasks, a `Semaphore` and `Duration`. Four tasks
+// hammer one `Mutex` with `try_lock()`: each counts the rounds it won, and the sum of the wins is the
+// value in the lock, whatever the worker count. A task waits on a timed lock until main lets go. A task
+// asks a `RwLock` that main reads for a timed read (it gets in, readers share) and for a timed write (it
+// gives up). Tasks add to an `AsyncMutex` while they await with its guard held.
+// The main task is the party that lets go wherever a task waits, so the program finishes at any worker
+// count.
+// Expected: sema OK, interpret OK.
+
+async fn pause() Task<int> {
+    return 1
+}
+
+async fn hammer(m: Mutex<int>, rounds: int) Task<int> {
+    let mut won = 0
+    for i in 0 .. rounds {
+        using let g = m.try_lock() {
+            *g += 1;
+            won = won + 1
+        }
+    }
+    return won
+}
+
+async fn waiter(m: Mutex<int>, s: Semaphore) Task<int> {
+    s.acquire()
+    using let g = m.lock_timeout(Duration.secs(30)) {
+        return *g
+    }
+    return -1
+}
+
+async fn read_in(rw: RwLock<int>) Task<int> {
+    using let r = rw.read_timeout(Duration.secs(30)) {
+        return *r
+    }
+    return -1
+}
+
+async fn write_out(rw: RwLock<int>) Task<int> {
+    using let w = rw.write_timeout(Duration.millis(30)) {
+        return 1
+    }
+    return 0
+}
+
+async fn add_async(m: AsyncMutex<int>, times: int) Task<int> {
+    for i in 0 .. times {
+        using let g = await m.lock() {
+            let v = *g
+            let gap = await pause();
+            *g = v + gap
+        }
+    }
+    return times
+}
+
+fn main() void {
+    // try_lock under contention: every win is one increment.
+    let counter = Mutex.new(0)
+    let h1 = Task.spawn(hammer(counter, 30))
+    let h2 = Task.spawn(hammer(counter, 30))
+    let h3 = Task.spawn(hammer(counter, 30))
+    let h4 = Task.spawn(hammer(counter, 30))
+    let wins = h1.join() + h2.join() + h3.join() + h4.join()
+    using let g = counter.lock() {
+        assert(wins == *g, "the wins are the increments")
+    }
+    assert(wins >= 30, "a task that had the lock to itself won every round")
+
+    // A timed lock waits for the holder to let go.
+    let m = Mutex.new(0)
+    let s = Semaphore.new(0)
+    let w = Task.spawn(waiter(m, s))
+    using let held = m.lock() {
+        *held = 5
+        s.release()
+    }
+    assert(w.join() == 5, "the timed lock took the lock once main let go and saw its write")
+
+    // Readers share with a timed read, and a timed write gives up while main reads.
+    let rw = RwLock.new(8)
+    using let reading = rw.read() {
+        assert(Task.spawn(read_in(rw)).join() == 8, "a timed read gets in beside a reader")
+        assert(Task.spawn(write_out(rw)).join() == 0, "a timed write gives up while main reads")
+    }
+    assert(Task.spawn(write_out(rw)).join() == 1, "and takes the lock once main is done")
+
+    // An AsyncMutex: the guard stays held across the await, so no update is lost.
+    let am = AsyncMutex.new(0)
+    let a1 = Task.spawn(add_async(am, 25))
+    let a2 = Task.spawn(add_async(am, 25))
+    let a3 = Task.spawn(add_async(am, 25))
+    let total = a1.join() + a2.join() + a3.join()
+    using let t = am.try_lock() {
+        assert(*t == total, "every awaited addition landed")
+    }
+}

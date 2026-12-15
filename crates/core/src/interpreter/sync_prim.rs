@@ -225,6 +225,9 @@ pub enum SyncObject {
     Mutex(LockCell),
     /// `RwLock<T>` (AS5b): many readers or one writer, taken by `read()` and `write()`.
     RwLock(LockCell),
+    /// `AsyncMutex<T>` (AS5e part 2): a `Mutex` that is taken with `await m.lock()`, and whose guard may be
+    /// held across an `await`.
+    AsyncMutex(LockCell),
     /// `Channel<T>` (AS5c): a queue that tasks send values into and receive values from.
     Channel(ChannelCell),
     /// `Condvar` (AS5d): the queue of tasks that wait for a change under a `Mutex`.
@@ -242,6 +245,7 @@ impl SyncObject {
             SyncObject::Atomic(_) => "Atomic",
             SyncObject::Mutex(_)  => "Mutex",
             SyncObject::RwLock(_) => "RwLock",
+            SyncObject::AsyncMutex(_) => "AsyncMutex",
             SyncObject::Channel(_) => "Channel",
             SyncObject::Condvar(_) => "Condvar",
             SyncObject::Semaphore(_) => "Semaphore",
@@ -249,10 +253,10 @@ impl SyncObject {
         }
     }
 
-    /// The lock of a `Mutex` or a `RwLock`.
+    /// The lock of a `Mutex`, an `AsyncMutex` or a `RwLock`.
     pub fn lock_cell(&self) -> Option<&LockCell> {
         match self {
-            SyncObject::Mutex(l) | SyncObject::RwLock(l) => Some(l),
+            SyncObject::Mutex(l) | SyncObject::RwLock(l) | SyncObject::AsyncMutex(l) => Some(l),
             SyncObject::Atomic(_)
             | SyncObject::Channel(_)
             | SyncObject::Condvar(_)
@@ -266,7 +270,9 @@ impl SyncObject {
     pub fn describe(&self) -> String {
         match self {
             SyncObject::Atomic(c) => format!("Atomic({})", c.load()),
-            SyncObject::Mutex(l) | SyncObject::RwLock(l) => format!("{}({})", self.type_name(), l.load()),
+            SyncObject::Mutex(l) | SyncObject::RwLock(l) | SyncObject::AsyncMutex(l) => {
+                format!("{}({})", self.type_name(), l.load())
+            }
             SyncObject::Channel(c) => {
                 format!("Channel({} queued{})", c.len(), if c.is_closed() { ", closed" } else { "" })
             }
@@ -282,7 +288,7 @@ impl fmt::Debug for SyncObject {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             SyncObject::Atomic(c) => write!(f, "Atomic<{}>", c.kind().name()),
-            SyncObject::Mutex(l) | SyncObject::RwLock(l) => write!(f, "{}", l.kind().name()),
+            SyncObject::Mutex(l) | SyncObject::RwLock(l) | SyncObject::AsyncMutex(l) => write!(f, "{}", l.kind().name()),
             SyncObject::Channel(_) => write!(f, "Channel"),
             SyncObject::Condvar(_) => write!(f, "Condvar"),
             SyncObject::Semaphore(_) => write!(f, "Semaphore"),

@@ -1,0 +1,65 @@
+// tests/fixtures/err_lock_try_combined.ubl
+// The try and timed forms and `AsyncMutex` beside the other rules about locks and tasks (AS5e part 2).
+// A `Mutex` guard held across an `await` is `TYPE-154` whichever way it was taken (`lock`, `try_lock`
+// or `lock_timeout`); the guard of an `AsyncMutex` may stay held, so the same shape is fine there. A
+// `Condvar` waits with a `MutexGuard` only, so an `AsyncMutexGuard` is `TYPE-101`. The lock task of an
+// `AsyncMutex` is not `Send` (`TYPE-147`), a struct that is not `Send` in an `AsyncMutex` is `TYPE-151`,
+// a `try_*` guard that is not bound by `using` is `TYPE-152`, a write through a `try_read` guard is
+// `TYPE-153`, and an `await` in a plain function is `TYPE-143`: one of each, nothing twice by accident.
+// Expected: sema FAIL (TypeMismatch TYPE-101 once, AwaitOutsideAsync TYPE-143 once, TaskNotSend
+// TYPE-147 once, LockNotSend TYPE-151 once, GuardNotInUsing TYPE-152 once, WriteThroughReadGuard
+// TYPE-153 once, GuardAcrossAwait TYPE-154 three times).
+
+struct Plain {
+    x: int,
+}
+
+async fn pause() Task<int> {
+    return 1
+}
+
+async fn across_a_mutex(m: Mutex<int>) Task<int> {
+    using let a = m.lock() {
+        let gap = await pause()
+    }
+    using let b = m.try_lock() {
+        let gap = await pause()
+    }
+    using let c = m.lock_timeout(Duration.secs(1)) {
+        let gap = await pause()
+    }
+    return 0
+}
+
+async fn across_an_async_mutex(m: AsyncMutex<int>) Task<int> {
+    using let a = await m.lock() {
+        let gap = await pause()
+    }
+    using let b = await m.lock_timeout(Duration.secs(1)) {
+        let gap = await pause()
+    }
+    using let c = m.try_lock() {
+        let gap = await pause()
+    }
+    return 0
+}
+
+async fn condvar_with_the_wrong_guard(m: AsyncMutex<int>, cv: Condvar) Task<int> {
+    using let g = await m.lock() {
+        cv.wait(g)
+    }
+    return 0
+}
+
+fn main() void {
+    let am = AsyncMutex.new(0)
+    let t = Task.spawn(am.lock())
+    let bad = AsyncMutex.new(Plain { x = 1 })
+    let m = Mutex.new(0)
+    let g = m.try_lock()
+    let rw = RwLock.new(0)
+    using let r = rw.try_read() {
+        *r = 1
+    }
+    let gap = await pause()
+}

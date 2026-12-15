@@ -100,7 +100,7 @@ impl<'a> InferCtx<'a> {
         };
         match kind {
             SyncKind::Atomic => Some(self.infer_atomic_method(receiver_ty, targs[0], method, args, span)),
-            SyncKind::Mutex | SyncKind::RwLock => Some(self.infer_lock_method(kind, targs[0], method, args, span)),
+            SyncKind::Mutex | SyncKind::RwLock | SyncKind::AsyncMutex => Some(self.infer_lock_method(kind, targs[0], method, args, span)),
             SyncKind::Channel => Some(self.infer_channel_method(targs[0], method, args, span)),
             SyncKind::Condvar => Some(self.infer_condvar_method(method, args, span)),
             SyncKind::Semaphore => Some(self.infer_semaphore_method(method, args, span)),

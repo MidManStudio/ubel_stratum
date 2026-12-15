@@ -36,7 +36,7 @@ use crate::interpreter::lock::{GuardMode, LockCell, LockKind};
 use crate::interpreter::semaphore::SemaphoreCell;
 use crate::interpreter::time as clock;
 use crate::interpreter::sync_prim::{AtomicCell, AtomicOp, SyncObject};
-use crate::interpreter::value::{EvalResult, Signal, Value};
+use crate::interpreter::value::{EvalResult, Signal, TaskState, Value};
 
 fn panic(msg: String) -> Signal {
     Signal::Panic(msg)
@@ -62,20 +62,35 @@ fn check_order(method: &str, access: Access, order: &str) -> Result<(), Signal> 
 }
 
 impl<'ast> Interpreter<'ast> {
-    /// `Atomic.new(v)`, `Mutex.new(v)` and `RwLock.new(v)`.
+    /// `await` of the lock task of an `AsyncMutex`: take the lock here, waiting through the executor, and
+    /// give the guard. With a time, the guard is one that was not taken when the time ran out first.
+    pub(crate) fn await_lock(&mut self, lock: Arc<SyncObject>, within: Option<u64>) -> EvalResult {
+        let guard = match within {
+            None => GuardCell::acquire(&lock, GuardMode::Exclusive),
+            Some(n) => GuardCell::acquire_until(&lock, GuardMode::Exclusive, clock::deadline_after(n)),
+        };
+        guard.map(Value::Guard).map_err(panic)
+    }
+
+    /// `Atomic.new(v)`, `Mutex.new(v)`, `RwLock.new(v)` and `AsyncMutex.new(v)`.
     pub(crate) fn sync_prim_namespace_call(&mut self, namespace: &str, name: &str, args: Vec<Value>) -> EvalResult {
         match (namespace, name, args.as_slice()) {
             ("Atomic", "new", [v]) => AtomicCell::new(v)
                 .map(|c| Value::Sync(Arc::new(SyncObject::Atomic(c))))
                 .map_err(panic),
-            ("Mutex" | "RwLock", "new", [v]) => {
-                let kind = if namespace == "Mutex" { LockKind::Mutex } else { LockKind::RwLock };
+            ("Mutex" | "RwLock" | "AsyncMutex", "new", [v]) => {
+                let kind = match namespace {
+                    "Mutex" => LockKind::Mutex,
+                    "RwLock" => LockKind::RwLock,
+                    _ => LockKind::AsyncMutex,
+                };
                 let cell = LockCell::new(kind, v, self.declared_functions).map_err(|e| {
                     panic(e.replace("cannot be sent to another task", &format!("cannot be kept in a `{namespace}`")))
                 })?;
                 let object = match kind {
                     LockKind::Mutex  => SyncObject::Mutex(cell),
                     LockKind::RwLock => SyncObject::RwLock(cell),
+                    LockKind::AsyncMutex => SyncObject::AsyncMutex(cell),
                 };
                 Ok(Value::Sync(Arc::new(object)))
             }
@@ -100,7 +115,7 @@ impl<'ast> Interpreter<'ast> {
                 Err(panic(format!("`{namespace}.new` takes an int count, got {}", other.type_name())))
             }
             ("Semaphore" | "Barrier", "new", _) => Err(panic(format!("`{namespace}.new` takes one argument, the count"))),
-            ("Atomic" | "Mutex" | "RwLock", "new", _) => Err(panic(format!("`{namespace}.new` takes one argument"))),
+            ("Atomic" | "Mutex" | "RwLock" | "AsyncMutex", "new", _) => Err(panic(format!("`{namespace}.new` takes one argument"))),
             _ => Err(panic(format!("'{namespace}' has no member '{name}'"))),
         }
     }
@@ -111,6 +126,7 @@ impl<'ast> Interpreter<'ast> {
             SyncObject::Atomic(cell) => atomic_method(cell, name, args),
             SyncObject::Mutex(_)  => lock_method(obj, LockKind::Mutex, name, args),
             SyncObject::RwLock(_) => lock_method(obj, LockKind::RwLock, name, args),
+            SyncObject::AsyncMutex(_) => lock_method(obj, LockKind::AsyncMutex, name, args),
             SyncObject::Channel(cell) => channel_method(cell, self.declared_functions, name, args),
             SyncObject::Condvar(cell) => condvar_method(cell, self.declared_functions, name, args),
             SyncObject::Semaphore(cell) => semaphore_method(cell, name, args),
@@ -245,18 +261,65 @@ fn channel_method(cell: &ChannelCell, declared_functions: usize, name: &str, arg
     }
 }
 
-/// `m.lock()`, `rw.read()` and `rw.write()`: take the lock, and give the guard.
+/// How a lock call takes the lock.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Take {
+    /// `lock`, `read`, `write`: wait for as long as it takes.
+    Wait,
+    /// `try_lock`, `try_read`, `try_write`: never wait.
+    Try,
+    /// `lock_timeout(d)`, `read_timeout(d)`, `write_timeout(d)`: wait for at most `d`.
+    Within,
+}
+
+/// `m.lock()`, `rw.read()` and `rw.write()` take the lock and give the guard. `try_*` and `*_timeout`
+/// (AS5e part 2) give a guard too, one that was not taken (`GuardCell::is_untaken`) when the lock could
+/// not be had at once, or in time: the `using` that binds it runs no body.
 fn lock_method(obj: &Arc<SyncObject>, kind: LockKind, name: &str, args: &[Value]) -> EvalResult {
-    let mode = match (kind, name) {
-        (LockKind::Mutex, "lock")   => GuardMode::Exclusive,
-        (LockKind::RwLock, "read")  => GuardMode::Read,
-        (LockKind::RwLock, "write") => GuardMode::Write,
+    // The lock of an `AsyncMutex` is a task: it takes the lock when it is awaited.
+    if kind == LockKind::AsyncMutex && matches!(name, "lock" | "lock_timeout") {
+        return async_lock_task(obj, name, args);
+    }
+    let (mode, take) = match (kind, name) {
+        (LockKind::Mutex, "lock")          => (GuardMode::Exclusive, Take::Wait),
+        (LockKind::Mutex, "try_lock")      => (GuardMode::Exclusive, Take::Try),
+        (LockKind::Mutex, "lock_timeout")  => (GuardMode::Exclusive, Take::Within),
+        (LockKind::AsyncMutex, "try_lock") => (GuardMode::Exclusive, Take::Try),
+        (LockKind::RwLock, "read")          => (GuardMode::Read, Take::Wait),
+        (LockKind::RwLock, "try_read")      => (GuardMode::Read, Take::Try),
+        (LockKind::RwLock, "read_timeout")  => (GuardMode::Read, Take::Within),
+        (LockKind::RwLock, "write")         => (GuardMode::Write, Take::Wait),
+        (LockKind::RwLock, "try_write")     => (GuardMode::Write, Take::Try),
+        (LockKind::RwLock, "write_timeout") => (GuardMode::Write, Take::Within),
         _ => return Err(panic(format!("no method '{name}' on {}", kind.name()))),
     };
-    if !args.is_empty() {
-        return Err(panic(format!("`{name}` takes no arguments")));
+    match (take, args) {
+        (Take::Wait, []) => GuardCell::acquire(obj, mode).map(Value::Guard).map_err(panic),
+        (Take::Try, []) => Ok(Value::Guard(GuardCell::try_acquire(obj, mode))),
+        (Take::Within, [Value::Duration(n)]) => {
+            GuardCell::acquire_until(obj, mode, clock::deadline_after(*n)).map(Value::Guard).map_err(panic)
+        }
+        (Take::Within, [other]) => {
+            Err(panic(format!("`{name}` takes a Duration, got {}", other.type_name())))
+        }
+        (Take::Within, _) => Err(panic(format!("`{name}` takes one argument, the Duration to wait"))),
+        (_, _) => Err(panic(format!("`{name}` takes no arguments"))),
     }
-    GuardCell::acquire(obj, mode).map(Value::Guard).map_err(panic)
+}
+
+/// `m.lock()` and `m.lock_timeout(d)` of an `AsyncMutex`: a cold task that takes the lock when it is awaited.
+fn async_lock_task(obj: &Arc<SyncObject>, name: &str, args: &[Value]) -> EvalResult {
+    let within = match (name, args) {
+        ("lock", []) => None,
+        ("lock", _) => return Err(panic("`lock` takes no arguments".to_string())),
+        ("lock_timeout", [Value::Duration(n)]) => Some(*n),
+        ("lock_timeout", [other]) => {
+            return Err(panic(format!("`lock_timeout` takes a Duration, got {}", other.type_name())));
+        }
+        _ => return Err(panic("`lock_timeout` takes one argument, the Duration to wait".to_string())),
+    };
+    let task = TaskState::Lock { lock: Arc::clone(obj), within };
+    Ok(Value::Task(std::rc::Rc::new(std::cell::RefCell::new(task))))
 }
 
 fn atomic_method(cell: &AtomicCell, name: &str, args: &[Value]) -> EvalResult {

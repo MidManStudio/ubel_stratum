@@ -25,6 +25,7 @@
 use std::cell::RefCell;
 use std::sync::atomic::{AtomicI64, AtomicU64, AtomicUsize, Ordering};
 use std::sync::Mutex;
+use std::time::Instant;
 
 use super::park;
 use super::send::{self, Sent};
@@ -41,6 +42,11 @@ thread_local! {
 
 fn this_thread() -> u64 {
     TOKEN.with(|t| *t)
+}
+
+/// Has the time of a wait with a deadline run out? A wait with none never does.
+fn expired(deadline: Option<Instant>) -> bool {
+    deadline.is_some_and(|at| Instant::now() >= at)
 }
 
 /// What a guard holds the lock for.
@@ -66,6 +72,8 @@ impl GuardMode {
 pub enum LockKind {
     Mutex,
     RwLock,
+    /// `AsyncMutex<T>` (AS5e part 2): a `Mutex` whose lock is awaited.
+    AsyncMutex,
 }
 
 impl LockKind {
@@ -73,6 +81,7 @@ impl LockKind {
         match self {
             LockKind::Mutex  => "Mutex",
             LockKind::RwLock => "RwLock",
+            LockKind::AsyncMutex => "AsyncMutex",
         }
     }
 }
@@ -133,6 +142,15 @@ impl LockCell {
     /// Take the lock in `mode`, waiting through the executor while it is taken. A thread that holds it
     /// in a way that makes the wait endless gets an error instead.
     pub fn acquire(&self, mode: GuardMode) -> Result<(), String> {
+        self.acquire_until(mode, None).map(|_| ())
+    }
+
+    /// `acquire` that gives up at `deadline` (AS5e part 2): `Ok(true)` when the lock was taken and
+    /// `Ok(false)` when the time ran out first. The lock is looked at once more at the deadline, so a
+    /// lock that is free is taken even when the deadline is already past. A thread that holds the lock
+    /// in a way that makes the wait endless gets the same error as `acquire`: the wait could only end
+    /// at the deadline with nothing gained. `None` waits for good.
+    pub fn acquire_until(&self, mode: GuardMode, deadline: Option<Instant>) -> Result<bool, String> {
         let me = this_thread();
         let name = self.kind.name();
         match mode {
@@ -148,19 +166,30 @@ impl LockCell {
                             .to_string(),
                     );
                 }
-                if mode == GuardMode::Write {
+                let writes = mode == GuardMode::Write;
+                if writes {
                     self.writers_waiting.fetch_add(1, Ordering::SeqCst);
                 }
                 loop {
-                    if self.state.compare_exchange(0, if mode == GuardMode::Write { -1 } else { 1 }, Ordering::SeqCst, Ordering::SeqCst).is_ok() {
+                    if self.state.compare_exchange(0, if writes { -1 } else { 1 }, Ordering::SeqCst, Ordering::SeqCst).is_ok() {
                         self.owner.store(me, Ordering::SeqCst);
-                        if mode == GuardMode::Write {
+                        if writes {
                             self.writers_waiting.fetch_sub(1, Ordering::SeqCst);
                         }
-                        return Ok(());
+                        return Ok(true);
+                    }
+                    if expired(deadline) {
+                        if writes {
+                            // Readers were held back for this writer: they may go in now.
+                            self.writers_waiting.fetch_sub(1, Ordering::SeqCst);
+                            if self.waiters.load(Ordering::SeqCst) > 0 {
+                                park::wake();
+                            }
+                        }
+                        return Ok(false);
                     }
                     self.waiters.fetch_add(1, Ordering::SeqCst);
-                    park::park_until(&|| self.state.load(Ordering::SeqCst) == 0);
+                    self.park(deadline, &|| self.state.load(Ordering::SeqCst) == 0);
                     self.waiters.fetch_sub(1, Ordering::SeqCst);
                 }
             }
@@ -180,14 +209,59 @@ impl LockCell {
                     {
                         let me_addr = self.address();
                         READS.with(|r| r.borrow_mut().push(me_addr));
-                        return Ok(());
+                        return Ok(true);
+                    }
+                    if expired(deadline) {
+                        return Ok(false);
                     }
                     self.waiters.fetch_add(1, Ordering::SeqCst);
-                    park::park_until(&|| {
+                    self.park(deadline, &|| {
                         self.state.load(Ordering::SeqCst) >= 0
                             && (already || self.writers_waiting.load(Ordering::SeqCst) == 0)
                     });
                     self.waiters.fetch_sub(1, Ordering::SeqCst);
+                }
+            }
+        }
+    }
+
+    /// Wait through the executor until `ready` holds, or until `deadline` when there is one.
+    fn park(&self, deadline: Option<Instant>, ready: &dyn Fn() -> bool) {
+        match deadline {
+            None => park::park_until(ready),
+            Some(at) => {
+                park::park_until_deadline(ready, at);
+            }
+        }
+    }
+
+    /// Take the lock in `mode` only if it can be taken now (AS5e part 2). `false` when it cannot, and
+    /// that includes a thread that holds it itself: nothing waits here, so nothing could hang, and
+    /// the answer is the same one any other thread would get.
+    pub fn try_acquire(&self, mode: GuardMode) -> bool {
+        match mode {
+            GuardMode::Exclusive | GuardMode::Write => {
+                let taken = self
+                    .state
+                    .compare_exchange(0, if mode == GuardMode::Write { -1 } else { 1 }, Ordering::SeqCst, Ordering::SeqCst)
+                    .is_ok();
+                if taken {
+                    self.owner.store(this_thread(), Ordering::SeqCst);
+                }
+                taken
+            }
+            GuardMode::Read => {
+                let already = self.holds_read();
+                loop {
+                    let s = self.state.load(Ordering::SeqCst);
+                    if s < 0 || (self.writers_waiting.load(Ordering::SeqCst) != 0 && !already) {
+                        return false;
+                    }
+                    if self.state.compare_exchange(s, s + 1, Ordering::SeqCst, Ordering::SeqCst).is_ok() {
+                        let me_addr = self.address();
+                        READS.with(|r| r.borrow_mut().push(me_addr));
+                        return true;
+                    }
                 }
             }
         }
@@ -445,5 +519,234 @@ mod tests {
         }
         for h in handles { h.join().unwrap(); }
         assert_eq!(as_int(l.load()), 1200);
+    }
+
+    // ── AS5e part 2: try_acquire and acquire_until ──────────────────────────────────────────────
+
+    #[test]
+    fn try_acquire_takes_a_free_lock_and_refuses_a_held_one_without_waiting() {
+        let l = mutex(0);
+        assert!(l.try_acquire(GuardMode::Exclusive));
+        assert!(!l.try_acquire(GuardMode::Exclusive), "this thread holds it: nothing to wait for, so no");
+        l.release(GuardMode::Exclusive);
+        assert!(l.try_acquire(GuardMode::Exclusive), "and it is free again once let go");
+        l.release(GuardMode::Exclusive);
+    }
+
+    #[test]
+    fn try_acquire_on_a_rwlock_shares_reads_and_keeps_a_writer_out() {
+        let l = rwlock(0);
+        assert!(l.try_acquire(GuardMode::Read));
+        assert!(l.try_acquire(GuardMode::Read), "readers share");
+        assert!(!l.try_acquire(GuardMode::Write), "a writer needs the readers gone");
+        l.release(GuardMode::Read);
+        l.release(GuardMode::Read);
+        assert!(l.try_acquire(GuardMode::Write));
+        assert!(!l.try_acquire(GuardMode::Read), "no reader while a writer holds it");
+        assert!(!l.try_acquire(GuardMode::Write), "and no second writer");
+        l.release(GuardMode::Write);
+        assert!(l.try_acquire(GuardMode::Read), "a reader gets in once the writer is gone");
+        l.release(GuardMode::Read);
+    }
+
+    #[test]
+    fn try_read_is_refused_while_a_writer_waits_unless_this_thread_already_reads() {
+        let l = rwlock(0);
+        let exec: Arc<dyn Executor> = Arc::new(DefaultExecutor::new());
+        park::attach(exec.clone());
+        l.acquire(GuardMode::Read).unwrap();
+        let (w, e2) = (Arc::clone(&l), exec.clone());
+        let writer = thread::spawn(move || {
+            park::attach(e2);
+            w.acquire(GuardMode::Write).unwrap();
+            w.release(GuardMode::Write);
+            park::detach();
+        });
+        thread::sleep(Duration::from_millis(80));
+        assert!(l.try_acquire(GuardMode::Read), "a thread that already reads may read again");
+        l.release(GuardMode::Read);
+        let other = Arc::clone(&l);
+        let refused = thread::spawn(move || {
+            let got = other.try_acquire(GuardMode::Read);
+            if got {
+                other.release(GuardMode::Read);
+            }
+            !got
+        });
+        assert!(refused.join().unwrap(), "a thread that does not is kept out so the writer is not starved");
+        l.release(GuardMode::Read);
+        writer.join().unwrap();
+        park::detach();
+    }
+
+    #[test]
+    fn a_timed_acquire_of_a_free_lock_succeeds_even_when_the_deadline_is_past() {
+        let l = mutex(0);
+        assert_eq!(l.acquire_until(GuardMode::Exclusive, Some(Instant::now())), Ok(true));
+        l.release(GuardMode::Exclusive);
+        let rw = rwlock(0);
+        assert_eq!(rw.acquire_until(GuardMode::Write, Some(Instant::now())), Ok(true));
+        rw.release(GuardMode::Write);
+        assert_eq!(rw.acquire_until(GuardMode::Read, Some(Instant::now())), Ok(true));
+        rw.release(GuardMode::Read);
+    }
+
+    #[test]
+    fn a_timed_acquire_of_a_held_lock_waits_that_long_gives_up_and_leaves_the_lock_usable() {
+        let l = mutex(0);
+        let exec: Arc<dyn Executor> = Arc::new(DefaultExecutor::new());
+        park::attach(exec.clone());
+        let (ready_tx, ready_rx) = std::sync::mpsc::channel::<()>();
+        let (done_tx, done_rx) = std::sync::mpsc::channel::<()>();
+        let (h, e2) = (Arc::clone(&l), exec.clone());
+        let holder = thread::spawn(move || {
+            park::attach(e2);
+            h.acquire(GuardMode::Exclusive).unwrap();
+            ready_tx.send(()).unwrap();
+            done_rx.recv().unwrap();
+            h.release(GuardMode::Exclusive);
+            park::detach();
+        });
+        ready_rx.recv().unwrap();
+        let start = Instant::now();
+        let got = l.acquire_until(GuardMode::Exclusive, Some(start + Duration::from_millis(50))).unwrap();
+        assert!(!got, "the holder never lets go in time");
+        assert!(start.elapsed() >= Duration::from_millis(50), "it waited as long as asked");
+        assert_eq!(l.waiters.load(Ordering::SeqCst), 0, "a waiter that gave up is no longer counted");
+        done_tx.send(()).unwrap();
+        holder.join().unwrap();
+        l.acquire(GuardMode::Exclusive).expect("and the lock works after a timeout");
+        l.release(GuardMode::Exclusive);
+        park::detach();
+    }
+
+    #[test]
+    fn a_timed_acquire_takes_the_lock_when_it_is_let_go_in_time() {
+        let l = mutex(0);
+        let exec: Arc<dyn Executor> = Arc::new(DefaultExecutor::new());
+        park::attach(exec.clone());
+        let (ready_tx, ready_rx) = std::sync::mpsc::channel::<()>();
+        let (h, e2) = (Arc::clone(&l), exec.clone());
+        let holder = thread::spawn(move || {
+            park::attach(e2);
+            h.acquire(GuardMode::Exclusive).unwrap();
+            ready_tx.send(()).unwrap();
+            thread::sleep(Duration::from_millis(40));
+            h.release(GuardMode::Exclusive);
+            park::detach();
+        });
+        ready_rx.recv().unwrap();
+        let start = Instant::now();
+        let got = l.acquire_until(GuardMode::Exclusive, Some(start + Duration::from_secs(30))).unwrap();
+        let waited = start.elapsed();
+        holder.join().unwrap();
+        assert!(got, "the lock was let go long before the deadline");
+        assert!(waited < Duration::from_secs(10), "and the wait ended at the release, not at the deadline");
+        l.release(GuardMode::Exclusive);
+        park::detach();
+    }
+
+    #[test]
+    fn a_writer_that_times_out_stops_holding_readers_back() {
+        // Readers wait behind a waiting writer. When the writer gives up they may go in, without any
+        // other wake to rouse them.
+        let l = rwlock(0);
+        let exec: Arc<dyn Executor> = Arc::new(DefaultExecutor::new());
+        park::attach(exec.clone());
+        l.acquire(GuardMode::Read).unwrap();
+        let (w, e2) = (Arc::clone(&l), exec.clone());
+        let writer = thread::spawn(move || {
+            park::attach(e2);
+            let got = w.acquire_until(GuardMode::Write, Some(Instant::now() + Duration::from_millis(150))).unwrap();
+            park::detach();
+            got
+        });
+        thread::sleep(Duration::from_millis(40));
+        let in_now = Arc::new(AtomicBool::new(false));
+        let (r, e3, flag) = (Arc::clone(&l), exec.clone(), Arc::clone(&in_now));
+        let reader = thread::spawn(move || {
+            park::attach(e3);
+            r.acquire(GuardMode::Read).unwrap();
+            flag.store(true, Ordering::SeqCst);
+            r.release(GuardMode::Read);
+            park::detach();
+        });
+        thread::sleep(Duration::from_millis(40));
+        assert!(!in_now.load(Ordering::SeqCst), "a reader is held back while a writer waits");
+        assert!(!writer.join().unwrap(), "the writer times out: the main thread still reads");
+        assert_eq!(l.writers_waiting.load(Ordering::SeqCst), 0, "a writer that gave up no longer counts");
+        for _ in 0..500 {
+            if in_now.load(Ordering::SeqCst) {
+                break;
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+        assert!(in_now.load(Ordering::SeqCst), "the reader got in once the writer gave up");
+        l.release(GuardMode::Read);
+        reader.join().unwrap();
+        park::detach();
+    }
+
+    #[test]
+    fn a_timed_acquire_by_the_holder_is_the_same_error_as_a_plain_one() {
+        let l = mutex(0);
+        l.acquire(GuardMode::Exclusive).unwrap();
+        let err = l.acquire_until(GuardMode::Exclusive, Some(Instant::now() + Duration::from_secs(5))).unwrap_err();
+        assert!(err.contains("already locked by this task"), "{err}");
+        l.release(GuardMode::Exclusive);
+
+        let rw = rwlock(0);
+        rw.acquire(GuardMode::Read).unwrap();
+        let err = rw.acquire_until(GuardMode::Write, Some(Instant::now() + Duration::from_secs(5))).unwrap_err();
+        assert!(err.contains("already read-locked by this task"), "{err}");
+        rw.release(GuardMode::Read);
+        rw.acquire(GuardMode::Write).unwrap();
+        let err = rw.acquire_until(GuardMode::Read, Some(Instant::now() + Duration::from_secs(5))).unwrap_err();
+        assert!(err.contains("already write-locked by this task"), "{err}");
+        rw.release(GuardMode::Write);
+    }
+
+    #[test]
+    fn a_timed_read_of_a_lock_that_a_writer_holds_gives_up_at_the_deadline() {
+        let l = rwlock(0);
+        let exec: Arc<dyn Executor> = Arc::new(DefaultExecutor::new());
+        park::attach(exec.clone());
+        let (ready_tx, ready_rx) = std::sync::mpsc::channel::<()>();
+        let (done_tx, done_rx) = std::sync::mpsc::channel::<()>();
+        let (h, e2) = (Arc::clone(&l), exec.clone());
+        let writer = thread::spawn(move || {
+            park::attach(e2);
+            h.acquire(GuardMode::Write).unwrap();
+            ready_tx.send(()).unwrap();
+            done_rx.recv().unwrap();
+            h.release(GuardMode::Write);
+            park::detach();
+        });
+        ready_rx.recv().unwrap();
+        let start = Instant::now();
+        let got = l.acquire_until(GuardMode::Read, Some(start + Duration::from_millis(50))).unwrap();
+        assert!(!got, "the writer never lets go in time");
+        assert!(start.elapsed() >= Duration::from_millis(50), "it waited as long as asked");
+        assert_eq!(l.waiters.load(Ordering::SeqCst), 0, "a reader that gave up is no longer counted");
+        done_tx.send(()).unwrap();
+        writer.join().unwrap();
+        l.acquire(GuardMode::Read).expect("and a read works after the timeout");
+        l.release(GuardMode::Read);
+        park::detach();
+    }
+
+    #[test]
+    fn a_lock_taken_with_try_acquire_is_owned_so_the_same_thread_cannot_wait_for_it() {
+        let l = mutex(0);
+        assert!(l.try_acquire(GuardMode::Exclusive));
+        let err = l.acquire(GuardMode::Exclusive).unwrap_err();
+        assert!(err.contains("already locked by this task"), "{err}");
+        l.release(GuardMode::Exclusive);
+
+        let rw = rwlock(0);
+        assert!(rw.try_acquire(GuardMode::Write));
+        let err = rw.acquire(GuardMode::Read).unwrap_err();
+        assert!(err.contains("already write-locked by this task"), "{err}");
+        rw.release(GuardMode::Write);
     }
 }

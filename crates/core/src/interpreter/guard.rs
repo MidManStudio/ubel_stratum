@@ -28,6 +28,7 @@ use std::cell::RefCell;
 use std::fmt;
 use std::rc::Rc;
 use std::sync::Arc;
+use std::time::Instant;
 
 use super::condvar::CondvarCell;
 use super::lock::{GuardMode, LockCell, LockKind};
@@ -37,6 +38,8 @@ use super::value::Value;
 pub struct GuardCell {
     lock: Arc<SyncObject>,
     mode: GuardMode,
+    /// False for the guard of a `try_*` or `*_timeout` call that did not get the lock.
+    taken: bool,
     /// The private copy, or `None` once the guard has ended.
     contents: RefCell<Option<Value>>,
 }
@@ -52,8 +55,42 @@ impl GuardCell {
     pub fn acquire(lock: &Arc<SyncObject>, mode: GuardMode) -> Result<Rc<GuardCell>, String> {
         let cell = lock.lock_cell().expect("only a Mutex or a RwLock gives a guard");
         cell.acquire(mode)?;
-        let copy = cell.load();
-        Ok(Rc::new(GuardCell { lock: Arc::clone(lock), mode, contents: RefCell::new(Some(copy)) }))
+        Ok(Self::taken(lock, mode))
+    }
+
+    /// `m.try_lock()`, `rw.try_read()` and `rw.try_write()` (AS5e part 2): the guard of the lock when it
+    /// could be taken at once, and a guard that was not taken (`is_untaken`) when it could not.
+    /// Nothing waits.
+    pub fn try_acquire(lock: &Arc<SyncObject>, mode: GuardMode) -> Rc<GuardCell> {
+        let cell = lock.lock_cell().expect("only a Mutex or a RwLock gives a guard");
+        if cell.try_acquire(mode) { Self::taken(lock, mode) } else { Self::untaken(lock, mode) }
+    }
+
+    /// `m.lock_timeout(d)`, `rw.read_timeout(d)` and `rw.write_timeout(d)` (AS5e part 2): the guard
+    /// when the lock was taken before `deadline`, a guard that was not taken when the time ran out
+    /// first. A thread that holds the lock in a way that makes the wait endless gets the error of
+    /// `acquire`.
+    pub fn acquire_until(lock: &Arc<SyncObject>, mode: GuardMode, deadline: Instant) -> Result<Rc<GuardCell>, String> {
+        let cell = lock.lock_cell().expect("only a Mutex or a RwLock gives a guard");
+        Ok(if cell.acquire_until(mode, Some(deadline))? { Self::taken(lock, mode) } else { Self::untaken(lock, mode) })
+    }
+
+    /// The guard of a lock that this thread has just taken: a private copy of what it holds.
+    fn taken(lock: &Arc<SyncObject>, mode: GuardMode) -> Rc<GuardCell> {
+        let copy = lock.lock_cell().expect("only a Mutex or a RwLock gives a guard").load();
+        Rc::new(GuardCell { lock: Arc::clone(lock), mode, taken: true, contents: RefCell::new(Some(copy)) })
+    }
+
+    /// The guard of a lock that could not be taken. It holds nothing, ends at once, and a `using`
+    /// that binds it runs no body.
+    fn untaken(lock: &Arc<SyncObject>, mode: GuardMode) -> Rc<GuardCell> {
+        Rc::new(GuardCell { lock: Arc::clone(lock), mode, taken: false, contents: RefCell::new(None) })
+    }
+
+    /// Was this guard made by a `try_*` or `*_timeout` call that did not get the lock? A `using` that
+    /// binds one skips its body.
+    pub fn is_untaken(&self) -> bool {
+        !self.taken
     }
 
     fn lock_cell(&self) -> &LockCell {
@@ -68,6 +105,7 @@ impl GuardCell {
     pub fn type_name(&self) -> &'static str {
         match (self.lock_cell().kind(), self.mode) {
             (LockKind::Mutex, _)             => "MutexGuard",
+            (LockKind::AsyncMutex, _)        => "AsyncMutexGuard",
             (LockKind::RwLock, GuardMode::Read) => "RwLockReadGuard",
             (LockKind::RwLock, _)            => "RwLockWriteGuard",
         }
@@ -513,4 +551,42 @@ mod tests {
         assert!(GuardCell::acquire(&rw, GuardMode::Write).is_ok(), "no reader is left");
     }
 
+    // ── AS5e part 2: guards that were not taken, and the guard of an AsyncMutex ────────────────
+
+    fn async_mutex(v: Value) -> Arc<SyncObject> {
+        Arc::new(SyncObject::AsyncMutex(LockCell::new(LockKind::AsyncMutex, &v, 0).unwrap()))
+    }
+
+    #[test]
+    fn the_guard_of_an_async_mutex_names_itself() {
+        let l = async_mutex(Value::Int(1));
+        let g = GuardCell::acquire(&l, GuardMode::Exclusive).unwrap();
+        assert_eq!(g.type_name(), "AsyncMutexGuard");
+        assert!(!g.is_untaken());
+    }
+
+    #[test]
+    fn a_try_acquire_of_a_held_lock_gives_a_guard_that_was_not_taken_and_that_holds_nothing() {
+        let l = mutex(Value::Int(1));
+        let held = GuardCell::acquire(&l, GuardMode::Exclusive).unwrap();
+        let none = GuardCell::try_acquire(&l, GuardMode::Exclusive);
+        assert!(none.is_untaken());
+        assert!(none.snapshot().is_err(), "there is nothing in a guard that was not taken");
+        // Letting such a guard go must not let go of the lock that somebody else holds.
+        drop(none);
+        assert!(GuardCell::try_acquire(&l, GuardMode::Exclusive).is_untaken(), "the lock is still held");
+        drop(held);
+        let got = GuardCell::try_acquire(&l, GuardMode::Exclusive);
+        assert!(!got.is_untaken(), "and free once its holder lets go");
+    }
+
+    #[test]
+    fn a_timed_acquire_of_a_free_lock_gives_a_taken_guard_and_keeps_the_lock_held() {
+        let l = mutex(Value::Int(1));
+        let g = GuardCell::acquire_until(&l, GuardMode::Exclusive, Instant::now()).unwrap();
+        assert!(!g.is_untaken());
+        assert!(GuardCell::try_acquire(&l, GuardMode::Exclusive).is_untaken(), "the timed guard holds the lock");
+        drop(g);
+        assert!(!GuardCell::try_acquire(&l, GuardMode::Exclusive).is_untaken());
+    }
 }
