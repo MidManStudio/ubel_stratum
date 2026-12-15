@@ -1,0 +1,20 @@
+// Not supported yet: a struct-typed field in a struct literal in a LOW function. The inner value would be
+// another slot of this frame, and the outer one may be given back to the caller (D32, S1).
+// expect-refusal: a struct-typed field in a struct literal in `@tier(low)`
+struct In {
+    a: int
+}
+
+struct Out {
+    i: In
+}
+
+@tier(low)
+fn run(a: int) int {
+    let o = Out { i = In { a = a } }
+    return o.i.a
+}
+
+fn main() void {
+    println(run(1))
+}

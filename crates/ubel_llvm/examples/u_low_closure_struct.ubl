@@ -1,0 +1,22 @@
+// Not supported yet: a closure that gives a struct back, in a LOW function. A LOW function gives a struct back
+// through a slot its caller provides (D32, S1); a closure has no such slot.
+// expect-refusal: a closure that gives back a struct in `@tier(low)`
+struct V {
+    x: int
+}
+
+@tier(low)
+fn make(a: int) V {
+    return V { x = a }
+}
+
+@tier(low)
+fn run(a: int) int {
+    let f = fn(k: int) make(k)
+    let v = f(a)
+    return v.x
+}
+
+fn main() void {
+    println(run(1))
+}

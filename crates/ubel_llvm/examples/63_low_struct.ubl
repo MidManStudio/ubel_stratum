@@ -1,0 +1,99 @@
+// Struct values in LOW (D32, slice S1; provisional). A struct literal in a `@tier(low)` function is a slot in
+// that function's stack frame: nothing is allocated and nothing is freed. A struct value is still a pointer,
+// so field reads and writes are the same code as in HIGH and MID. A LOW function that gives a struct back
+// fills in an object its caller provides: a GC object when HIGH calls it, a slot of the caller's frame when
+// LOW does. The meaning is still the interpreter's (reference) meaning: `@copy` and the move rules come
+// with S2, so nothing here uses a value after it was passed on or bound to another name.
+struct V {
+    x: int
+    y: int
+}
+
+struct Tag {
+    id: int
+    label: string
+}
+
+@tier(low) {
+    fn add(a: V, b: V) V {
+        return V { x = a.x + b.x, y = a.y + b.y }
+    }
+
+    fn scale(v: V, k: int) V {
+        let r = V { x = v.x * k, y = v.y * k }
+        return r
+    }
+
+    fn dot(a: V, b: V) int {
+        return a.x * b.x + a.y * b.y
+    }
+
+    // A literal inside a loop reuses one slot of the frame, so the stack does not grow.
+    fn steps(n: int) V {
+        let mut sx = 0
+        let mut sy = 0
+        for i in 0 .. n {
+            let s = V { x = i, y = i * 2 }
+            sx += s.x
+            sy += s.y
+        }
+        return V { x = sx, y = sy }
+    }
+
+    // Recursion: every call gives its result back through a slot of its caller's frame.
+    fn chain(n: int) V {
+        if n == 0 {
+            return V { x = 0, y = 1 }
+        }
+        let prev = chain(n - 1)
+        return add(prev, V { x = 1, y = n })
+    }
+
+    // Writing a field of a parameter changes the caller's object, as in the interpreter.
+    fn bump(v: V) {
+        v.x += 1
+    }
+
+    fn tag(id: int, label: string) Tag {
+        return Tag { id = id, label = label }
+    }
+
+    fn pick(flag: bool, a: V, b: V) V {
+        if flag {
+            return a
+        }
+        return b
+    }
+
+    // LOW calling LOW: the results land in slots of this frame.
+    fn driver(n: int) int {
+        let a = V { x = 3, y = 4 }
+        let b = scale(a, 2)
+        let c = add(a, b)
+        let d = chain(n)
+        let s = steps(n)
+        return dot(c, d) + s.x
+    }
+}
+
+fn main() void {
+    let a = V { x = 1, y = 2 }
+    let b = V { x = 10, y = 20 }
+    let c = add(a, b)
+    println($"add: {c.x} {c.y}")
+    let d = scale(c, 3)
+    println($"scale: {d.x} {d.y}")
+    println("dot:", dot(a, b))
+    let s = steps(5)
+    println($"steps: {s.x} {s.y}")
+    let ch = chain(6)
+    println($"chain: {ch.x} {ch.y}")
+    bump(a)
+    println($"bump: {a.x} {a.y}")
+    let t = tag(7, "seven".to_upper())
+    let u = "filler".to_upper()
+    println($"tag: {t.id} {t.label} {u}")
+    let p = pick(true, a, b)
+    println($"pick: {p.x} {p.y}")
+    println("driver:", driver(4))
+}

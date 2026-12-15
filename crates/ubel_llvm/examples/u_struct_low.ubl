@@ -1,16 +1,17 @@
-// Not supported yet: a struct literal in a LOW function. How LOW allocates is undecided
-// (`Unique.new` passes sema but the interpreter cannot read a field through it).
-// expect-refusal: @tier(low)
+// Not supported yet: assigning a struct value in a LOW function. A LOW struct lives in the stack frame of
+// the function that made it (D32, S1); a copy or a move into another place comes with the move rules (S2).
+// expect-refusal: assigning a struct value in `@tier(low)`
 struct P {
     x: int
 }
 
 @tier(low)
-fn make(a: int) int {
-    let p = P { x = a }
+fn run(a: int) int {
+    let mut p = P { x = a }
+    p = P { x = a + 1 }
     return p.x
 }
 
 fn main() void {
-    println(make(1))
+    println(run(1))
 }

@@ -17,7 +17,8 @@
 //!   field assignment (also compound and nested), and passing/returning them. A struct
 //!   value is a pointer, like the interpreter's reference semantics: `let b = a` aliases.
 //!   A literal allocates from the GC heap in a HIGH function and from the innermost open
-//!   arena inside `with arena`; anywhere else (MID outside an arena, LOW) it is refused.
+//!   arena inside `with arena`; in a LOW function it is a slot in that function's stack
+//!   frame (D32, S1: nothing is allocated); MID outside an arena is refused.
 //!   A reference to a struct (`&x`, a `&L T` field, parameter or result, with or without a
 //!   `[lifetime L]` on the function or struct) is the same pointer as the struct value: the
 //!   lifetime is checked by sema and erased here.
@@ -304,6 +305,17 @@ struct Sig {
     handle_ret: Option<String>,
 }
 
+impl Sig {
+    /// The struct a LOW function written in Ubel gives back (D32, S1). Its caller provides the object as a hidden
+    /// first parameter: the callee's frame is gone when it returns, so it cannot hand out a pointer into it.
+    fn sret(&self) -> Option<usize> {
+        match self.ret {
+            Ty::Struct(sid) if self.tier == TierAnnotation::Low && self.ext.is_none() => Some(sid),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Clone)]
 struct Local {
     slot: String,
@@ -487,6 +499,9 @@ struct Emitter<'a> {
     discovered: BTreeSet<String>,
     /// The function being emitted allocated, or called one that allocates, with no arena of its own open.
     cur_needs: bool,
+    /// The struct a LOW function gives back, while its body is emitted (D32, S1): the object is a hidden first
+    /// parameter, `%sret`, provided by the caller, because the callee's own stack frame is gone when it returns.
+    sret: Option<usize>,
 }
 
 /// Emit the program. Which MID functions take the hidden arena is found by emitting until the set stops growing: the
@@ -588,6 +603,7 @@ impl<'a> Emitter<'a> {
             needs,
             discovered: BTreeSet::new(),
             cur_needs: false,
+            sret: None,
             ctx,
             sigs: HashMap::new(),
             structs: Vec::new(),
@@ -1661,10 +1677,14 @@ impl<'a> Emitter<'a> {
         self.ret = sig.ret;
         self.cur_tier = f.tier;
         self.cur_needs = false;
+        self.sret = sig.sret();
 
         let mut header_params = Vec::new();
         if self.needs.contains(f.name) {
             header_params.push("ptr %arena.in".to_string());
+        }
+        if self.sret.is_some() {
+            header_params.push("ptr %sret".to_string());
         }
         for (i, p) in f.params.iter().enumerate() {
             if let ParamKind::Named { name, mutable, .. } = p.kind {
@@ -1826,7 +1846,19 @@ impl<'a> Emitter<'a> {
             }
             (Some(val), want) if want != Ty::Void && val.ty == want => {
                 self.destroy_arenas_from(0);
-                self.term(&format!("ret {} {}", want.ir(), val.v));
+                if let Some(sid) = self.sret {
+                    // A LOW function giving back a struct: the value is copied into the object the caller
+                    // provided (the source may be a slot of this frame) and that object is the result.
+                    let sname = self.structs[sid].name.clone();
+                    self.sized.insert(sid);
+                    let size = self.fresh();
+                    self.inst(&format!("{size} = call i64 @ubel_sz.{sname}()"));
+                    self.declare_intrinsic("declare void @llvm.memmove.p0.p0.i64(ptr, ptr, i64, i1 immarg)".to_string());
+                    self.inst(&format!("call void @llvm.memmove.p0.p0.i64(ptr %sret, ptr {}, i64 {size}, i1 false)", val.v));
+                    self.term("ret ptr %sret");
+                } else {
+                    self.term(&format!("ret {} {}", want.ir(), val.v));
+                }
                 Ok(())
             }
             _ => Err(CompileError::at(span, "the returned value does not match the function's return type")),
@@ -2354,6 +2386,12 @@ impl<'a> Emitter<'a> {
                     _ => return unsupported(target.span, "assignment to anything but a local variable, a struct field or a list element"),
                 };
                 let rhs = self.expr_as(value, pty)?;
+                if self.cur_tier == TierAnnotation::Low && matches!(pty, Ty::Struct(_)) {
+                    return unsupported(
+                        value.span,
+                        "assigning a struct value in `@tier(low)` (a LOW struct lives in the stack frame of the function that made it, and a copy or a move into another place comes with the move rules)",
+                    );
+                }
                 if matches!(target.kind, ExprKind::Index { .. }) && self.sema_tags_arena_string(value) {
                     return unsupported(value.span, "storing a value that lives in an arena into a list (the list could outlive the arena)");
                 }
@@ -2465,8 +2503,8 @@ impl<'a> Emitter<'a> {
     ///
     /// * inside `with arena`: bump allocation from the innermost open arena (MID);
     /// * in a HIGH function: the GC heap, with a pointer mask from the target's layout;
-    /// * in a MID function outside any arena, and in LOW: refused, because the language does
-    ///   not say yet where those allocate (MEMORY_MODEL.md, open decision 3).
+    /// * in a LOW function: a slot in the function's stack frame (D32, S1), see `frame_object`;
+    /// * in a MID function outside any arena: the caller's arena (the hidden parameter), or refused in a closure.
     fn struct_lit(&mut self, e: &Expr, path: &[&str], inits: &[FieldInit]) -> R<Val> {
         let name = match path {
             [n] => *n,
@@ -2479,8 +2517,10 @@ impl<'a> Emitter<'a> {
             }
             None => return unsupported(e.span, format!("struct literals of `{name}` (only plain structs declared in this file)")),
         };
-        let arena = self.alloc_site(e.span, "a struct literal")?;
-        if self.structs[sid].fields.iter().any(|f| f.ty.is_ptr()) {
+        // In LOW the object is a slot in this function's stack frame (D32, S1) and nothing is allocated.
+        let low = self.cur_tier == TierAnnotation::Low;
+        let arena = if low { None } else { self.alloc_site(e.span, "a struct literal")? };
+        if !low && self.structs[sid].fields.iter().any(|f| f.ty.is_ptr()) {
             self.mark_scan(&arena);
         }
 
@@ -2488,6 +2528,12 @@ impl<'a> Emitter<'a> {
         let mut vals: Vec<Option<Val>> = vec![None; n];
         for init in inits {
             let (idx, fty) = self.field_index(sid, init.name, init.span)?;
+            if low && matches!(fty, Ty::Struct(_)) {
+                return unsupported(
+                    init.span,
+                    "a struct-typed field in a struct literal in `@tier(low)` (a LOW struct lives in the stack frame of the function that made it; a nested value comes with the move rules)",
+                );
+            }
             if vals[idx].is_some() {
                 return Err(CompileError::at(init.span, format!("the field `{}` is given twice", init.name)));
             }
@@ -2503,6 +2549,20 @@ impl<'a> Emitter<'a> {
         }
 
         let sname = self.structs[sid].name.clone();
+        let p = if low { self.frame_object(sid) } else { self.heap_object(sid, arena) };
+        for (i, v) in vals.into_iter().enumerate() {
+            let v = v.expect("checked above");
+            let g = self.fresh();
+            self.inst(&format!("{g} = getelementptr inbounds %struct.{sname}, ptr {p}, i32 0, i32 {i}"));
+            self.inst(&format!("store {} {}, ptr {g}", v.ty.ir(), v.v));
+        }
+        Ok(Val { v: p, ty: Ty::Struct(sid) })
+    }
+
+    /// The object of a struct written in a HIGH or MID function: bump allocation from `arena`, or the GC heap with
+    /// the struct's pointer mask. The size (and the mask) come from helpers the module defines for the struct.
+    fn heap_object(&mut self, sid: usize, arena: Option<String>) -> String {
+        let sname = self.structs[sid].name.clone();
         self.sized.insert(sid);
         let size = self.fresh();
         self.inst(&format!("{size} = call i64 @ubel_sz.{sname}()"));
@@ -2514,14 +2574,32 @@ impl<'a> Emitter<'a> {
         } else {
             "0".to_string()
         };
-        let p = self.alloc_obj(arena, &size, &mask, &sname);
-        for (i, v) in vals.into_iter().enumerate() {
-            let v = v.expect("checked above");
-            let g = self.fresh();
-            self.inst(&format!("{g} = getelementptr inbounds %struct.{sname}, ptr {p}, i32 0, i32 {i}"));
-            self.inst(&format!("store {} {}, ptr {g}", v.ty.ir(), v.v));
+        self.alloc_obj(arena, &size, &mask, &sname)
+    }
+
+    /// The object of a struct written in a LOW function (D32, S1): a slot in this function's stack frame. The
+    /// `alloca` goes in the entry block (so a literal in a loop reuses one slot and the stack does not grow), the
+    /// value is the pointer to it, and a struct value stays a pointer exactly as in HIGH and MID, so field reads
+    /// and writes are the same code. The pointers it holds to GC objects (strings) are found by the stack scan.
+    fn frame_object(&mut self, sid: usize) -> String {
+        self.tmp += 1;
+        let name = format!("%lowobj.{}", self.tmp);
+        let sname = self.structs[sid].name.clone();
+        let _ = writeln!(self.allocas, "  {name} = alloca %struct.{sname}, align 16");
+        name
+    }
+
+    /// The object a call to a LOW function that gives back a struct fills in (see `Sig::sret`): a frame slot when
+    /// the caller is LOW too, otherwise an object from the caller's own allocation site, as for a struct literal.
+    fn result_object(&mut self, sid: usize, span: Span) -> R<String> {
+        if self.cur_tier == TierAnnotation::Low {
+            return Ok(self.frame_object(sid));
         }
-        Ok(Val { v: p, ty: Ty::Struct(sid) })
+        let arena = self.alloc_site(span, "a struct that a LOW function gives back")?;
+        if self.structs[sid].fields.iter().any(|f| f.ty.is_ptr()) {
+            self.mark_scan(&arena);
+        }
+        Ok(self.heap_object(sid, arena))
     }
 
     /// The arena of this function's caller, for a MID function with no arena of its own open (stage 1 of D10): the
@@ -4100,6 +4178,10 @@ impl<'a> Emitter<'a> {
             self.mark_scan(&Some(arena.clone()));
             ops.insert(0, format!("ptr {arena}"));
         }
+        if let Some(sid) = sig.sret() {
+            let dest = self.result_object(sid, e.span)?;
+            ops.insert(0, format!("ptr {dest}"));
+        }
         let callee_sym = match &sig.ext {
             Some(symbol) => symbol.clone(),
             None => format!("ubel_{name}"),
@@ -4430,6 +4512,7 @@ impl<'a> Emitter<'a> {
         let saved_arenas = std::mem::take(&mut self.arenas);
         let (saved_tmp, saved_lbl, saved_term, saved_ret) = (self.tmp, self.lbl, self.terminated, self.ret);
         let (saved_infer, saved_seen) = (self.ret_infer, self.ret_seen);
+        let saved_sret = self.sret.take();
         let saved_prologue = std::mem::take(&mut self.prologue);
         self.enclosing.push(saved_scopes.clone());
         self.captures.push(Vec::new());
@@ -4462,7 +4545,14 @@ impl<'a> Emitter<'a> {
         self.ret = saved_ret;
         self.ret_infer = saved_infer;
         self.ret_seen = saved_seen;
+        self.sret = saved_sret;
         let header = lowered?;
+        if self.cur_tier == TierAnnotation::Low && matches!(ret, Ty::Struct(_)) {
+            return unsupported(
+                e.span,
+                "a closure that gives back a struct in `@tier(low)` (a LOW struct lives in the stack frame of the function that made it, and a closure has no slot from its caller to give it back in)",
+            );
+        }
         let fnty = self.fn_ty(ptys.clone(), ret);
 
         let n = self.lam_n;

@@ -1,0 +1,121 @@
+# The LOW ownership model (D32)
+
+Status: **DECIDED by the owner on 2026-12-15 (chat 16), all of it provisional.** Slice S1 is built; S2 to S6 are not.
+This page is the design of roadmap item B3 (docs/LLVM_ROADMAP.md): how LOW makes, holds and frees values. It follows
+the owner's choices, one question at a time, and lists the small decisions made along the way so they can be
+overruled. Where this page and an older note disagree, this page is newer.
+
+## 1. The decisions
+
+| # | Question | Owner's answer | Not chosen |
+|---|----------|----------------|------------|
+| D32.1 | What is a struct in LOW? | **The Rust model.** A plain struct is a value on the stack (copied or moved, nothing to free). Only `Unique<T>` goes on the heap: malloc, freed at scope end, a move transfers it. | A heap pointer like HIGH and MID, freed at scope end. A Zig-style explicit allocator. |
+| D32.2 | When does a LOW struct copy instead of move? | **Opt-in.** A struct moves by default. `@copy` on its declaration makes it copy. `@copy` is rejected on a struct that holds a `Unique` (two owners would mean a double free). | Automatic copying of plain data (recommended second). Everything moves, nothing copies. |
+| D32.3 | How is a `Unique<T>` freed? | **Automatically at scope end**, like Rust's drop. Every exit path (end of block, `return`, `break`, `continue`) frees the live owners and skips the ones that were moved out. | An explicit `p.free()` with sema rejecting leaks. |
+| D32.4 | May a `Unique<T>` block hold pointers into the GC heap? | **Hybrid.** The block is scanned by the collector only when `T` holds a GC reference (using `T`'s pointer mask). A block of pure data is not scanned and pays nothing. | Closed world, no GC references inside a `Unique` (this was recommended). Every block scanned. |
+| D32.5 | How does LOW read or move the whole value out of a `Unique<T>`? | **Both spellings.** `*p` / `deref p` and the methods `p.get()`, `p.take()`, `p.set(v)`. | Only one of the two. Fields and methods only. |
+
+The build order the owner chose: **S1 with these docs in one delivery** (this page is part of it).
+
+### Small decisions made while designing (for the owner to overrule)
+
+* A GC object (a HIGH or MID struct field, a list element) may not hold a `Unique`: the collector has no finalizers, so
+  nothing could free the block. Not yet enforced (nothing builds a `Unique` natively yet).
+* HIGH and MID may borrow a `Unique` but not take one by value, so every drop runs in LOW code. Not yet enforced.
+* A value moved on only some paths gets a one-byte drop flag. An explicit `drop(p)` frees early.
+* Nothing is freed on a panic: `ubel_panic` exits the process, there is no unwinding.
+* The attribute is spelled `@copy`. It already parses: sema and the interpreter accept it as an ignored attribute.
+* `Unique<List<int>>` stays legal in sema (MEMORY_MODEL.md section 9, open decision 5), but LOW cannot make that list
+  (TIER-009), so it can only arrive as a parameter until LOW has a list of its own.
+
+## 2. What was checked in chat 16 (real runs of `ubel check`, `ubel run`, `ubel build`)
+
+* `Unique.new(P { x = 1, y = 2 })` in a LOW function: sema accepts it and the interpreter reads and writes fields through
+  it (`p.x`, `p.y = 5`) and through a `&mut Unique<P>` parameter. **The older note that the interpreter panics on a
+  field read through a `Unique` is stale.**
+* `*q` on a `Unique<int>` is rejected by sema (`TYPE-114`: `*` needs a `&T`). So today the whole value inside a `Unique`
+  cannot be read or moved out. D32.5 is the fix; it is a change in `type_infer.rs` and the interpreter (shared core).
+* A use after a move of a `let`-bound `Unique` passed to a function is caught (`MOVE-001`). Move checking covers
+  `let`-bound locals only: not parameters, values that come back from a call, or fields.
+* A plain `let b = a` on a LOW struct is accepted by sema and the interpreter aliases (`b.x = 9` changes `a.x`). D32.2
+  needs the move checker extended to plain struct locals and parameters (S2).
+* `@copy` on a struct parses and is ignored by sema, the interpreter and the emitter.
+* The emitter refused every LOW allocation before S1; a struct is "a pointer to an object" in every tier (`Ty::Struct`).
+* Recorded in earlier chats and not measured again: a LOW call costs 0 to 0.4 ns; LOW malloc/free ran from about parity
+  to 1.7x slower than the GC heap when little data stays live, and 1.4x to 2.4x faster with a 6.4 MB live set.
+
+## 3. Slice S1 (built): struct values on the stack, emitter only
+
+A struct value stays **a pointer to an object**, as in HIGH and MID, so field reads and writes are the same code. What
+changes is where the object lives.
+
+* **A struct literal in a LOW function** is a slot in that function's stack frame: an `alloca %struct.Name, align 16` in
+  the **entry block** (so a literal in a loop reuses one slot and the stack does not grow). Nothing is allocated and the
+  GC is not involved. Pointers the struct holds to GC objects (strings) are found by the collector's stack scan.
+* **A LOW function that gives a struct back** takes the object as a hidden first parameter, `ptr %sret`, provided by its
+  caller. `return v` copies the struct (`llvm.memmove`, the size from the struct's `@ubel_sz.Name` helper) into it and
+  returns it. The callee's own frame is gone when it returns, so it cannot hand out a pointer into it.
+* **The caller provides the object** according to its own tier: a GC object with the struct's pointer mask when HIGH
+  calls (so a string field is traced), the caller's arena when MID calls, a slot of its own frame when LOW calls.
+  Functions that are not LOW, and LOW functions that give back anything else, are emitted exactly as before.
+* **Arguments** are passed as the pointer, as for every struct: a callee that writes a field of its parameter changes the
+  caller's object, which is what the interpreter does.
+
+### What S1 refuses, and why
+
+Each refusal closes a way for a pointer into a frame slot to outlive that slot, or to be seen after the slot is reused by
+the next iteration of a loop. All three say "not supported yet" and name the move rules as the reason.
+
+| Refused | Why |
+|---------|-----|
+| Assigning a struct value in a LOW function (`p = q`, `o.f = q`, `xs[i] = q`) | The destination would hold a pointer to a slot that a loop reuses. A copy or a move into the destination is what the move rules (S2) define. |
+| A struct-typed field in a LOW struct literal | The inner value would be another slot of this frame, and the outer one may be copied out to the caller with a shallow copy. |
+| A LOW closure that gives back a struct | A closure has no slot from its caller to give it back in. |
+
+Still refused as before: a LOW enum literal, a string built with `+`, a list, `push`, a capturing closure, `Unique.new`.
+
+### Known differences from the interpreter until S2
+
+* A LOW function that gives back a struct gives back a **copy** natively, the interpreter gives back the same object.
+  Observable from HIGH: after `let c = same(a)` with `fn same(a: V) V { return a }`, writing `c.x = 9` leaves `a.x` alone
+  natively and changes it in the interpreter. Under D32.2 `return a` moves `a`, so the difference is a use of a moved
+  value; S2 makes sema say so for LOW callers. HIGH callers are not move-checked, so S2 also has to decide what a HIGH
+  caller may do with a struct it passed to a LOW function by value (open question, see section 5).
+* `63_low_struct.ubl` uses `bump(a)` (a LOW function writing a field of its parameter) and `pick` (returning a parameter).
+  Both show S1's reference behaviour and will change with S2; the example avoids reading a value after it was passed on.
+* Nested struct values in LOW are the second refusal above: a struct that contains another struct by value is not
+  available in LOW until the move rules say how it is copied.
+
+### Why it is believed safe (the three facts it rests on)
+
+1. A pointer to a frame slot never outlives the function that owns the slot: a return copies into the caller's object.
+2. Nothing stores a frame pointer anywhere that outlives the iteration or the call: struct assignment, struct-typed
+   fields, list pushes (refused in LOW), capturing closures (refused in LOW) and closure results are all refused.
+3. LOW calls only LOW (TIER-005), so a frame pointer is only ever seen by LOW code, except through the copy in `%sret`.
+
+If C could call back into Ubel, or another thread could run Ubel code while a LOW function holds frame pointers, fact 3
+would need to be looked at again (the same assumption D31 makes; slice 5 of the FFI plan is where it could break).
+
+## 4. The plan (each step one tarball and one patch, applied before the next)
+
+| Step | What | Touches |
+|------|------|---------|
+| S1 | LOW struct values on the stack, result slots, the three refusals, this page | emitter only (`crates/ubel_llvm`), docs. **Built.** |
+| S2 | `@copy` read by sema; move checking for plain LOW struct locals, parameters and results (closing the `let b = a` gap); the interpreter copies `@copy` structs in LOW code; lifts the first two refusals where the rules allow | **shared core** (sema `move_check`, interpreter): ask the owner first |
+| S3 | `Unique.new`, malloc, automatic drop at scope end for a pure-data `T`, `*p`, `get`, `take`, `set` | emitter, plus core for `*` on a `Unique` and for the interpreter |
+| S4 | Drop code for a struct that holds a `Unique` (recursive drop; a long chain can overflow the stack as in Rust) | emitter |
+| S5 | Scanned blocks for a `T` that holds GC references: an intrusive registry (the global-root array is append-only and has no remove) | runtime, emitter |
+| S6 | The LOW binary-trees benchmark (manual track). Needs optionals as struct fields in the emitter, a known limit | emitter |
+
+## 5. Open questions
+
+* What may a HIGH caller do with a struct it passes to a LOW function by value (move it, copy it, nothing enforced)?
+* Nested value structs in LOW (an inline layout, or a second slot with a deep copy): needed to lift the second refusal.
+* A LOW list and a LOW string type (a byte buffer owned by a `Unique`): where `s.to_cstr()` of FFI slice 2b-2 would land.
+* How a LOW function reaches a struct field that is a `Unique` when only `&` is passed.
+
+## 6. Not verified
+
+AArch64; macOS, Windows, wasm32; clang newer than 20; `-O3` and `-Os` sweeps; the whole suite in GC stress mode (only the
+new example and the new tests run under `UBEL_GC_STRESS`); the formatter, the LSP and the editor grammars (nothing in
+the syntax changed in S1, `@copy` is not yet known to them).
