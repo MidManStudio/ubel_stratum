@@ -1,0 +1,14 @@
+// tests/fixtures/err_copy_string_field.ubl
+// A struct marked `@copy` is copied instead of moved (D32.2), which is only sound when every field is itself Copy,
+// as in Rust. A `string` is not Copy (Rust's `String` is not), so this is MOVE-002 on the field `label`.
+
+@copy
+struct Tag {
+    id: int
+    label: string
+}
+
+fn main() void {
+    let t = Tag { id = 1, label = "a" }
+    println(t.id)
+}

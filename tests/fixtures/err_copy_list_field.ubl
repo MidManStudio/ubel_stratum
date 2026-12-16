@@ -1,0 +1,13 @@
+// tests/fixtures/err_copy_list_field.ubl
+// A list is not Copy: a `@copy` struct holding one would share the list between its copies. MOVE-002 on `items`;
+// the field of numbers next to it is fine and is not reported.
+
+@copy
+struct Bag {
+    count: int
+    items: List<int>
+}
+
+fn main() void {
+    println(1)
+}

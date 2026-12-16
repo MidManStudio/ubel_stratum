@@ -1,0 +1,22 @@
+// tests/fixtures/ok_copy_struct.ubl
+// What a `@copy` struct may hold (D32.2): numbers, bool, char, other `@copy` structs, tuples, arrays and optionals of
+// those. `@copy` changes nothing yet for a struct used outside a LOW function (S2 adds the move and copy rules).
+
+@copy
+struct P {
+    x: int
+    y: int
+}
+
+@copy
+struct Seg {
+    a: P
+    b: P
+    live: bool
+    tag: char
+}
+
+fn main() void {
+    let s = Seg { a = P { x = 1, y = 2 }, b = P { x = 3, y = 4 }, live = true, tag = 'q' }
+    println(s.a.x + s.b.y)
+}
