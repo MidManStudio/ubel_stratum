@@ -30,12 +30,22 @@ pub enum MoveError {
         /// Where the later, invalid use happens.
         used_span: Span,
     },
+    /// A struct marked `@copy` has a field whose type is not Copy (D32.2, `sema/copy_check.rs`). `@copy` makes the
+    /// struct copy instead of move, which is only sound when every field is Copy, as in Rust.
+    CopyFieldNotCopy {
+        struct_name: String,
+        field:       String,
+        /// Why the field's type is not Copy, in words.
+        reason:      String,
+        field_span:  Span,
+    },
 }
 
 impl MoveError {
     pub fn span(&self) -> Span {
         match self {
             MoveError::UseAfterMove { used_span, .. } => *used_span,
+            MoveError::CopyFieldNotCopy { field_span, .. } => *field_span,
         }
     }
 
@@ -43,6 +53,8 @@ impl MoveError {
         match self {
             MoveError::UseAfterMove { place, .. } =>
                 format!("use of `{}` after it was already moved", place),
+            MoveError::CopyFieldNotCopy { struct_name, field, reason, .. } =>
+                format!("`@copy` struct `{}` has field `{}` that is not Copy: {}", struct_name, field, reason),
         }
     }
 
@@ -53,7 +65,14 @@ impl MoveError {
                     "`{}` is `Unique<T>` -- move-only, not `Copy`. Borrow it instead \
                      (`&{}`/`&mut {}`) if the earlier use didn't need to consume it, \
                      or reassign a fresh value to `{}` before this point",
-                    place, place, place, place
+                     place, place, place, place
+                )),
+            MoveError::CopyFieldNotCopy { struct_name, .. } =>
+                Some(format!(
+                    "a `@copy` struct may only hold Copy fields, as in Rust: numbers, `bool`, `char`, shared \
+                     references (`&T`), `Ptr<T>` and other `@copy` structs. Remove `@copy` from `{}` (it then \
+                     moves instead of copying) or change the field's type",
+                    struct_name
                 )),
         }
     }
@@ -72,6 +91,7 @@ impl crate::error_management::render::Diagnosable for MoveError {
     fn code(&self) -> &'static str {
         match self {
             MoveError::UseAfterMove { .. } => "MOVE-001",
+            MoveError::CopyFieldNotCopy { .. } => "MOVE-002",
         }
     }
     fn span(&self) -> Span { self.span() }
@@ -82,6 +102,7 @@ impl crate::error_management::render::Diagnosable for MoveError {
         match self {
             MoveError::UseAfterMove { moved_span, .. } =>
                 vec![(*moved_span, "value moved here".to_string())],
+            MoveError::CopyFieldNotCopy { .. } => Vec::new(),
         }
     }
 }

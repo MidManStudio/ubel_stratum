@@ -59,6 +59,7 @@ written. `TIER-002`, `TIER-003` and `TIER-007` are retired and their numbers are
 | [LIFETIME-005](./ownership.md#lifetime-005) | OutlivesConstraintViolated |
 | [LIFETIME-006](./ownership.md#lifetime-006) | NonLocalBoundaryValue |
 | [MOVE-001](./ownership.md#move-001) | UseAfterMove |
+| [MOVE-002](./ownership.md#move-002) | CopyFieldNotCopy |
 | [NAME-001](./name.md#name-001) | UndefinedName |
 | [NAME-002](./name.md#name-002) | DuplicateDefinition |
 | [NAME-003](./name.md#name-003) | UnresolvedImport |

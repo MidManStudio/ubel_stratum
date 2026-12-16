@@ -83,6 +83,39 @@ fn main() void {
 
 **Fix:** Borrow instead of moving (`&a` / `&mut a`), or assign a fresh value before the second use.
 
+### MOVE-002
+
+**CopyFieldNotCopy** - `` `@copy` struct `Struct` has field `field` that is not Copy: reason ``
+
+A struct marked `@copy` is copied instead of moved when it is bound to another name, passed by value or given back (D32.2). That is only sound when every field is itself Copy, so, as in Rust, a `@copy` struct may hold numbers, `bool`, `char`, shared references (`&T`), `Ptr<T>`, other `@copy` structs, and tuples, arrays and optionals of those. It may not hold a `string`, a list or another collection, a `Unique`, `Shared` or `SyncShared`, an enum, a closure, a `&mut` reference, or a struct that is not itself `@copy`. One error is reported for each such field. A struct without `@copy` is not looked at: it moves.
+
+<!-- ubel-test: error MOVE-002 -->
+```ubel
+@copy
+struct Tag {
+    id: int
+    label: string
+}
+
+fn main() void {
+    let t = Tag { id = 1, label = "a" }
+    println(t.id)
+}
+```
+
+```text
+>>> error[MOVE-002]: `@copy` struct `Tag` has field `label` that is not Copy: `string` is not Copy (as Rust's `String`)
+  --> 4:5
+    |
+  4 |     label: string
+    |     ^^^^^^^^^^^^^
+  ~> help: a `@copy` struct may only hold Copy fields, as in Rust: numbers, `bool`, `char`, shared references (`&T`), `Ptr<T>` and other `@copy` structs. Remove `@copy` from `Tag` (it then moves instead of copying) or change the field's type
+  <~
+<<<
+```
+
+**Fix:** Remove `@copy` (the struct then moves), mark the field's struct `@copy` too, or change the field's type.
+
 ## Lifetimes
 
 ### LIFETIME-001

@@ -45,6 +45,7 @@ pub mod type_infer;
 pub mod tier_check;
 pub mod borrow_check;
 pub mod move_check;
+pub mod copy_check;
 pub mod outlives_check;
 
 #[cfg(test)]
@@ -113,6 +114,16 @@ pub fn analyse<'ast>(
             place: violation.place,
             moved_span: violation.moved_span,
             used_span: violation.used_span,
+        });
+    }
+
+    // -- Pass 6b: a `@copy` struct may hold only Copy fields (D32.2, S2a) --
+    for violation in copy_check::check_program(program) {
+        errors.add_move_error(MoveError::CopyFieldNotCopy {
+            struct_name: violation.struct_name,
+            field:       violation.field,
+            reason:      violation.reason,
+            field_span:  violation.field_span,
         });
     }
     if errors.has_errors() {

@@ -305,6 +305,7 @@ separate, documented follow-up, not silently dropped.
 | Code | Variant |
 |---|---|
 | MOVE-001 | UseAfterMove |
+| MOVE-002 | CopyFieldNotCopy |
 
 New family, not folded into `BORROW-0xx` even though both live under
 LOW-tier's umbrella — aliasing (loans) and consuming (moves) are
@@ -491,6 +492,7 @@ larger effort, not started.
 
 **MOVE-0xx**
 - `MOVE-001` `UseAfterMove` — *Error*. "use of `place` after it was already moved" — MEMORY_MODEL.md §9, `sema/move_check.rs`. Fires when a `Unique<T>`-typed local's bare (non-`&`/`&mut`) use is forward-reachable, over the same point-level CFG walk `BORROW-001` uses, from an *earlier* bare use of the same local, with no reinitialization (`facts::place_defined_at`) in between. May-analysis, same direction `BORROW-001` already takes: reachable on *some* path is enough, not every path. Reachability deliberately allows a move point to reach itself — the mechanism that catches a value consumed on every loop iteration without ever being reinitialized (see `err_move_in_loop_combined.ubl`); when that's what fired, `moved_span` and `used_span` point at the same line, correctly. Secondary span points at the earlier consuming use ("value moved here"). Suggestion: borrow instead of moving if the earlier use didn't need to consume the value, or reassign a fresh value before this point. Scope, today: only `let`-bound locals are tracked — a move-tracked local is identified *syntactically* (an explicit `Unique<...>` annotation, or an initializer that's directly a `Unique.new(...)` call), not via real type inference, so a `Unique<T>` value arriving more indirectly (returned from another function, round-tripped through a field) isn't tracked at all yet; a `Unique<T>`-typed function *parameter* isn't tracked either, only locals bound via `let`; a method-call receiver (`a.method()`) is conservatively treated as a move of `a`, matching the fact that `resolve_receiver` doesn't strip a `Unique` wrapper for dispatch yet either (`MEMORY_MODEL.md` §9's own open question) — each of these is real, separate, documented follow-up, not silently dropped.
+- `MOVE-002` `CopyFieldNotCopy` - *Error*. "`@copy` struct `S` has field `f` that is not Copy: why" - docs/LOW_DESIGN.md (D32.2), `sema/copy_check.rs`. Fires once for each field of a struct marked `@copy` whose type is not Copy by Rust's rule (numbers, `bool`, `char`, shared references, `Ptr<T>`, other `@copy` structs, and tuples, arrays and optionals of those are Copy). A struct without `@copy` is not looked at.
 
 **LIFETIME-0xx**
 - `LIFETIME-001` `UndeclaredLifetime`: *Error*. "undeclared lifetime `name`", from `sema/lifetime_check.rs`. Fires for a name used in a `where X outlives Y` clause, or written as `&name T`/`ref name T` anywhere inside a function's own param/return types or an `edge struct`'s own field types, that isn't one of the names that same declaration's `[lifetime ...]` list actually declares. Suggestion: add `lifetime name` to the declaration, or use a name it already declares.

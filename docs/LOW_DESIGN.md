@@ -107,6 +107,23 @@ would need to be looked at again (the same assumption D31 makes; slice 5 of the 
 | S5 | Scanned blocks for a `T` that holds GC references: an intrusive registry (the global-root array is append-only and has no remove) | runtime, emitter |
 | S6 | The LOW binary-trees benchmark (manual track). Needs optionals as struct fields in the emitter, a known limit | emitter |
 
+### S2a (built, chat 16): `@copy` is checked
+
+Decided by the owner on the way into S2 (all provisional): when HIGH or MID passes a struct by value into a LOW function, a
+`@copy` struct is copied at the boundary and any other struct is aliased (moved, the caller's later use is not checked); what
+a `@copy` struct may contain is Rust's rule for Copy; and the move checker will recognise a struct value by its inferred
+type (S2b), not by syntax as it does for `Unique` today.
+
+S2a is the first step and changes nothing for a program without `@copy`. A new pass, `sema/copy_check.rs`, reports `MOVE-002`
+(`CopyFieldNotCopy`) once for each field of a `@copy` struct whose type is not Copy. Allowed: numbers, `bool`, `char`, shared
+references (`&T`), `Ptr<T>`, other `@copy` structs, and tuples, arrays and optionals of those. Refused: `string`, lists and the
+other collections, `Unique`, `Shared`, `SyncShared`, enums, closures and function values, `&mut`, slices, tasks, a struct that is
+not itself `@copy`, and a name the pass cannot see to be Copy (a generic parameter, an alias). Small decisions, for the owner to
+overrule: a `string` is refused because Rust's `String` is not Copy (the interpreter shares strings, so allowing them would be
+harmless); an enum is refused until enums get a marker; `Ptr<T>` is allowed because a raw pointer is Copy in Rust; `Handle<T>` is
+not allowed because nothing says it is Copy; only top-level structs are looked at, `@copy` on anything but a struct is ignored
+like any other attribute, and the check needs no inferred types (it reads the declarations).
+
 ## 5. Open questions
 
 * What may a HIGH caller do with a struct it passes to a LOW function by value (move it, copy it, nothing enforced)?
