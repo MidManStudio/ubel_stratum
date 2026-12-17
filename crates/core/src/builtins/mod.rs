@@ -177,7 +177,7 @@ pub fn namespace_member_names(namespace: &str) -> &'static [&'static str] {
         "Barrier"     => &["new"],
         "Duration"    => &["secs", "millis", "micros", "nanos", "zero"],
         "Instant"     => &["now"],
-        "Task"        => &["spawn"],
+        "Task"        => &["spawn", "scope", "cancelled"],
         _ => &[],
     }
     }

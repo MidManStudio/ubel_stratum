@@ -61,7 +61,8 @@ impl<'a> InferCtx<'a> {
             // sharing it needs only what it holds to be `Send`.
             SemaType::Sync { kind, args } => {
                 // A guard belongs to the thread that took the lock: it is neither `Send` nor `Sync`.
-                if kind.is_guard() { Some(false) } else { self.marker_all("Send", &args) }
+                // A scope (AS6) belongs to the block that opened it, and is not shared either.
+                if kind.is_guard() || kind == SyncKind::Scope { Some(false) } else { self.marker_all("Send", &args) }
             }
             SemaType::Param(_) => {
                 let marker = self.marker_defs.get(name).copied();

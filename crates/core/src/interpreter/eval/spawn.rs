@@ -22,12 +22,13 @@ use crate::ast::literals::{IntSuffix, InterpolationPart, Literal};
 use crate::ast::root::{Item, Program};
 use crate::ast::visitor::{walk_expr, AstVisitor};
 use crate::builtins::global::io::{attach_capture_sink, detach_capture_sink, share_capture_sink};
+use crate::interpreter::cancel::{self, CancelToken};
 use crate::interpreter::park;
 use crate::interpreter::env::Environment;
 use crate::interpreter::executor::{DefaultExecutor, Executor, Lend};
-use crate::interpreter::pool::{Next, Outcome, PoolShared, SendFn, SendTask, TaskHook, TaskSlot};
+use crate::interpreter::pool::{Control, Next, Outcome, PoolShared, SendFn, SendTask, SlotRef, TaskHook, TaskSlot};
 use crate::interpreter::send::{self, Sent};
-use crate::interpreter::value::{EvalResult, FunctionId, Signal, TaskState, Value};
+use crate::interpreter::value::{EvalResult, FunctionId, ScopeData, Signal, TaskState, Value};
 
 use super::{FunctionBody, FunctionDef, Interpreter};
 
@@ -57,7 +58,7 @@ struct SpawnFinder {
 impl<'ast> AstVisitor<'ast> for SpawnFinder {
     fn visit_expr(&mut self, e: &'ast Expr<'ast>) {
         if let ExprKind::Field { target, field } = &e.kind {
-            if *field == "spawn" && matches!(target.kind, ExprKind::Ident("Task")) {
+            if matches!(*field, "spawn" | "scope") && matches!(target.kind, ExprKind::Ident("Task")) {
                 self.found = true;
             }
         }
@@ -153,6 +154,12 @@ impl<'ast> Interpreter<'ast> {
     /// `Task.spawn(task)`: hand a cold task to the workers. The task is the same value afterwards,
     /// now running, and is awaited or joined like any other.
     pub(crate) fn spawn_task(&mut self, task: Value) -> EvalResult {
+        self.spawn_task_in(task, None)
+    }
+
+    /// `Task.spawn(task)`, or `s.spawn(task)` for the scope `s` (AS6): a task of a scope is also
+    /// recorded in the scope, which waits for it at the end of its block, and is cancelled with it.
+    pub(crate) fn spawn_task_in(&mut self, task: Value, scope: Option<&ScopeData>) -> EvalResult {
         let Value::Task(cell) = &task else {
             return Err(Signal::Panic(format!("`Task.spawn` needs a task, found {}", task.type_name())));
         };
@@ -167,11 +174,114 @@ impl<'ast> Interpreter<'ast> {
             _ => return Err(Signal::Panic(
                 "a task can be spawned only once, and only before it is awaited".to_string())),
         };
-        let sendable = self.encode_task(func, receiver, args).map_err(Signal::Panic)?;
+        let mut sendable = self.encode_task(func, receiver, args).map_err(Signal::Panic)?;
+        if let Some(scope) = scope {
+            sendable.control = Control::in_scope(scope.token.clone());
+        }
         let slot = TaskSlot::new(sendable);
-        *cell.borrow_mut() = TaskState::Spawned(slot.clone());
+        if let Some(scope) = scope {
+            scope.slots.borrow_mut().push(slot.clone());
+        }
+        *cell.borrow_mut() = TaskState::Spawned(SlotRef::new(slot.clone()));
         pool.submit(slot);
         Ok(task)
+    }
+
+    /// `t.cancel()`: raise the flag of a task that is running. The task stops at its next `await`,
+    /// `Task.cancelled()` check or wait. A task that was already awaited has nothing to stop.
+    pub(crate) fn cancel_task(&mut self, task: &Value) -> EvalResult {
+        let Value::Task(cell) = task else {
+            return Err(Signal::Panic(format!("`cancel` needs a task, found {}", task.type_name())));
+        };
+        let state = cell.borrow();
+        match &*state {
+            TaskState::Spawned(slot) => {
+                slot.control().token.cancel();
+                Ok(Value::Void)
+            }
+            TaskState::Awaited => Ok(Value::Void),
+            _ => Err(Signal::Panic(
+                "`cancel` needs a task that was started with `Task.spawn` or in a scope".to_string())),
+        }
+    }
+
+    /// `t.capture()`: the same task, awaited so that a panic in it arrives as a failure that carries
+    /// the panic message. The task `t` counts as awaited.
+    pub(crate) fn capture_task(&mut self, task: Value) -> EvalResult {
+        let Value::Task(cell) = &task else {
+            return Err(Signal::Panic(format!("`capture` needs a task, found {}", task.type_name())));
+        };
+        let state = std::mem::replace(&mut *cell.borrow_mut(), TaskState::Awaited);
+        if matches!(state, TaskState::Awaited) {
+            return Err(Signal::Panic("a task can be awaited only once, and this one already was".to_string()));
+        }
+        let inner = Value::Task(std::rc::Rc::new(std::cell::RefCell::new(state)));
+        Ok(Value::Task(std::rc::Rc::new(std::cell::RefCell::new(TaskState::Captured(Box::new(inner))))))
+    }
+
+    /// `Task.scope()`: a scope whose tasks are cancelled when the task that opens it is.
+    pub(crate) fn new_scope(&mut self) -> Value {
+        Value::Scope(std::rc::Rc::new(ScopeData {
+            token: CancelToken::new(cancel::current()),
+            slots: std::cell::RefCell::new(Vec::new()),
+        }))
+    }
+
+    /// A method called on a scope: `s.spawn(task)` and `s.cancel()`.
+    pub(crate) fn scope_method(&mut self, scope: std::rc::Rc<ScopeData>, name: &str, args: Vec<Value>) -> EvalResult {
+        match (name, args.len()) {
+            ("spawn", 1) => {
+                let task = args.into_iter().next().unwrap_or(Value::Void);
+                self.spawn_task_in(task, Some(&scope))
+            }
+            ("cancel", 0) => {
+                scope.token.cancel();
+                Ok(Value::Void)
+            }
+            ("spawn", _) => Err(Signal::Panic("`spawn` takes one task".to_string())),
+            ("cancel", _) => Err(Signal::Panic("`cancel` takes no arguments".to_string())),
+            _ => Err(Signal::Panic(format!("a scope has no method '{name}'"))),
+        }
+    }
+
+    /// The end of a `Task.scope()` block: wait for every task spawned in the scope, whatever
+    /// happened to the task that opened it, and hand back what the block has to raise, if anything:
+    /// the failure or panic of a task that nobody awaited (the first by the order of the spawns). A
+    /// task that was cancelled, and a task whose outcome an `await` already took, raise nothing.
+    pub(crate) fn finish_scope(&mut self, scope: &ScopeData) -> Option<Signal> {
+        let _keep = cancel::suppress();
+        let mut raised: Option<Signal> = None;
+        let mut next = 0;
+        loop {
+            let slot = match scope.slots.borrow().get(next) {
+                Some(s) => s.clone(),
+                None    => break,
+            };
+            next += 1;
+            // A worker runs a child that no one has taken yet, as `join_slot` does.
+            if self.is_worker {
+                if let Some(task) = slot.claim() {
+                    let outcome = self.run_send_task(task);
+                    if let Some(pool) = self.pool.clone() {
+                        pool.finish(&slot, outcome);
+                    } else {
+                        slot.finish(outcome);
+                    }
+                }
+            }
+            let _ = park::park_until(&|| slot.is_done());
+            if let Some(outcome) = slot.try_take_outcome() {
+                let sig = match outcome {
+                    Outcome::Done(_) | Outcome::Cancelled => None,
+                    Outcome::Failed(sent) => Some(Signal::Fail(sent.decode().pop().unwrap_or(Value::Void))),
+                    Outcome::Panicked(msg) => Some(Signal::Panic(msg)),
+                };
+                if raised.is_none() {
+                    raised = sig;
+                }
+            }
+        }
+        raised
     }
 
     /// Wait for a spawned task, running it here if no worker has taken it yet.
@@ -189,7 +299,13 @@ impl<'ast> Interpreter<'ast> {
                     return Err(Signal::Panic(
                         "this task was spawned on worker threads that are no longer running".to_string()));
                 };
-                pool.executor().park_until(&|| slot.is_done());
+                match cancel::current_for_wait() {
+                    // The thread that runs `main` has no token and cannot be cancelled: its join
+                    // parks through the host every time, even when the task has already ended.
+                    None => pool.executor().park_until(&|| slot.is_done()),
+                    // A task that is cancelled while it waits stops waiting (AS6).
+                    Some(_) => park::park_until(&|| slot.is_done()).map_err(|_| Signal::Cancelled)?,
+                }
                 slot.take()
             }
         };
@@ -197,6 +313,7 @@ impl<'ast> Interpreter<'ast> {
             Outcome::Done(sent)    => Ok(sent.decode().pop().unwrap_or(Value::Void)),
             Outcome::Failed(sent)  => Err(Signal::Fail(sent.decode().pop().unwrap_or(Value::Void))),
             Outcome::Panicked(msg) => Err(Signal::Panic(msg)),
+            Outcome::Cancelled     => Err(Signal::Cancelled),
         }
     }
 
@@ -228,12 +345,17 @@ impl<'ast> Interpreter<'ast> {
             SendFn::Lambda { span, captured }
         };
         let sent = send::encode(&values, self.declared_functions)?;
-        Ok(SendTask { func: sfn, has_receiver, n_args, values: sent })
+        Ok(SendTask { func: sfn, has_receiver, n_args, values: sent, control: Control::detached() })
     }
 
     /// Run a task that was copied out of some interpreter, in this one.
     pub(crate) fn run_send_task(&mut self, task: SendTask) -> Outcome {
-        let SendTask { func, has_receiver, n_args, values } = task;
+        let SendTask { func, has_receiver, n_args, values, control } = task;
+        // A task that was cancelled before it started never runs.
+        if control.token.is_cancelled() {
+            return Outcome::Cancelled;
+        }
+        let _entered = cancel::enter(Some(control.token.clone()));
         let mut vals = values.decode();
         let captured = vals.split_off(has_receiver as usize + n_args);
         let args = vals.split_off(has_receiver as usize);
@@ -255,7 +377,7 @@ impl<'ast> Interpreter<'ast> {
         if temporary && self.functions.len() == id + 1 {
             self.functions.pop();
         }
-        match result {
+        let outcome = match result {
             Ok(v) | Err(Signal::Return(v)) => match send::encode(&[v], self.declared_functions) {
                 Ok(sent) => Outcome::Done(sent),
                 Err(msg) => Outcome::Panicked(format!("a task could not return its result: {msg}")),
@@ -265,9 +387,17 @@ impl<'ast> Interpreter<'ast> {
                 Err(msg) => Outcome::Panicked(format!("a task could not return its failure: {msg}")),
             },
             Err(Signal::Panic(msg))  => Outcome::Panicked(msg),
+            Err(Signal::Cancelled)   => Outcome::Cancelled,
             Err(Signal::Break(_))    => Outcome::Panicked("break outside loop".to_string()),
             Err(Signal::Continue)    => Outcome::Panicked("continue outside loop".to_string()),
+        };
+        // A task of a scope that fails or panics cancels the scope: the tasks beside it stop.
+        if matches!(outcome, Outcome::Failed(_) | Outcome::Panicked(_)) {
+            if let Some(scope) = &control.scope {
+                scope.cancel();
+            }
         }
+        outcome
     }
 
     /// A function entry for an `async { }` block that was sent here, closed over the module scope

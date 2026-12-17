@@ -1328,6 +1328,24 @@ fn eval_call_with_receiver<'ast>(
                 Err(_)     => Err(Signal::Panic("`Task.spawn` takes one task".into())),
             };
         }
+        // `Task.scope()` opens a scope and `Task.cancelled()` asks whether the running task was
+        // cancelled (AS6).
+        if canon_name == "Task" && method_name == "scope" {
+            let args = eval_args(interp, raw_args)?;
+            return if args.is_empty() {
+                Ok(interp.new_scope())
+            } else {
+                Err(Signal::Panic("`Task.scope` takes no arguments".into()))
+            };
+        }
+        if canon_name == "Task" && method_name == "cancelled" {
+            let args = eval_args(interp, raw_args)?;
+            return if args.is_empty() {
+                Ok(Value::Bool(crate::interpreter::cancel::current_is_cancelled()))
+            } else {
+                Err(Signal::Panic("`Task.cancelled` takes no arguments".into()))
+            };
+        }
         // `SyncShared.new/load/store/update` copy values into and out of a thread-safe cell, which
         // needs the interpreter (AS4c).
         if canon_name == "SyncShared" {
@@ -1429,6 +1447,17 @@ pub(crate) fn dispatch_method<'ast>(
     // runs here, one that has is waited for.
     if method_name == "join" && args.is_empty() && matches!(receiver, Value::Task(_)) {
         return interp.await_task(receiver);
+    }
+    // `s.spawn(task)` and `s.cancel()` on a scope, `t.cancel()` and `t.capture()` on a task (AS6).
+    if let Value::Scope(scope) = &receiver {
+        return interp.scope_method(scope.clone(), method_name, args.to_vec());
+    }
+    if matches!(receiver, Value::Task(_)) && args.is_empty() {
+        match method_name {
+            "cancel"  => return interp.cancel_task(&receiver),
+            "capture" => return interp.capture_task(receiver),
+            _ => {}
+        }
     }
 
     // A call sema resolved THROUGH A TRAIT (a bound, or `Self` in a default

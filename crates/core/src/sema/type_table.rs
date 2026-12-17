@@ -83,6 +83,9 @@ pub enum SyncKind {
     Semaphore,
     /// `Barrier` (AS5d): holds each task until a number of them have arrived.
     Barrier,
+    /// What `Task.scope()` gives (AS6): the tasks spawned in it are waited for at the end of its `using`
+    /// block. It cannot be written as a type, and it is neither `Send` nor `Sync`.
+    Scope,
     /// What `m.lock()` gives: the lock, held until the `using` block that binds it ends.
     MutexGuard,
     /// What `rw.read()` gives.
@@ -106,6 +109,7 @@ impl SyncKind {
             SyncKind::Condvar           => "Condvar",
             SyncKind::Semaphore         => "Semaphore",
             SyncKind::Barrier           => "Barrier",
+            SyncKind::Scope             => "Scope",
             SyncKind::MutexGuard        => "MutexGuard",
             SyncKind::RwLockReadGuard   => "RwLockReadGuard",
             SyncKind::RwLockWriteGuard  => "RwLockWriteGuard",
@@ -116,7 +120,7 @@ impl SyncKind {
     /// How many type arguments the name takes: `Atomic<T>` takes one, `Barrier` takes none.
     pub fn arity(self) -> usize {
         match self {
-            SyncKind::Condvar | SyncKind::Semaphore | SyncKind::Barrier => 0,
+            SyncKind::Condvar | SyncKind::Semaphore | SyncKind::Barrier | SyncKind::Scope => 0,
             _ => 1,
         }
     }

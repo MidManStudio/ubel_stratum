@@ -30,13 +30,24 @@ pub enum TaskState {
     Cold { func: FunctionId, receiver: Option<Value>, args: Vec<Value> },
     /// Handed to the workers with `Task.spawn`. The slot is where its outcome is left. Awaiting or
     /// joining it waits for that outcome, and counts as the one await.
-    Spawned(std::sync::Arc<crate::interpreter::pool::TaskSlot>),
+    Spawned(crate::interpreter::pool::SlotRef),
     /// `m.lock()` or `m.lock_timeout(d)` of an `AsyncMutex` (AS5e part 2): the lock to take when the task is
     /// awaited, and the time to wait for it in nanoseconds (`None` waits for good). The clock of the
     /// wait starts at the `await`. A lock task is awaited where the lock is needed and never spawned.
     Lock { lock: Arc<SyncObject>, within: Option<u64> },
+    /// `t.capture()` (AS6): the task `t`, awaited so that a panic arrives as a failure carrying the
+    /// panic message, the way a `fail` does. A cancellation is not captured.
+    Captured(Box<Value>),
     /// Already awaited. A second `await` of the same task is an error.
     Awaited,
+}
+
+/// What `Task.scope()` makes (AS6): a token for the tasks spawned in the scope, and the slot of every
+/// task that was. The end of the block waits for all of them.
+#[derive(Debug)]
+pub struct ScopeData {
+    pub token: std::sync::Arc<crate::interpreter::cancel::CancelToken>,
+    pub slots: RefCell<Vec<std::sync::Arc<crate::interpreter::pool::TaskSlot>>>,
 }
 
 /// Every runtime value an Ubel program can produce.
@@ -158,6 +169,9 @@ pub enum Value {
     /// A cold task (see `TaskState`). Copies share the one state, so a task copied and awaited
     /// twice is still awaited once.
     Task(Rc<RefCell<TaskState>>),
+    /// The scope that `Task.scope()` makes (AS6). Used with `using`; the end of the block waits for
+    /// every task that was spawned in it.
+    Scope(Rc<ScopeData>),
     /// `Pool<T>` — fixed-capacity slot table with a LIFO free list and a
     /// generation counter per slot (MEMORY_MODEL.md §11). Capacity comes
     /// from the innermost enclosing `with pool<T>(count) { }` at
@@ -379,6 +393,9 @@ pub enum Signal {
     Fail(Value),
     /// Unrecoverable error (`panic()`, failed assertion, interpreter bug).
     Panic(String),
+    /// The task was cancelled (AS6). Unwinds like a panic, running `using` cleanups and `defer`s,
+    /// but it is no error: a task that ends this way is `cancelled`, and awaiting it raises the same.
+    Cancelled,
 }
 
 /// Every eval function returns this. `Ok(Value)` is the normal path;
@@ -415,6 +432,7 @@ impl Value {
             Value::Enum { .. }   => "enum",
             Value::Function(_)   => "function",
             Value::Task(_)       => "task",
+            Value::Scope(_)      => "scope",
             Value::Pool(_)       => "Pool",
             Value::Handle { .. } => "Handle",
             Value::InlineList(_) => "InlineList",
@@ -508,6 +526,7 @@ impl Value {
             }
             (Value::Function(a), Value::Function(b)) => a == b,
             (Value::Task(a), Value::Task(b)) => Rc::ptr_eq(a, b),
+            (Value::Scope(a), Value::Scope(b)) => Rc::ptr_eq(a, b),
             (Value::Pool(a), Value::Pool(b)) => Rc::ptr_eq(a, b),
             (Value::Handle { index: ia, generation: ga },
              Value::Handle { index: ib, generation: gb }) => ia == ib && ga == gb,
@@ -720,6 +739,7 @@ impl Value {
             }
             Value::Function(id) => id.hash(hasher),
             Value::Task(t) => (Rc::as_ptr(t) as usize).hash(hasher),
+            Value::Scope(s) => (Rc::as_ptr(s) as usize).hash(hasher),
             Value::Pool(rc) => Rc::as_ptr(rc).hash(hasher),
             Value::Handle { index, generation } => { index.hash(hasher); generation.hash(hasher); }
             Value::InlineList(rc) => Rc::as_ptr(rc).hash(hasher),
@@ -768,7 +788,7 @@ impl Value {
             | Value::I8(_) | Value::I16(_) | Value::I32(_)
             | Value::U8(_) | Value::U16(_) | Value::U32(_) | Value::UInt(_)
             | Value::Char(_) | Value::Str(_)
-            | Value::Function(_) | Value::Task(_) | Value::Handle { .. }
+            | Value::Function(_) | Value::Task(_) | Value::Scope(_) | Value::Handle { .. }
             | Value::Pool(_) | Value::InlineList(_) | Value::Linqerizer(_) => self.clone(),
             Value::List(rc) => {
                 let items: Vec<Value> = rc.borrow().iter().map(Value::deep_clone).collect();
@@ -1054,6 +1074,7 @@ impl fmt::Display for Value {
             Value::Str(s)      => write!(f, "{}", s),
             Value::Function(i) => write!(f, "<fn #{}>", i),
             Value::Task(_) => write!(f, "<task>"),
+            Value::Scope(_) => write!(f, "<scope>"),
             Value::Tuple(elems) => {
                 write!(f, "(")?;
                 for (i, e) in elems.iter().enumerate() {

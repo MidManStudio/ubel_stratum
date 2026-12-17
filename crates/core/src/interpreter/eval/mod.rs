@@ -763,6 +763,7 @@ impl<'ast> Interpreter<'ast> {
                 Err(Signal::Fail(v))    => Err(format!("unhandled fail: {}", v)),
                 Err(Signal::Break(_))   => Err("break outside loop".to_string()),
                 Err(Signal::Continue)   => Err("continue outside loop".to_string()),
+                Err(Signal::Cancelled)  => Err("cancelled: a cancelled task was awaited where nothing absorbs the cancellation".to_string()),
             },
             _ => Err("`main` is not a function".to_string()),
         }
@@ -797,12 +798,20 @@ impl<'ast> Interpreter<'ast> {
             return Err(Signal::Panic(format!(
                 "`await` needs a task, found {}", task.type_name())));
         };
+        // A cancelled task stops at its next `await` (AS6), before it starts or waits for anything.
+        if crate::interpreter::cancel::current_is_cancelled() {
+            return Err(Signal::Cancelled);
+        }
         let state = std::mem::replace(&mut *cell.borrow_mut(), crate::interpreter::value::TaskState::Awaited);
         match state {
             crate::interpreter::value::TaskState::Cold { func, receiver: Some(r), args } => self.run_method(func, r, &args),
             crate::interpreter::value::TaskState::Cold { func, receiver: None, args }    => self.run_function(func, &args),
-            crate::interpreter::value::TaskState::Spawned(slot) => self.join_slot(slot),
+            crate::interpreter::value::TaskState::Spawned(slot) => self.join_slot(slot.into_slot()),
             crate::interpreter::value::TaskState::Lock { lock, within } => self.await_lock(lock, within),
+            crate::interpreter::value::TaskState::Captured(inner) => match self.await_task(*inner) {
+                Err(Signal::Panic(msg)) => Err(Signal::Fail(Value::str_from(msg))),
+                other => other,
+            },
             crate::interpreter::value::TaskState::Awaited => Err(Signal::Panic(
                 "a task can be awaited only once, and this one already was".to_string())),
         }

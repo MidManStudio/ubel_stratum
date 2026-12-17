@@ -123,6 +123,28 @@ fn eval_using<'ast>(
     // on its way out is kept; a panic in a cleanup otherwise replaces whatever
     // the block was leaving with (a `return`, a `break`, a `fail`).
     for val in bound.iter().rev() {
+        // A scope (AS6) ends here: its tasks are waited for, after being cancelled when the block ends in
+        // a failure, a panic or a cancellation. What a task that nobody awaited ended with is raised
+        // when the block was leaving normally. A block that ended in a cancellation because one of its
+        // own tasks failed raises that failure instead; one that ended in a cancellation of its own
+        // task (and nothing else) is over quietly.
+        if let Value::Scope(scope) = val {
+            if matches!(outcome, Err(Signal::Fail(_) | Signal::Panic(_) | Signal::Cancelled)) {
+                scope.token.cancel();
+            }
+            let raised = interp.finish_scope(scope);
+            let replace = match (&outcome, raised) {
+                (Err(Signal::Cancelled), r) if !crate::interpreter::cancel::current_is_cancelled() => {
+                    Some(match r { Some(sig) => Err(sig), None => Ok(Value::Void) })
+                }
+                (Ok(_) | Err(Signal::Return(_) | Signal::Break(_) | Signal::Continue), Some(sig)) => Some(Err(sig)),
+                _ => None,
+            };
+            if let Some(o) = replace {
+                outcome = o;
+            }
+            continue;
+        }
         // A lock guard (AS5b) ends here: it puts back what it changed, unless a panic is on its way
         // out of the block, and lets the lock go. A guard cannot be told apart by a `Dispose` impl:
         // it is built in.

@@ -104,6 +104,9 @@ pub enum TypeError {
     /// not known to be. `reason` finishes the sentence "`Task.spawn` needs a task that is `Send`, but".
     TaskNotSend {
         reason: String,
+        /// The spawn is `s.spawn(task)` of a `Task.scope()` (AS6): the task may also borrow shared data
+        /// of a `Sync` type, and the sentence starts with `` `s.spawn` ``.
+        scoped: bool,
         span:   Span,
     },
 
@@ -141,6 +144,21 @@ pub enum TypeError {
 
     /// `c.send(v)` of a value that is not `Send`: a channel copies what it carries. `reason` finishes the
     /// sentence.
+    /// `Task.scope()` that is not the initializer of a `using` binding (AS6): nothing would wait for the
+    /// tasks spawned in it.
+    ScopeNotInUsing {
+        span: Span,
+    },
+
+    /// A write to, a mutable borrow of or a move of data that a task of a scope borrows, inside the
+    /// block of the scope (AS6): the task may still be reading it until the block ends.
+    ScopeBorrowConflict {
+        /// What the block does to the place: `write to`, `mutably borrow` or `move`.
+        action: String,
+        place:  String,
+        span:   Span,
+    },
+
     ChannelNotSend {
         reason: String,
         span:   Span,
@@ -613,6 +631,8 @@ impl TypeError {
             TypeError::AtomicOrderNotAllowed      { span, .. } => *span,
             TypeError::LockNotSend                { span, .. } => *span,
             TypeError::ChannelNotSend             { span, .. } => *span,
+            TypeError::ScopeNotInUsing            { span, .. } => *span,
+            TypeError::ScopeBorrowConflict        { span, .. } => *span,
             TypeError::GuardNotInUsing            { span, .. } => *span,
             TypeError::WriteThroughReadGuard      { span, .. } => *span,
             TypeError::GuardAcrossAwait           { span, .. } => *span,
@@ -687,8 +707,11 @@ impl TypeError {
             TypeError::UnsafeImplNotMarker { found, .. } =>
                 format!("`unsafe impl` is only for `Send` and `Sync`, found {}", found),
 
-            TypeError::TaskNotSend { reason, .. } =>
-                format!("`Task.spawn` needs a task that is `Send`, but {}", reason),
+            TypeError::TaskNotSend { reason, scoped, .. } => if *scoped {
+                format!("`s.spawn` needs a task that is `Send` or only borrows shared data of a `Sync` type, but {}", reason)
+            } else {
+                format!("`Task.spawn` needs a task that is `Send`, but {}", reason)
+            },
 
             TypeError::SyncSharedNotSend { what, reason, .. } =>
                 format!("`SyncShared.{}` needs a value that is `Send`, but {}", what, reason),
@@ -704,6 +727,12 @@ impl TypeError {
 
             TypeError::ChannelNotSend { reason, .. } =>
                 format!("`Channel.send` needs a value that is `Send`, but {}", reason),
+
+            TypeError::ScopeNotInUsing { .. } =>
+                "`Task.scope()` opens a scope, which has to be bound by `using`, or nothing waits for its tasks".to_string(),
+
+            TypeError::ScopeBorrowConflict { action, place, .. } =>
+                format!("cannot {} `{}` while a task of this scope borrows it: the task may still be reading it until the block ends", action, place),
 
             TypeError::GuardNotInUsing { method, awaited, .. } =>
                 format!("`{}{}` gives a lock guard, which has to be bound by `using`, or the lock is never let go", if *awaited { "await " } else { "" }, method),
@@ -901,8 +930,16 @@ impl TypeError {
             TypeError::UnsafeImplNotMarker { .. } =>
                 Some("drop `unsafe`: an impl of any other trait is checked like every impl".to_string()),
 
+            TypeError::TaskNotSend { scoped: true, .. } =>
+                Some("make everything the task takes `Send` (an `impl Send` for a struct or an enum), borrow only shared data (`&x`) of a `Sync` type, or build the task where it is spawned: `s.spawn(work(&x))`".to_string()),
             TypeError::TaskNotSend { .. } =>
                 Some("make everything the task takes `Send` (an `impl Send` for a struct or an enum), or build the task where it is spawned: `Task.spawn(work(x))`".to_string()),
+
+            TypeError::ScopeNotInUsing { .. } =>
+                Some("bind the scope with `using`: `using let s = Task.scope() { ... }`".to_string()),
+
+            TypeError::ScopeBorrowConflict { .. } =>
+                Some("change the data after the block, or give the task a copy (`s.spawn(work(x))` instead of `s.spawn(work(&x))`)".to_string()),
 
             TypeError::SyncSharedNotSend { .. } =>
                 Some("a `SyncShared` holds plain data: put a value in that is `Send` (an `impl Send` for a struct or an enum), or share the value some other way".to_string()),
@@ -1100,6 +1137,8 @@ impl crate::error_management::render::Diagnosable for TypeError {
             TypeError::AtomicOrderNotAllowed { .. }      => "TYPE-150",
             TypeError::LockNotSend { .. }                => "TYPE-151",
             TypeError::ChannelNotSend { .. }             => "TYPE-155",
+            TypeError::ScopeNotInUsing { .. }            => "TYPE-156",
+            TypeError::ScopeBorrowConflict { .. }        => "TYPE-157",
             TypeError::GuardNotInUsing { .. }            => "TYPE-152",
             TypeError::WriteThroughReadGuard { .. }      => "TYPE-153",
             TypeError::GuardAcrossAwait { .. }           => "TYPE-154",

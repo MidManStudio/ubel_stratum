@@ -136,6 +136,8 @@ mod locks;
 mod channels;
 mod waits;
 mod time;
+mod scopes;
+mod scope_borrows;
 use self::impl_patterns::{ImplGuard, ImplPattern};
 use std::rc::Rc;
 
@@ -4983,10 +4985,15 @@ impl<'a> InferCtx<'a> {
             }
             StmtKind::Using { bindings, body } => {
                 let mut guard_held = false;
+                let mut scopes: Vec<&'ast str> = Vec::new();
                 for b in bindings.iter() {
                     // The one place a lock guard may be made (AS5b).
                     self.using_inits.insert(b.value.span);
                     let ty = self.infer_expr(b.value);
+                    let applied = self.apply(ty);
+                    if matches!(self.ctx.types.get(applied), SemaType::Sync { kind: SyncKind::Scope, .. }) {
+                        scopes.push(b.name);
+                    }
                     if let Some(def_id) = self.ctx.resolutions.get(b.span) {
                         self.ctx.set_def_type(def_id, ty);
                         self.ctx.set_binding_type(b.span, ty);
@@ -4996,6 +5003,10 @@ impl<'a> InferCtx<'a> {
                 if guard_held { self.guards_live += 1; }
                 self.infer_block(body);
                 if guard_held { self.guards_live -= 1; }
+                // AS6: the tasks of a scope may borrow until the block ends.
+                for scope in scopes {
+                    self.check_scope_borrows(scope, body);
+                }
                 self.void_ty()
             }
             StmtKind::Extract { value, .. } => { self.infer_expr(value); self.void_ty() }
@@ -5692,7 +5703,16 @@ impl<'a> InferCtx<'a> {
                     if field == "spawn" {
                         if let ExprKind::Ident(ns) = target.kind {
                             if self.builtin_ns_name(target.span, ns) == "Task" {
-                                return self.infer_task_spawn(args, expr.span);
+                                return self.infer_task_spawn(args, expr.span, false);
+                            }
+                        }
+                    }
+                    // AS6: `Task.scope()` opens a scope and `Task.cancelled()` asks whether the
+                    // running task was cancelled.
+                    if field == "scope" || field == "cancelled" {
+                        if let ExprKind::Ident(ns) = target.kind {
+                            if self.builtin_ns_name(target.span, ns) == "Task" {
+                                return self.infer_task_namespace_call(field, args, expr.span);
                             }
                         }
                     }
@@ -5805,9 +5825,9 @@ impl<'a> InferCtx<'a> {
                 }
 
                 // AS3a: `task.join()` awaits a task from code that is not async, and gives its
-                // result. Valid in every tier, and the only method a task has.
+                // result. Valid in every tier. AS6 adds `t.cancel()` and `t.capture()`.
                 if let ExprKind::Field { target, field } = callee.kind {
-                    if field == "join" {
+                    if field == "join" || field == "cancel" || field == "capture" {
                         let receiver_ty = self.ctx.expr_type(target.span)
                             .map(|ty| { let ty = self.default_if_int_lit(ty); self.apply(ty) });
                         let inner = receiver_ty.and_then(|rt| match self.ctx.types.get(rt) {
@@ -5815,6 +5835,9 @@ impl<'a> InferCtx<'a> {
                             _ => None,
                         });
                         if let Some(inner) = inner {
+                            if field != "join" {
+                                return self.infer_task_handle_method(field, inner, args, expr.span);
+                            }
                             if !args.is_empty() {
                                 self.errors.add_type_error(TypeError::ArgumentCountMismatch {
                                     expected: 0,
@@ -7577,7 +7600,7 @@ impl<'a> InferCtx<'a> {
     // ── Type unwrapping helpers ───────────────────────────────────
 
     /// `Task.spawn(task)`: the type of the call is the type of the task it is given.
-    fn infer_task_spawn<'ast>(&mut self, args: &'ast [Arg<'ast>], span: Span) -> TypeId {
+    fn infer_task_spawn<'ast>(&mut self, args: &'ast [Arg<'ast>], span: Span, scoped: bool) -> TypeId {
         if args.len() != 1 {
             self.errors.add_type_error(TypeError::ArgumentCountMismatch {
                 expected: 1,
@@ -7594,7 +7617,9 @@ impl<'a> InferCtx<'a> {
         let arg_ty = self.default_if_int_lit(arg_ty);
         let resolved = self.apply(arg_ty);
         // AS4b: what the task takes, and what it gives back, has to be `Send`.
-        if matches!(self.ctx.types.get(resolved), SemaType::Task(_)) { self.check_spawn_send(arg_expr, span); }
+        if matches!(self.ctx.types.get(resolved), SemaType::Task(_)) {
+            if scoped { self.check_scoped_spawn_send(arg_expr, span); } else { self.check_spawn_send(arg_expr, span); }
+        }
         match self.ctx.types.get(resolved) {
             SemaType::Task(_) => resolved,
             SemaType::Var(_) => {

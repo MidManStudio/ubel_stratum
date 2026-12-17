@@ -39,6 +39,8 @@ pub mod send;
 pub mod sync_cell;
 pub mod sync_prim;
 pub mod park;
+pub mod cancel;
+pub mod detached;
 pub mod lock;
 pub mod guard;
 pub mod channel;
