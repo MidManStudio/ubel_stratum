@@ -1,0 +1,255 @@
+// tests/fixtures/ok_scope_isolated.ubl
+// Scopes, cancellation and failure capture (AS6), one feature in each function. `using let s =
+// Task.scope() { }` waits for every task spawned with `s.spawn(task)` at the end of the block. A task of a
+// scope may borrow shared data of a `Sync` type (`s.spawn(read(&x))`), and the data may change again once
+// the block has ended. A task stops at its next `await`, its next `Task.cancelled()` check and in every
+// wait (a channel, a lock, a `Condvar`, a `Semaphore`, a `Barrier`, a timed receive), running its `using`
+// cleanups. A task that fails or panics cancels the tasks beside it. `t.capture()` hands a panic back as a
+// failure. A task is cancelled before it is waited for, so every wait here is for a task that has
+// reported that it started. Every program here finishes at one worker, at two and at four.
+// Expected: sema OK, interpret OK.
+
+struct Data {
+    n: int,
+}
+impl Send for Data { }
+impl Sync for Data { }
+
+struct Tally {
+    hits: Atomic<int>,
+}
+impl Send for Tally { }
+impl Dispose for Tally {
+    fn dispose(self) {
+        self.hits.fetch_add(1)
+    }
+}
+
+async fn read(d: &Data) Task<int> {
+    return d.n
+}
+
+async fn double(n: int) Task<int> {
+    return n * 2
+}
+
+async fn bump(c: Atomic<int>) Task<int> {
+    c.fetch_add(1)
+    return 1
+}
+
+async fn checked(n: int) Task<int!> {
+    if n < 0 {
+        fail "negative"
+    }
+    return n + 1
+}
+
+async fn boom() Task<int> {
+    panic("boom")
+}
+
+async fn waits(ready: Channel<int>, ch: Channel<int>) Task<int> {
+    ready.send(1)
+    let v = ch.recv()
+    return 1
+}
+
+async fn spin(ready: Channel<int>) Task<int> {
+    ready.send(1)
+    let mut n = 0
+    while Task.cancelled() == false {
+        n += 1
+    }
+    return n
+}
+
+async fn cleans_up(ready: Channel<int>, ch: Channel<int>, hits: Atomic<int>) Task<int> {
+    using let t = Tally { hits = hits } {
+        ready.send(1)
+        let v = ch.recv()
+    }
+    return 1
+}
+
+async fn locked_wait(ready: Channel<int>, m: Mutex<int>, cv: Condvar) Task<int> {
+    using let g = m.lock() {
+        ready.send(1)
+        cv.wait(g)
+    }
+    return 1
+}
+
+fn results_and_waiting() void {
+    using let s = Task.scope() {
+        let a = s.spawn(double(1))
+        let b = s.spawn(double(2))
+        assert(a.join() + b.join() == 6, "results come by join inside the block")
+    }
+    let c = Atomic.new(0)
+    using let s = Task.scope() {
+        for i in 0 .. 6 {
+            s.spawn(bump(c))
+        }
+    }
+    assert(c.load() == 6, "every task nobody awaited ended with the block")
+}
+
+fn borrowing() void {
+    let mut x = Data { n = 41 }
+    using let s = Task.scope() {
+        x.n = 40
+        let a = s.spawn(read(&x))
+        let b = s.spawn(read(&x))
+        assert(x.n == 40, "the block may read what its tasks borrow")
+        assert(a.join() + b.join() == 80, "a task of a scope reads borrowed data")
+    }
+    x.n = 7
+    assert(x.n == 7, "the data changes again after the block")
+}
+
+fn capturing() void {
+    try {
+        let v = Task.spawn(boom()).capture().join()?
+        assert(false, "a captured panic is a failure")
+    } catch (e) {
+        println($"captured {e}")
+    }
+    try {
+        let w = Task.spawn(checked(-1)).capture().join()?
+        assert(false, "a failure stays a failure")
+    } catch (e) {
+        println("failure kept")
+    }
+    assert(Task.spawn(checked(4)).capture().join()? == 5, "a task that returns still returns")
+}
+
+fn a_failure_cancels_the_task_beside_it() void {
+    let ready = Channel.new()
+    let ch = Channel.new()
+    using let s = Task.scope() {
+        let w = s.spawn(waits(ready, ch))
+        let f = s.spawn(checked(-1))
+        try {
+            let v = f.join()?
+            assert(false, "the failure arrives at the await")
+        } catch (e) {
+            println("caught the failure")
+        }
+    }
+    println("the waiting task was cancelled and the block ended")
+}
+
+fn cancelling() void {
+    assert(Task.cancelled() == false, "the thread that runs main is never cancelled")
+    let ready = Channel.new()
+    let ch = Channel.new()
+    using let s = Task.scope() {
+        let t = s.spawn(waits(ready, ch))
+        let go = ready.recv()
+        t.cancel()
+        let r = t.join()
+        assert(false, "awaiting a cancelled task ends the block")
+    }
+    println("the block absorbed the cancellation")
+
+    using let s = Task.scope() {
+        let a = s.spawn(spin(ready))
+        let b = s.spawn(waits(ready, ch))
+        let go1 = ready.recv()
+        let go2 = ready.recv()
+        s.cancel()
+    }
+    println("s.cancel() stopped a task that checks and a task that waits")
+}
+
+fn cleanups_run_on_cancel() void {
+    let ready = Channel.new()
+    let ch = Channel.new()
+    let hits = Atomic.new(0)
+    using let s = Task.scope() {
+        let t = s.spawn(cleans_up(ready, ch, hits))
+        let go = ready.recv()
+        t.cancel()
+    }
+    assert(hits.load() == 1, "the using of a cancelled task ran its cleanup")
+}
+
+fn a_cancelled_wait_takes_its_lock_again() void {
+    let ready = Channel.new()
+    let m = Mutex.new(0)
+    let cv = Condvar.new()
+    using let s = Task.scope() {
+        let t = s.spawn(locked_wait(ready, m, cv))
+        let go = ready.recv()
+        t.cancel()
+    }
+    using let g = m.lock() {
+        println("the lock is free again")
+    }
+}
+
+async fn inner_idle(ready: Channel<int>, sem: Semaphore) Task<int> {
+    ready.send(1)
+    sem.acquire()
+    return 0
+}
+
+async fn outer_with_scope(ready: Channel<int>) Task<int> {
+    let sem = Semaphore.new(0)
+    using let inner = Task.scope() {
+        inner.spawn(inner_idle(ready, sem))
+        inner.spawn(inner_idle(ready, sem))
+        sem.acquire()
+    }
+    return 0
+}
+
+fn cancelling_a_task_cancels_its_scope() void {
+    let ready = Channel.new()
+    using let s = Task.scope() {
+        let t = s.spawn(outer_with_scope(ready))
+        let a = ready.recv()
+        let b = ready.recv()
+        t.cancel()
+    }
+    println("the nested scope ended")
+}
+
+async fn at_barrier(ready: Channel<int>, b: Barrier) Task<int> {
+    ready.send(1)
+    let leader = b.wait()
+    return 1
+}
+
+async fn at_timed_recv(ready: Channel<int>, ch: Channel<int>) Task<int> {
+    ready.send(1)
+    let v = ch.recv_timeout(Duration.millis(600000))
+    return 1
+}
+
+fn every_wait_is_cancellable() void {
+    let ready = Channel.new()
+    let b = Barrier.new(2)
+    let ch = Channel.new()
+    using let s = Task.scope() {
+        s.spawn(at_barrier(ready, b))
+        s.spawn(at_timed_recv(ready, ch))
+        let go1 = ready.recv()
+        let go2 = ready.recv()
+        s.cancel()
+    }
+    println("a barrier and a timed receive stopped")
+}
+
+fn main() void {
+    results_and_waiting()
+    borrowing()
+    capturing()
+    a_failure_cancels_the_task_beside_it()
+    cancelling()
+    cleanups_run_on_cancel()
+    a_cancelled_wait_takes_its_lock_again()
+    cancelling_a_task_cancels_its_scope()
+    every_wait_is_cancellable()
+}

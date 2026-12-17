@@ -27,6 +27,7 @@ use std::sync::atomic::{AtomicI64, AtomicU64, AtomicUsize, Ordering};
 use std::sync::Mutex;
 use std::time::Instant;
 
+use super::cancel::{Cancelled, CANCELLED_MSG};
 use super::park;
 use super::send::{self, Sent};
 use super::value::Value;
@@ -189,8 +190,19 @@ impl LockCell {
                         return Ok(false);
                     }
                     self.waiters.fetch_add(1, Ordering::SeqCst);
-                    self.park(deadline, &|| self.state.load(Ordering::SeqCst) == 0);
+                    let parked = self.park(deadline, &|| self.state.load(Ordering::SeqCst) == 0);
                     self.waiters.fetch_sub(1, Ordering::SeqCst);
+                    if parked.is_err() {
+                        // A cancelled writer leaves the queue it joined: the readers it held back
+                        // may go in now.
+                        if writes {
+                            self.writers_waiting.fetch_sub(1, Ordering::SeqCst);
+                            if self.waiters.load(Ordering::SeqCst) > 0 {
+                                park::wake();
+                            }
+                        }
+                        return Err(CANCELLED_MSG.to_string());
+                    }
                 }
             }
             GuardMode::Read => {
@@ -215,23 +227,24 @@ impl LockCell {
                         return Ok(false);
                     }
                     self.waiters.fetch_add(1, Ordering::SeqCst);
-                    self.park(deadline, &|| {
+                    let parked = self.park(deadline, &|| {
                         self.state.load(Ordering::SeqCst) >= 0
                             && (already || self.writers_waiting.load(Ordering::SeqCst) == 0)
                     });
                     self.waiters.fetch_sub(1, Ordering::SeqCst);
+                    if parked.is_err() {
+                        return Err(CANCELLED_MSG.to_string());
+                    }
                 }
             }
         }
     }
 
     /// Wait through the executor until `ready` holds, or until `deadline` when there is one.
-    fn park(&self, deadline: Option<Instant>, ready: &dyn Fn() -> bool) {
+    fn park(&self, deadline: Option<Instant>, ready: &dyn Fn() -> bool) -> Result<(), Cancelled> {
         match deadline {
             None => park::park_until(ready),
-            Some(at) => {
-                park::park_until_deadline(ready, at);
-            }
+            Some(at) => park::park_until_deadline(ready, at).map(|_| ()),
         }
     }
 

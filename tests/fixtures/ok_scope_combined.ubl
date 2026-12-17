@@ -1,0 +1,186 @@
+// tests/fixtures/ok_scope_combined.ubl
+// Scopes (AS6) together with what came before them: borrows of shared data, atomics, a barrier that more
+// tasks reach than there are workers (the pool starts extra workers, AS5f), an `RwLock`, a `Mutex` and
+// timed waits (AS5e), a `Dispose` cleanup (AS1), async methods and an `async { }` block. A task of a scope
+// borrows a table to sum a chunk of it, a failing task is caught where it is awaited, a panic is captured,
+// a task is cancelled from outside while it waits for a lock, and a scope inside a task ends with the task.
+// The block of a scope waits for its tasks, so every total below is complete when the block ends. Every
+// program here finishes at one worker, at two and at four.
+// Expected: sema OK, interpret OK.
+
+struct Table {
+    rows: List<int>,
+}
+impl Send for Table { }
+impl Sync for Table { }
+
+struct Counter {
+    hits: Atomic<int>,
+}
+impl Send for Counter { }
+
+extend Counter {
+    async fn add(self, n: int) Task<int> {
+        self.hits.fetch_add(n)
+        return n
+    }
+}
+
+async fn sum_range(t: &Table, lo: int, hi: int) Task<int> {
+    let mut total = 0
+    for i in lo .. hi {
+        total += t.rows[i]
+    }
+    return total
+}
+
+async fn meet(b: Barrier, total: Atomic<int>, id: int) Task<int> {
+    let leader = b.wait()
+    total.fetch_add(id)
+    return id
+}
+
+async fn guarded(m: Mutex<int>, by: int) Task<int> {
+    using let g = m.lock() {
+        *g += by
+    }
+    return by
+}
+
+async fn checked(n: int) Task<int!> {
+    if n < 0 {
+        fail "negative"
+    }
+    return n + 1
+}
+
+async fn boom() Task<int> {
+    panic("boom")
+}
+
+async fn blocked_on_lock(ready: Channel<int>, m: Mutex<int>) Task<int> {
+    ready.send(1)
+    using let g = m.lock() {
+        *g += 1000
+    }
+    return 1
+}
+
+async fn tally(shared: RwLock<int>) Task<int> {
+    using let r = shared.read() {
+        return *r
+    }
+}
+
+fn parallel_sum() void {
+    let mut rows: List<int> = List.new()
+    for i in 0 .. 1000 {
+        rows.push(i)
+    }
+    let table = Table { rows = rows }
+    let mut total = 0
+    using let s = Task.scope() {
+        let a = s.spawn(sum_range(&table, 0, 250))
+        let b = s.spawn(sum_range(&table, 250, 500))
+        let c = s.spawn(sum_range(&table, 500, 750))
+        let d = s.spawn(sum_range(&table, 750, 1000))
+        total = a.join() + b.join() + c.join() + d.join()
+    }
+    assert(total == 499500, "four tasks borrowed the table and summed a quarter each")
+}
+
+fn more_tasks_than_workers_meet_at_a_barrier() void {
+    let b = Barrier.new(6)
+    let total = Atomic.new(0)
+    using let s = Task.scope() {
+        for id in 1 ..= 6 {
+            s.spawn(meet(b, total, id))
+        }
+    }
+    assert(total.load() == 21, "six tasks met at a barrier whatever the number of workers")
+}
+
+fn methods_blocks_and_locks() void {
+    let c = Counter { hits = Atomic.new(0) }
+    let m = Mutex.new(0)
+    let shared = RwLock.new(5)
+    using let s = Task.scope() {
+        s.spawn(c.add(3))
+        s.spawn(c.add(4))
+        s.spawn(guarded(m, 10))
+        s.spawn(guarded(m, 20))
+        let base = 100
+        let block = s.spawn(async { base + 1 })
+        assert(block.join() == 101, "an async block takes the names it uses")
+        assert(s.spawn(tally(shared)).join() == 5, "a read lock in a task")
+    }
+    assert(c.hits.load() == 7, "two async methods added to one counter")
+    using let g = m.lock_timeout(Duration.millis(5000)) {
+        assert(*g == 30, "two tasks changed the contents one after the other")
+    }
+}
+
+fn failures_and_captured_panics() void {
+    using let s = Task.scope() {
+        let bad = s.spawn(checked(-1))
+        let good = s.spawn(checked(4))
+        try {
+            let v = bad.join()?
+            assert(false, "the failure arrives at the await")
+        } catch (e) {
+            println("caught the failure")
+        }
+        assert(good.join()? == 5, "a task beside a failing one that was not waiting still returns")
+    }
+    try {
+        let v = Task.spawn(boom()).capture().join()?
+        assert(false, "a captured panic is a failure")
+    } catch (e) {
+        println($"captured {e}")
+    }
+}
+
+fn a_task_cancelled_while_it_waits_for_a_lock() void {
+    let ready = Channel.new()
+    let m = Mutex.new(0)
+    using let held = m.lock() {
+        using let s = Task.scope() {
+            let t = s.spawn(blocked_on_lock(ready, m))
+            let go = ready.recv()
+            t.cancel()
+        }
+        println("the scope ended while the lock was held")
+    }
+    using let g = m.lock() {
+        assert(*g == 0, "the cancelled task never got the lock")
+    }
+}
+
+async fn outer(ready: Channel<int>, total: Atomic<int>) Task<int> {
+    let b = Barrier.new(3)
+    using let inner = Task.scope() {
+        inner.spawn(meet(b, total, 1))
+        inner.spawn(meet(b, total, 2))
+        ready.send(1)
+        let leader = b.wait()
+    }
+    return 0
+}
+
+fn a_scope_in_a_task_ends_with_the_task() void {
+    let ready = Channel.new()
+    let total = Atomic.new(0)
+    let t = Task.spawn(outer(ready, total))
+    let go = ready.recv()
+    assert(t.join() == 0, "three parties reached the barrier and the scope inside the task ended")
+    assert(total.load() == 3, "both inner tasks ran")
+}
+
+fn main() void {
+    parallel_sum()
+    more_tasks_than_workers_meet_at_a_barrier()
+    methods_blocks_and_locks()
+    failures_and_captured_panics()
+    a_task_cancelled_while_it_waits_for_a_lock()
+    a_scope_in_a_task_ends_with_the_task()
+}

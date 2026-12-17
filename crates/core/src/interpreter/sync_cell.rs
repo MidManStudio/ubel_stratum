@@ -92,8 +92,9 @@ impl SyncCell {
             // looked at, and the holder clears the owner before it reads the count, so one of the
             // two sees the other and a wake is never missed.
             self.waiters.fetch_add(1, Ordering::SeqCst);
-            park::park_until(&|| self.owner.load(Ordering::SeqCst) == 0);
+            let parked = park::park_until(&|| self.owner.load(Ordering::SeqCst) == 0);
             self.waiters.fetch_sub(1, Ordering::SeqCst);
+            parked?;
         }
     }
 

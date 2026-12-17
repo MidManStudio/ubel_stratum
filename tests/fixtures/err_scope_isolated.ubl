@@ -1,0 +1,95 @@
+// tests/fixtures/err_scope_isolated.ubl
+// Scopes (AS6) used wrongly, each mistake once. `Task.scope()` that no `using` binds is `TYPE-156`. In the
+// block of a scope, a write to data that a task of the scope borrows, or a mutable borrow of it, is
+// `TYPE-157`, also when the write comes before the spawn in the text but inside the same loop. A task
+// of a scope may borrow only shared data of a `Sync` type, and only where the task is built, so a
+// mutable borrow, a borrow of a type that is not `Sync`, a value that is not `Send`, and a task built
+// earlier that carries a borrow are all `TYPE-147` (worded for `s.spawn`), and so is a plain `Task.spawn`
+// of a borrow. The calls on a scope and on a task are checked: a method a scope does not have is
+// `TYPE-104`, a wrong number of arguments `TYPE-102`, a value that is not a task or a `Task.cancelled()`
+// where an `int` is wanted `TYPE-101`.
+// Expected: sema FAIL (TypeMismatch TYPE-101 three times, ArgumentCountMismatch TYPE-102 five times,
+// NoSuchMethod TYPE-104 once, TaskNotSend TYPE-147 five times, ScopeNotInUsing TYPE-156 once,
+// ScopeBorrowConflict TYPE-157 four times).
+
+struct Data {
+    n: int,
+}
+impl Send for Data { }
+impl Sync for Data { }
+
+struct Plain {
+    n: int,
+}
+
+async fn read(d: &Data) Task<int> {
+    return d.n
+}
+
+async fn bump(d: &mut Data) Task<int> {
+    return 1
+}
+
+async fn peek(p: &Plain) Task<int> {
+    return p.n
+}
+
+async fn take(p: Plain) Task<int> {
+    return p.n
+}
+
+async fn work() Task<int> {
+    return 1
+}
+
+fn not_bound() void {
+    let s = Task.scope()
+}
+
+fn conflicts() void {
+    let mut x = Data { n = 1 }
+    using let s = Task.scope() {
+        s.spawn(read(&x))
+        x.n = 5
+        let r = &mut x
+        x = Data { n = 9 }
+    }
+    let mut y = Data { n = 1 }
+    using let s = Task.scope() {
+        for i in 0 .. 3 {
+            y.n = i
+            s.spawn(read(&y))
+        }
+    }
+}
+
+fn spawns() void {
+    let mut x = Data { n = 1 }
+    let p = Plain { n = 1 }
+    using let s = Task.scope() {
+        s.spawn(bump(&mut x))
+        s.spawn(peek(&p))
+        s.spawn(take(p))
+        let t = read(&x)
+        s.spawn(t)
+    }
+    Task.spawn(read(&x))
+}
+
+fn calls() void {
+    using let s = Task.scope() {
+        s.nonsense()
+        s.cancel(1)
+        s.spawn(5)
+        s.spawn(work(), work())
+        let t = s.spawn(work())
+        t.cancel(1)
+        t.capture(1)
+        let b: int = Task.cancelled()
+        let c: Task<int> = t.capture()
+        let d = Task.cancelled(1)
+    }
+}
+
+fn main() void {
+}

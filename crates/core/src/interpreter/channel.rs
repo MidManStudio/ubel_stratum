@@ -25,6 +25,7 @@ use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Mutex;
 
+use super::cancel::Cancelled;
 use super::park;
 use super::send::{self, Sent};
 use super::value::Value;
@@ -122,50 +123,52 @@ impl ChannelCell {
                 }
             }
             self.waiters.fetch_add(1, Ordering::SeqCst);
-            park::park_until(&|| self.is_closed() || self.len.load(Ordering::SeqCst) < self.capacity);
+            let parked = park::park_until(&|| self.is_closed() || self.len.load(Ordering::SeqCst) < self.capacity);
             self.waiters.fetch_sub(1, Ordering::SeqCst);
+            parked?;
         }
     }
 
     /// Take the oldest value out, waiting through the executor while the channel is empty.
     /// `None` when the channel is closed and nothing is left.
-    pub fn recv(&self) -> Option<Value> {
+    pub fn recv(&self) -> Result<Option<Value>, Cancelled> {
         loop {
             if let Some(v) = self.try_recv() {
-                return Some(v);
+                return Ok(Some(v));
             }
             if self.is_closed() && self.is_empty() {
-                return None;
+                return Ok(None);
             }
             self.waiters.fetch_add(1, Ordering::SeqCst);
-            park::park_until(&|| self.is_closed() || self.len.load(Ordering::SeqCst) > 0);
+            let parked = park::park_until(&|| self.is_closed() || self.len.load(Ordering::SeqCst) > 0);
             self.waiters.fetch_sub(1, Ordering::SeqCst);
+            parked?;
         }
     }
 
     /// Take the oldest value out, waiting through the executor until `deadline` while the channel is
     /// empty. `None` when the time ran out, or when the channel is closed and nothing is left (`is_closed`
     /// says which). A value that is there is taken even with a deadline already past.
-    pub fn recv_until(&self, deadline: std::time::Instant) -> Option<Value> {
+    pub fn recv_until(&self, deadline: std::time::Instant) -> Result<Option<Value>, Cancelled> {
         loop {
             if let Some(v) = self.try_recv() {
-                return Some(v);
+                return Ok(Some(v));
             }
             if self.is_closed() && self.is_empty() {
-                return None;
+                return Ok(None);
             }
             if std::time::Instant::now() >= deadline {
-                return None;
+                return Ok(None);
             }
             self.waiters.fetch_add(1, Ordering::SeqCst);
-            let ready = park::park_until_deadline(
+            let parked = park::park_until_deadline(
                 &|| self.is_closed() || self.len.load(Ordering::SeqCst) > 0,
                 deadline,
             );
             self.waiters.fetch_sub(1, Ordering::SeqCst);
-            if !ready {
+            if !parked? {
                 // A value that came at the deadline is still taken.
-                return self.try_recv();
+                return Ok(self.try_recv());
             }
         }
     }
@@ -216,10 +219,10 @@ mod tests {
         let c = unbounded();
         c.send(&int(4), 0).unwrap();
         let past = std::time::Instant::now() - Duration::from_millis(5);
-        assert_eq!(as_int(c.recv_until(past).unwrap()), 4);
-        assert!(c.recv_until(past).is_none());
+        assert_eq!(as_int(c.recv_until(past).unwrap().unwrap()), 4);
+        assert!(c.recv_until(past).unwrap().is_none());
         let started = std::time::Instant::now();
-        assert!(c.recv_until(started + Duration::from_millis(40)).is_none());
+        assert!(c.recv_until(started + Duration::from_millis(40)).unwrap().is_none());
         assert!(started.elapsed() >= Duration::from_millis(40));
         assert!(!c.is_closed(), "a timeout does not close the channel");
         assert_eq!(c.waiters.load(Ordering::SeqCst), 0, "the waiter is not left counted");
@@ -230,7 +233,7 @@ mod tests {
         let c = unbounded();
         c.close();
         let started = std::time::Instant::now();
-        assert!(c.recv_until(started + Duration::from_secs(30)).is_none());
+        assert!(c.recv_until(started + Duration::from_secs(30)).unwrap().is_none());
         assert!(started.elapsed() < Duration::from_secs(10));
     }
 
@@ -243,7 +246,7 @@ mod tests {
             let (exec, c) = (exec.clone(), c.clone());
             thread::spawn(move || {
                 park::attach(exec);
-                let got = c.recv_until(std::time::Instant::now() + Duration::from_secs(30)).map(as_int);
+                let got = c.recv_until(std::time::Instant::now() + Duration::from_secs(30)).unwrap().map(as_int);
                 park::detach();
                 got
             })
@@ -292,9 +295,9 @@ mod tests {
         c.send(&int(2), 0).unwrap();
         c.close();
         assert!(c.is_closed());
-        assert_eq!(as_int(c.recv().unwrap()), 1);
-        assert_eq!(as_int(c.recv().unwrap()), 2);
-        assert!(c.recv().is_none(), "closed and empty gives nothing, without waiting");
+        assert_eq!(as_int(c.recv().unwrap().unwrap()), 1);
+        assert_eq!(as_int(c.recv().unwrap().unwrap()), 2);
+        assert!(c.recv().unwrap().is_none(), "closed and empty gives nothing, without waiting");
         c.close();
     }
 
@@ -313,7 +316,7 @@ mod tests {
         let (rx, e2) = (Arc::clone(&c), exec.clone());
         let receiver = thread::spawn(move || {
             park::attach(e2);
-            let v = rx.recv().map(as_int);
+            let v = rx.recv().unwrap().map(as_int);
             park::detach();
             v
         });
@@ -331,7 +334,7 @@ mod tests {
         let (rx, e2) = (Arc::clone(&c), exec.clone());
         let receiver = thread::spawn(move || {
             park::attach(e2);
-            let v = rx.recv().map(as_int);
+            let v = rx.recv().unwrap().map(as_int);
             park::detach();
             v
         });
@@ -357,9 +360,9 @@ mod tests {
         });
         thread::sleep(Duration::from_millis(80));
         assert_eq!(c.len(), 1, "the second send is still waiting for room");
-        assert_eq!(as_int(c.recv().unwrap()), 1);
+        assert_eq!(as_int(c.recv().unwrap().unwrap()), 1);
         assert_eq!(sender.join().unwrap(), Ok(true));
-        assert_eq!(as_int(c.recv().unwrap()), 2);
+        assert_eq!(as_int(c.recv().unwrap().unwrap()), 2);
         park::detach();
     }
 
@@ -431,7 +434,7 @@ mod tests {
             receivers.push(thread::spawn(move || {
                 park::attach(e);
                 let mut got = Vec::new();
-                while let Some(v) = rx.recv() {
+                while let Some(v) = rx.recv().unwrap() {
                     got.push(as_int(v));
                 }
                 park::detach();

@@ -39,7 +39,7 @@ use crate::interpreter::sync_prim::{AtomicCell, AtomicOp, SyncObject};
 use crate::interpreter::value::{EvalResult, Signal, TaskState, Value};
 
 fn panic(msg: String) -> Signal {
-    Signal::Panic(msg)
+    crate::interpreter::cancel::signal_of(msg)
 }
 
 /// Which orderings an operation accepts, as in C++ and Rust.
@@ -187,7 +187,7 @@ fn semaphore_method(cell: &SemaphoreCell, name: &str, args: &[Value]) -> EvalRes
     match name {
         "acquire" => {
             expect_args(name, args, 0)?;
-            cell.acquire();
+            cell.acquire().map_err(|_| Signal::Cancelled)?;
             Ok(Value::Void)
         }
         "release" => {
@@ -202,7 +202,10 @@ fn semaphore_method(cell: &SemaphoreCell, name: &str, args: &[Value]) -> EvalRes
         "acquire_timeout" => {
             expect_args(name, args, 1)?;
             match &args[0] {
-                Value::Duration(n) => Ok(Value::Bool(cell.acquire_until(clock::deadline_after(*n)))),
+                Value::Duration(n) => cell
+                    .acquire_until(clock::deadline_after(*n))
+                    .map(Value::Bool)
+                    .map_err(|_| Signal::Cancelled),
                 other => Err(panic(format!("`acquire_timeout` takes a Duration, got {}", other.type_name()))),
             }
         }
@@ -219,7 +222,7 @@ fn barrier_method(cell: &BarrierCell, name: &str, args: &[Value]) -> EvalResult 
     match name {
         "wait" => {
             expect_args(name, args, 0)?;
-            Ok(Value::Bool(cell.wait()))
+            cell.wait().map(Value::Bool).map_err(|_| Signal::Cancelled)
         }
         _ => Err(panic(format!("no method '{name}' on Barrier"))),
     }
@@ -242,11 +245,15 @@ fn channel_method(cell: &ChannelCell, declared_functions: usize, name: &str, arg
     match (name, args) {
         ("send", [v]) => cell.send(v, declared_functions).map(Value::Bool).map_err(panic),
         // An optional with nothing in it is `null`.
-        ("recv", []) => Ok(cell.recv().unwrap_or(Value::Null)),
+        ("recv", []) => {
+            cell.recv().map(|v| v.unwrap_or(Value::Null)).map_err(|_| Signal::Cancelled)
+        }
         ("try_recv", []) => Ok(cell.try_recv().unwrap_or(Value::Null)),
         // `null` when the time ran out, and when the channel is closed and empty: `is_closed` says which.
         ("recv_timeout", [Value::Duration(n)]) => {
-            Ok(cell.recv_until(clock::deadline_after(*n)).unwrap_or(Value::Null))
+            cell.recv_until(clock::deadline_after(*n))
+                .map(|v| v.unwrap_or(Value::Null))
+                .map_err(|_| Signal::Cancelled)
         }
         ("recv_timeout", [other]) => {
             Err(panic(format!("`recv_timeout` takes a Duration, got {}", other.type_name())))

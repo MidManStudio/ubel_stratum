@@ -270,8 +270,65 @@ impl<'a> InferCtx<'a> {
             Ok(origins)  => self.first_not_send(&origins),
         };
         if let Some(reason) = problem {
-            self.errors.add_type_error(TypeError::TaskNotSend { reason, span });
+            self.errors.add_type_error(TypeError::TaskNotSend { reason, scoped: false, span });
         }
+    }
+
+    /// `s.spawn(arg)` of a scope (AS6): like `Task.spawn`, except that what the task takes may also be
+    /// a shared borrow `&x` of a value whose type is `Sync`. The block of the scope waits for the
+    /// task, so the borrow cannot outlive what it points to; the interpreter hands the task a copy.
+    pub(super) fn check_scoped_spawn_send<'ast>(&mut self, arg: &Expr<'ast>, span: Span) {
+        if !self.marker_defs.contains_key("Send") { return; }
+        // A borrow goes into a task only where the task is built, `s.spawn(work(&x))`: the check that
+        // keeps the block from changing `x` reads the arguments of the spawn.
+        let direct = matches!(arg.kind, ExprKind::Call { .. });
+        let problem = match self.task_origins_of(arg) {
+            Err(why)     => Some(why),
+            Ok(origins)  => self.first_not_send_scoped(&origins, direct),
+        };
+        if let Some(reason) = problem {
+            self.errors.add_type_error(TypeError::TaskNotSend { reason, scoped: true, span });
+        }
+    }
+
+    fn first_not_send_scoped(&mut self, origins: &[Span], direct: bool) -> Option<String> {
+        for origin in origins {
+            let Some(parts) = self.task_parts.get(origin) else { continue; };
+            let what   = parts.what.clone();
+            let inputs = parts.inputs.clone();
+            let result = parts.result;
+            for (label, ty) in inputs {
+                if let Some(why) = self.scoped_input_problem(&label, ty, direct) { return Some(why); }
+            }
+            if let Some(why) = self.send_problem(&format!("the result of {}", what), result) {
+                return Some(why);
+            }
+        }
+        None
+    }
+
+    /// One value that goes into a task of a scope: `Send`, or a shared borrow of a `Sync` value.
+    fn scoped_input_problem(&mut self, label: &str, ty: TypeId, direct: bool) -> Option<String> {
+        let applied = self.apply(ty);
+        if let SemaType::Reference { mutable, inner, .. } = self.ctx.types.get(applied).clone() {
+            if !direct {
+                return Some(format!(
+                    "{} is a borrow, `{}`, and a borrow can go into a task only where the task is built, as in `s.spawn(work(&x))`",
+                    label, self.display_type(applied)));
+            }
+            if mutable {
+                return Some(format!(
+                    "{} is a mutable borrow, `{}`, and a task of a scope can borrow only shared data",
+                    label, self.display_type(applied)));
+            }
+            return match self.marker_status("Sync", inner) {
+                Some(true)  => None,
+                Some(false) => Some(format!(
+                    "{} borrows `{}`, which is not `Sync`", label, self.display_type(inner))),
+                None        => Some(format!("{} borrows a type that is not known here", label)),
+            };
+        }
+        self.send_problem(label, ty)
     }
 
     fn first_not_send(&mut self, origins: &[Span]) -> Option<String> {

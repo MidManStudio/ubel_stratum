@@ -10,6 +10,7 @@
 //! could be waiting for is announced to it with `Executor::wake`.
 
 use std::collections::VecDeque;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -17,6 +18,7 @@ use crate::ast::common::Span;
 
 use super::executor::Executor;
 use super::park::Blocking;
+use super::cancel::CancelToken;
 use super::send::Sent;
 use super::value::FunctionId;
 
@@ -30,6 +32,77 @@ pub enum SendFn {
     Lambda { span: Span, captured: Vec<String> },
 }
 
+/// The handle's reference to the slot of a spawned task. Dropping the last handle of a task that was
+/// never awaited tells the slot, which reports a failure of the task that nobody can receive
+/// (`TaskSlot::detach`). `into_slot` is the await: it takes the slot and reports nothing.
+pub struct SlotRef {
+    slot:  Option<Arc<TaskSlot>>,
+    /// A clone of a handle's state shares the slot but is not the handle: only the first one detaches.
+    owner: bool,
+}
+
+impl SlotRef {
+    pub fn new(slot: Arc<TaskSlot>) -> SlotRef {
+        SlotRef { slot: Some(slot), owner: true }
+    }
+
+    /// The slot, for the await that takes the outcome.
+    pub fn into_slot(mut self) -> Arc<TaskSlot> {
+        self.owner = false;
+        self.slot.take().expect("a slot reference holds its slot until it is taken")
+    }
+}
+
+impl std::ops::Deref for SlotRef {
+    type Target = Arc<TaskSlot>;
+    fn deref(&self) -> &Arc<TaskSlot> {
+        self.slot.as_ref().expect("a slot reference holds its slot until it is taken")
+    }
+}
+
+impl Clone for SlotRef {
+    fn clone(&self) -> SlotRef {
+        SlotRef { slot: self.slot.clone(), owner: false }
+    }
+}
+
+impl std::fmt::Debug for SlotRef {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("SlotRef")
+    }
+}
+
+impl Drop for SlotRef {
+    fn drop(&mut self) {
+        if self.owner {
+            if let Some(slot) = &self.slot {
+                slot.detach();
+            }
+        }
+    }
+}
+
+/// What cancels a task (AS6). `token` is the task's own flag, chained to the flag of the scope it was
+/// spawned in. `scope` is the token of that scope: a task of a scope that fails or panics raises it, so
+/// the tasks beside it stop.
+#[derive(Debug, Clone)]
+pub struct Control {
+    pub token: Arc<CancelToken>,
+    pub scope: Option<Arc<CancelToken>>,
+}
+
+impl Control {
+    /// A task that nothing but its own handle cancels (`Task.spawn`).
+    pub fn detached() -> Control {
+        Control { token: CancelToken::new(None), scope: None }
+    }
+
+    /// A task of the scope whose token is `scope`.
+    pub fn in_scope(scope: Arc<CancelToken>) -> Control {
+        Control { token: CancelToken::new(Some(scope.clone())), scope: Some(scope) }
+    }
+}
+
 /// A task that can be handed to another thread: what to run and the values to run it with.
 /// `values` holds the receiver (when `has_receiver`), then the `n_args` arguments, then one value
 /// for each name in `Lambda::captured`, all copied together.
@@ -39,6 +112,7 @@ pub struct SendTask {
     pub has_receiver: bool,
     pub n_args:       usize,
     pub values:       Sent,
+    pub control:      Control,
 }
 
 /// How a task ended.
@@ -50,6 +124,8 @@ pub enum Outcome {
     Failed(Sent),
     /// It panicked, or could not return what it computed.
     Panicked(String),
+    /// It was cancelled and stopped (AS6). Awaiting it raises the cancellation.
+    Cancelled,
 }
 
 #[derive(Debug)]
@@ -67,12 +143,41 @@ enum SlotState {
 /// The slot never blocks: the waiter parks through the pool's executor until `is_done`.
 #[derive(Debug)]
 pub struct TaskSlot {
-    state: Mutex<SlotState>,
+    state:    Mutex<SlotState>,
+    control:  Control,
+    /// The handle of the task was dropped without an `await` (AS6): a failure of the task is reported.
+    detached: AtomicBool,
+    /// A failure was reported already.
+    reported: AtomicBool,
 }
 
 impl TaskSlot {
     pub fn new(task: SendTask) -> Arc<TaskSlot> {
-        Arc::new(TaskSlot { state: Mutex::new(SlotState::Queued(task)) })
+        let control = task.control.clone();
+        Arc::new(TaskSlot {
+            state:    Mutex::new(SlotState::Queued(task)),
+            control,
+            detached: AtomicBool::new(false),
+            reported: AtomicBool::new(false),
+        })
+    }
+
+    /// What cancels the task of this slot.
+    pub fn control(&self) -> &Control {
+        &self.control
+    }
+
+    /// The outcome of a task that has ended and whose outcome nobody took: `None` while the task
+    /// has not ended and after an awaiter took the outcome (it was delivered there).
+    pub fn try_take_outcome(&self) -> Option<Outcome> {
+        let mut st = self.state.lock().unwrap();
+        match std::mem::replace(&mut *st, SlotState::Taken) {
+            SlotState::Done(outcome) => Some(outcome),
+            other => {
+                *st = other;
+                None
+            }
+        }
     }
 
     /// Take the task to run it, if no one has yet. Exactly one caller gets it.
@@ -91,6 +196,40 @@ impl TaskSlot {
     /// (`PoolShared::finish`); on its own this does not wake anyone.
     pub fn finish(&self, outcome: Outcome) {
         *self.state.lock().unwrap() = SlotState::Done(outcome);
+        self.report_if_detached();
+    }
+
+    /// The last handle of the task was dropped without awaiting it. A task that failed or panicked
+    /// already is reported now, one that is still running is reported when it ends. A task of a scope
+    /// is never reported here: the end of its block raises the failure.
+    pub fn detach(&self) {
+        self.detached.store(true, Ordering::SeqCst);
+        self.report_if_detached();
+    }
+
+    fn report_if_detached(&self) {
+        if !self.detached.load(Ordering::SeqCst) || self.control.scope.is_some() {
+            return;
+        }
+        let what = {
+            let mut st = self.state.lock().unwrap();
+            if !matches!(&*st, SlotState::Done(Outcome::Panicked(_) | Outcome::Failed(_))) {
+                return;
+            }
+            if self.reported.swap(true, Ordering::SeqCst) {
+                return;
+            }
+            let SlotState::Done(outcome) = std::mem::replace(&mut *st, SlotState::Taken) else { return; };
+            match outcome {
+                Outcome::Panicked(msg) => format!("a task panicked and nobody awaited it: {msg}"),
+                Outcome::Failed(sent)  => {
+                    let shown = sent.decode().pop().map(|v| v.to_string()).unwrap_or_default();
+                    format!("a task failed and nobody awaited it: {shown}")
+                }
+                Outcome::Done(_) | Outcome::Cancelled => return,
+            }
+        };
+        super::detached::report(&what);
     }
 
     /// Has the task ended? True once its outcome was left, also after it was taken.
@@ -350,7 +489,10 @@ mod tests {
     }
 
     fn task() -> SendTask {
-        SendTask { func: SendFn::Declared(0), has_receiver: false, n_args: 0, values: encode(&[], 0).unwrap() }
+        SendTask {
+            func: SendFn::Declared(0), has_receiver: false, n_args: 0, values: encode(&[], 0).unwrap(),
+            control: Control::detached(),
+        }
     }
 
     fn done() -> Outcome {
@@ -712,5 +854,111 @@ mod tests {
         let began = std::time::Instant::now();
         assert!(matches!(pool.next_for(true), Next::Stop));
         assert!(began.elapsed() < Duration::from_secs(5));
+    }
+
+    // ── Handles that are dropped (AS6) ──────────────────────────────────────────
+
+    static SEEN: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+    /// Collect the reports of the whole test process. Every test names its failure with a text of its
+    /// own, so the tests can run side by side.
+    fn collect_reports() {
+        static ONCE: std::sync::Once = std::sync::Once::new();
+        ONCE.call_once(|| {
+            crate::interpreter::detached::set_reporter(Some(Arc::new(|m: &str| {
+                SEEN.lock().unwrap().push(m.to_string());
+            })));
+        });
+    }
+
+    fn times_reported(text: &str) -> usize {
+        SEEN.lock().unwrap().iter().filter(|m| m.contains(text)).count()
+    }
+
+    fn ended_with(slot: &Arc<TaskSlot>, outcome: Outcome) {
+        let _task = slot.claim().expect("the slot was queued");
+        slot.finish(outcome);
+    }
+
+    #[test]
+    fn a_handle_dropped_after_its_task_panicked_reports_the_panic_once() {
+        collect_reports();
+        let slot = TaskSlot::new(task());
+        let handle = SlotRef::new(slot.clone());
+        ended_with(&slot, Outcome::Panicked("detached-panic-before".to_string()));
+        assert_eq!(times_reported("detached-panic-before"), 0, "nothing is reported while the handle lives");
+        drop(handle);
+        assert_eq!(times_reported("detached-panic-before"), 1);
+        assert!(SEEN.lock().unwrap().iter().any(|m| m == "a task panicked and nobody awaited it: detached-panic-before"));
+        slot.detach();
+        assert_eq!(times_reported("detached-panic-before"), 1, "a second detach reports nothing more");
+    }
+
+    #[test]
+    fn a_handle_dropped_before_its_task_ends_reports_when_the_task_does() {
+        collect_reports();
+        let slot = TaskSlot::new(task());
+        drop(SlotRef::new(slot.clone()));
+        assert_eq!(times_reported("detached-panic-after"), 0, "the task has not ended");
+        ended_with(&slot, Outcome::Panicked("detached-panic-after".to_string()));
+        assert_eq!(times_reported("detached-panic-after"), 1);
+    }
+
+    #[test]
+    fn a_failure_is_reported_with_its_value() {
+        collect_reports();
+        let slot = TaskSlot::new(task());
+        ended_with(&slot, Outcome::Failed(encode(&[crate::interpreter::value::Value::str_from("detached-fail-value")], 0).unwrap()));
+        drop(SlotRef::new(slot.clone()));
+        assert!(SEEN.lock().unwrap().iter().any(|m| m == "a task failed and nobody awaited it: detached-fail-value"));
+    }
+
+    #[test]
+    fn an_awaited_task_is_not_reported() {
+        collect_reports();
+        let slot = TaskSlot::new(task());
+        let handle = SlotRef::new(slot.clone());
+        ended_with(&slot, Outcome::Panicked("detached-awaited".to_string()));
+        let taken = handle.into_slot();
+        assert!(matches!(taken.take(), Outcome::Panicked(_)));
+        drop(taken);
+        slot.detach();
+        assert_eq!(times_reported("detached-awaited"), 0, "the outcome was taken by the await");
+    }
+
+    #[test]
+    fn a_task_that_returned_or_was_cancelled_is_not_reported() {
+        collect_reports();
+        let done = TaskSlot::new(task());
+        ended_with(&done, Outcome::Done(encode(&[crate::interpreter::value::Value::Int(1)], 0).unwrap()));
+        drop(SlotRef::new(done));
+        let cancelled = TaskSlot::new(task());
+        ended_with(&cancelled, Outcome::Cancelled);
+        drop(SlotRef::new(cancelled.clone()));
+        assert_eq!(SEEN.lock().unwrap().iter().filter(|m| m.contains("nobody awaited it: 1")).count(), 0);
+        assert!(!SEEN.lock().unwrap().iter().any(|m| m.contains("cancel")));
+    }
+
+    #[test]
+    fn a_task_of_a_scope_is_not_reported_when_its_handle_is_dropped() {
+        collect_reports();
+        let mut t = task();
+        t.control = Control::in_scope(CancelToken::new(None));
+        let slot = TaskSlot::new(t);
+        ended_with(&slot, Outcome::Panicked("detached-scoped".to_string()));
+        drop(SlotRef::new(slot.clone()));
+        assert_eq!(times_reported("detached-scoped"), 0, "the end of the block of the scope raises it");
+    }
+
+    #[test]
+    fn a_clone_of_a_handle_does_not_detach_the_task() {
+        collect_reports();
+        let slot = TaskSlot::new(task());
+        ended_with(&slot, Outcome::Panicked("detached-clone".to_string()));
+        let handle = SlotRef::new(slot.clone());
+        drop(handle.clone());
+        assert_eq!(times_reported("detached-clone"), 0, "only the handle itself detaches");
+        drop(handle);
+        assert_eq!(times_reported("detached-clone"), 1);
     }
 }

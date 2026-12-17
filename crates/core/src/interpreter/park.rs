@@ -23,6 +23,7 @@
 use std::cell::RefCell;
 use std::sync::Arc;
 
+use super::cancel::{self, Cancelled};
 use super::executor::Executor;
 
 thread_local! {
@@ -86,9 +87,33 @@ fn current() -> Option<Arc<dyn Executor>> {
     EXECUTOR.with(|e| e.borrow().clone())
 }
 
-/// Wait until `ready()` holds. `ready` must take no lock and only read atomics, as
+/// Wait until `ready()` holds, or until the task this thread is running is cancelled (AS6): the
+/// wait then ends with `Err(Cancelled)` and the caller unwinds. A condition that holds wins over a
+/// cancellation that arrived at the same time. `ready` must take no lock and only read atomics, as
 /// `Executor::park_until` requires.
-pub fn park_until(ready: &dyn Fn() -> bool) {
+pub fn park_until(ready: &dyn Fn() -> bool) -> Result<(), Cancelled> {
+    let Some(token) = cancel::current_for_wait() else {
+        park_until_uncancellable(ready);
+        return Ok(());
+    };
+    let cancelled = std::cell::Cell::new(false);
+    let either = || {
+        if ready() {
+            true
+        } else if token.is_cancelled() {
+            cancelled.set(true);
+            true
+        } else {
+            false
+        }
+    };
+    park_until_uncancellable(&either);
+    if cancelled.get() { Err(Cancelled) } else { Ok(()) }
+}
+
+/// Wait until `ready()` holds, whatever happens to the task. The end of a scope waits like this for
+/// its children: a cancelled task has to see them stop before it goes on.
+pub fn park_until_uncancellable(ready: &dyn Fn() -> bool) {
     match current() {
         Some(exec) => {
             // A condition that already holds is no wait, and holds no worker.
@@ -106,9 +131,32 @@ pub fn park_until(ready: &dyn Fn() -> bool) {
     }
 }
 
-/// Like [`park_until`], but gives up at `deadline`: `true` when `ready()` held, `false` when the time
-/// ran out first. A thread with no executor polls, as `park_until` does.
-pub fn park_until_deadline(ready: &dyn Fn() -> bool, deadline: std::time::Instant) -> bool {
+/// Like [`park_until`], but gives up at `deadline`: `Ok(true)` when `ready()` held, `Ok(false)` when
+/// the time ran out first, `Err(Cancelled)` when the task was cancelled while it waited. A thread
+/// with no executor polls, as `park_until` does.
+pub fn park_until_deadline(
+    ready:    &dyn Fn() -> bool,
+    deadline: std::time::Instant,
+) -> Result<bool, Cancelled> {
+    let Some(token) = cancel::current_for_wait() else {
+        return Ok(park_until_deadline_uncancellable(ready, deadline));
+    };
+    let cancelled = std::cell::Cell::new(false);
+    let either = || {
+        if ready() {
+            true
+        } else if token.is_cancelled() {
+            cancelled.set(true);
+            true
+        } else {
+            false
+        }
+    };
+    let held = park_until_deadline_uncancellable(&either, deadline);
+    if cancelled.get() { Err(Cancelled) } else { Ok(held) }
+}
+
+fn park_until_deadline_uncancellable(ready: &dyn Fn() -> bool, deadline: std::time::Instant) -> bool {
     match current() {
         Some(exec) => {
             if ready() {
@@ -147,9 +195,9 @@ mod tests {
     #[test]
     fn a_timed_wait_without_an_executor_polls_and_gives_up_at_the_deadline() {
         let started = std::time::Instant::now();
-        assert!(!park_until_deadline(&|| false, started + Duration::from_millis(30)));
+        assert!(!park_until_deadline(&|| false, started + Duration::from_millis(30)).unwrap());
         assert!(started.elapsed() >= Duration::from_millis(30));
-        assert!(park_until_deadline(&|| true, started));
+        assert!(park_until_deadline(&|| true, started).unwrap());
     }
 
     #[test]
@@ -157,7 +205,7 @@ mod tests {
         let exec: Arc<dyn Executor> = Arc::new(DefaultExecutor::new());
         attach(exec);
         let started = std::time::Instant::now();
-        assert!(!park_until_deadline(&|| false, started + Duration::from_millis(30)));
+        assert!(!park_until_deadline(&|| false, started + Duration::from_millis(30)).unwrap());
         assert!(started.elapsed() >= Duration::from_millis(30));
         detach();
     }
@@ -172,7 +220,7 @@ mod tests {
                 flag.store(true, Ordering::SeqCst);
             })
         };
-        park_until(&|| flag.load(Ordering::SeqCst));
+        park_until(&|| flag.load(Ordering::SeqCst)).unwrap();
         setter.join().unwrap();
     }
 
@@ -184,7 +232,7 @@ mod tests {
             let (exec, flag) = (exec.clone(), flag.clone());
             std::thread::spawn(move || {
                 attach(exec);
-                park_until(&|| flag.load(Ordering::SeqCst));
+                park_until(&|| flag.load(Ordering::SeqCst)).unwrap();
                 detach();
             })
         };
@@ -233,8 +281,8 @@ mod tests {
         attach(exec.clone());
         let count = Arc::new(Count::default());
         attach_blocking(count.clone());
-        park_until(&|| true);
-        assert!(park_until_deadline(&|| true, std::time::Instant::now()));
+        park_until(&|| true).unwrap();
+        assert!(park_until_deadline(&|| true, std::time::Instant::now()).unwrap());
         assert_eq!(count.begun.load(Ordering::SeqCst), 0, "a condition that holds is no wait");
 
         let flag = Arc::new(AtomicBool::new(false));
@@ -246,12 +294,12 @@ mod tests {
                 exec.wake();
             })
         };
-        park_until(&|| flag.load(Ordering::SeqCst));
+        park_until(&|| flag.load(Ordering::SeqCst)).unwrap();
         setter.join().unwrap();
         assert_eq!((count.begun.load(Ordering::SeqCst), count.ended.load(Ordering::SeqCst)), (1, 1));
 
         let started = std::time::Instant::now();
-        assert!(!park_until_deadline(&|| false, started + Duration::from_millis(30)));
+        assert!(!park_until_deadline(&|| false, started + Duration::from_millis(30)).unwrap());
         assert_eq!((count.begun.load(Ordering::SeqCst), count.ended.load(Ordering::SeqCst)), (2, 2));
         detach_blocking();
         detach();
@@ -264,8 +312,117 @@ mod tests {
         let count = Arc::new(Count::default());
         attach_blocking(count.clone());
         detach_blocking();
-        assert!(!park_until_deadline(&|| false, std::time::Instant::now() + Duration::from_millis(20)));
+        assert!(!park_until_deadline(&|| false, std::time::Instant::now() + Duration::from_millis(20)).unwrap());
         assert_eq!(count.begun.load(Ordering::SeqCst), 0);
         detach();
+    }
+
+    // ── Cancellation (AS6) ──────────────────────────────────────────────────────
+
+    #[test]
+    fn a_wait_of_a_cancelled_task_ends_at_once_with_cancelled() {
+        let token = cancel::CancelToken::new(None);
+        let _entered = cancel::enter(Some(token.clone()));
+        token.cancel();
+        let started = std::time::Instant::now();
+        assert_eq!(park_until(&|| false), Err(Cancelled));
+        assert_eq!(park_until_deadline(&|| false, started + Duration::from_secs(30)), Err(Cancelled));
+        assert!(started.elapsed() < Duration::from_secs(5), "neither wait went on to its deadline");
+    }
+
+    #[test]
+    fn a_condition_that_holds_wins_over_a_cancellation() {
+        let token = cancel::CancelToken::new(None);
+        let _entered = cancel::enter(Some(token.clone()));
+        token.cancel();
+        assert_eq!(park_until(&|| true), Ok(()));
+        assert_eq!(park_until_deadline(&|| true, std::time::Instant::now()), Ok(true));
+    }
+
+    #[test]
+    fn a_task_that_is_not_cancelled_waits_as_before() {
+        let token = cancel::CancelToken::new(None);
+        let _entered = cancel::enter(Some(token));
+        let started = std::time::Instant::now();
+        assert_eq!(park_until_deadline(&|| false, started + Duration::from_millis(30)), Ok(false));
+        assert!(started.elapsed() >= Duration::from_millis(30));
+    }
+
+    #[test]
+    fn a_task_cancelled_while_it_waits_stops_waiting_through_an_executor() {
+        let exec: Arc<dyn Executor> = Arc::new(DefaultExecutor::new());
+        let token = cancel::CancelToken::new(None);
+        let waiter = {
+            let (exec, token) = (exec.clone(), token.clone());
+            std::thread::spawn(move || {
+                attach(exec);
+                let _entered = cancel::enter(Some(token));
+                let outcome = park_until(&|| false);
+                detach();
+                outcome
+            })
+        };
+        std::thread::sleep(Duration::from_millis(50));
+        // The thread that cancels has the executor too, so its wake reaches the waiter.
+        attach(exec);
+        token.cancel();
+        detach();
+        assert_eq!(waiter.join().unwrap(), Err(Cancelled));
+    }
+
+    #[test]
+    fn a_task_cancelled_while_it_waits_stops_waiting_without_an_executor() {
+        let token = cancel::CancelToken::new(None);
+        let canceller = {
+            let token = token.clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(30));
+                token.cancel();
+            })
+        };
+        let _entered = cancel::enter(Some(token));
+        assert_eq!(park_until(&|| false), Err(Cancelled));
+        canceller.join().unwrap();
+    }
+
+    #[test]
+    fn a_suppressed_wait_ignores_the_cancellation_and_waits_for_its_condition() {
+        let token = cancel::CancelToken::new(None);
+        let _entered = cancel::enter(Some(token.clone()));
+        token.cancel();
+        let flag = Arc::new(AtomicBool::new(false));
+        let setter = {
+            let flag = flag.clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(40));
+                flag.store(true, Ordering::SeqCst);
+            })
+        };
+        let started = std::time::Instant::now();
+        {
+            let _keep = cancel::suppress();
+            assert_eq!(park_until(&|| flag.load(Ordering::SeqCst)), Ok(()));
+        }
+        assert!(started.elapsed() >= Duration::from_millis(35), "it waited for the flag");
+        setter.join().unwrap();
+        assert_eq!(park_until(&|| false), Err(Cancelled), "the suppression ended with its guard");
+    }
+
+    #[test]
+    fn the_end_of_a_scope_waits_uncancellably_even_for_a_cancelled_task() {
+        let token = cancel::CancelToken::new(None);
+        let _entered = cancel::enter(Some(token.clone()));
+        token.cancel();
+        let flag = Arc::new(AtomicBool::new(false));
+        let setter = {
+            let flag = flag.clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(40));
+                flag.store(true, Ordering::SeqCst);
+            })
+        };
+        park_until_uncancellable(&|| flag.load(Ordering::SeqCst));
+        assert!(flag.load(Ordering::SeqCst));
+        setter.join().unwrap();
     }
 }

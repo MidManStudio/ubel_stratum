@@ -1,0 +1,73 @@
+// tests/fixtures/err_scope_combined.ubl
+// Scopes (AS6) wrongly used inside a program that also uses what came before: locks, channels, atomics,
+// `Duration`. A scope that is not bound by `using` is `TYPE-156`. A lock guard held across an `await`
+// in a task of a scope is `TYPE-154` (a scope does not change that rule), a lock call that no `using` binds
+// is `TYPE-152`, and a write to the data that a task borrows is `TYPE-157` also when the task reads it
+// under a lock of its own. A scope cannot be taken by a task (`TYPE-147`), and a channel of a value that
+// is not `Send` is still `TYPE-155` inside a scope. Each of these is a different rule that happens to
+// meet another in the same function.
+// Expected: sema FAIL (TaskNotSend TYPE-147 once, GuardNotInUsing TYPE-152 once, GuardAcrossAwait
+// TYPE-154 once, ChannelNotSend TYPE-155 once, ScopeNotInUsing TYPE-156 once, ScopeBorrowConflict
+// TYPE-157 twice).
+
+struct Config {
+    limit: int,
+}
+impl Send for Config { }
+impl Sync for Config { }
+
+struct Handle {
+    id: int,
+}
+
+async fn limit_of(c: &Config) Task<int> {
+    return c.limit
+}
+
+async fn other() Task<int> {
+    return 2
+}
+
+async fn holds_across_await(m: Mutex<int>) Task<int> {
+    using let g = m.lock() {
+        let v = await other();
+        *g += v
+    }
+    return 1
+}
+
+fn unbound_scope_and_lock(m: Mutex<int>) void {
+    let s = Task.scope()
+    let g = m.lock()
+}
+
+fn writes_while_borrowed(m: Mutex<int>) void {
+    let mut c = Config { limit = 3 }
+    let total = Atomic.new(0)
+    using let s = Task.scope() {
+        s.spawn(limit_of(&c))
+        s.spawn(holds_across_await(m))
+        c.limit = 4
+        using let g = m.lock_timeout(Duration.millis(10)) {
+            c = Config { limit = 5 }
+        }
+        total.fetch_add(1)
+    }
+}
+
+fn takes_the_scope() void {
+    using let s = Task.scope() {
+        Task.spawn(async { s.cancel() })
+    }
+}
+
+fn a_channel_of_a_value_that_is_not_send() void {
+    let ch: Channel<Handle> = Channel.new()
+    using let s = Task.scope() {
+        s.spawn(other())
+        ch.send(Handle { id = 1 })
+    }
+}
+
+fn main() void {
+}

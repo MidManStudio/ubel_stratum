@@ -105,6 +105,7 @@ impl<'a> InferCtx<'a> {
             SyncKind::Condvar => Some(self.infer_condvar_method(method, args, span)),
             SyncKind::Semaphore => Some(self.infer_semaphore_method(method, args, span)),
             SyncKind::Barrier => Some(self.infer_barrier_method(method, args, span)),
+            SyncKind::Scope => Some(self.infer_scope_method(method, args, span)),
             // A guard is looked through to what it holds: its methods are the contents' methods.
             _ => None,
         }

@@ -17,6 +17,7 @@
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::Mutex;
 
+use super::cancel::Cancelled;
 use super::park;
 
 pub struct BarrierCell {
@@ -55,7 +56,7 @@ impl BarrierCell {
 
     /// Wait through the executor until `parties` tasks have called `wait`. `true` for the task that
     /// came last, `false` for the others.
-    pub fn wait(&self) -> bool {
+    pub fn wait(&self) -> Result<bool, Cancelled> {
         let round = {
             let mut arrived = self.arrived.lock().unwrap_or_else(|e| e.into_inner());
             let round = self.round.load(Ordering::SeqCst);
@@ -70,13 +71,22 @@ impl BarrierCell {
                 if self.parties > 1 {
                     park::wake();
                 }
-                return true;
+                return Ok(true);
             }
             self.waiting.store(*arrived, Ordering::SeqCst);
             round
         };
-        park::park_until(&|| self.round.load(Ordering::SeqCst) != round);
-        false
+        if park::park_until(&|| self.round.load(Ordering::SeqCst) != round).is_err() {
+            // A cancelled task leaves the round it joined, so the tasks that stay are not counted
+            // as waiting for it. When the round has moved on the task was already let go.
+            let mut arrived = self.arrived.lock().unwrap_or_else(|e| e.into_inner());
+            if self.round.load(Ordering::SeqCst) == round {
+                *arrived = arrived.saturating_sub(1);
+                self.waiting.store(*arrived, Ordering::SeqCst);
+                return Err(Cancelled);
+            }
+        }
+        Ok(false)
     }
 }
 
@@ -100,8 +110,8 @@ mod tests {
     #[test]
     fn a_barrier_for_one_task_never_waits_and_always_leads() {
         let b = BarrierCell::new(1).unwrap();
-        assert!(b.wait());
-        assert!(b.wait());
+        assert!(b.wait().unwrap());
+        assert!(b.wait().unwrap());
         assert_eq!(b.waiting(), 0);
     }
 
@@ -116,7 +126,7 @@ mod tests {
             handles.push(std::thread::spawn(move || {
                 park::attach(exec);
                 before.fetch_add(1, Ordering::SeqCst);
-                let led = b.wait();
+                let led = b.wait().unwrap();
                 // Everyone had arrived by the time anyone is let go.
                 let seen = before.load(Ordering::SeqCst);
                 park::detach();
@@ -137,7 +147,7 @@ mod tests {
             let (exec, b) = (exec.clone(), b.clone());
             std::thread::spawn(move || {
                 park::attach(exec);
-                let led = b.wait();
+                let led = b.wait().unwrap();
                 park::detach();
                 led
             })
@@ -146,7 +156,7 @@ mod tests {
         assert!(!first.is_finished(), "the second task has not come");
         assert_eq!(b.waiting(), 1);
         park::attach(exec);
-        let led = b.wait();
+        let led = b.wait().unwrap();
         park::detach();
         assert!(led, "the task that came last leads");
         assert!(!first.join().unwrap());
@@ -163,7 +173,7 @@ mod tests {
             handles.push(std::thread::spawn(move || {
                 park::attach(exec);
                 for _ in 0..25 {
-                    if b.wait() {
+                    if b.wait().unwrap() {
                         leaders.fetch_add(1, Ordering::SeqCst);
                     }
                 }
@@ -192,11 +202,11 @@ mod tests {
                 let mut bad = 0;
                 for round in 1..=20usize {
                     total.fetch_add(1, Ordering::SeqCst);
-                    b.wait();
+                    b.wait().unwrap();
                     if total.load(Ordering::SeqCst) != round * 3 {
                         bad += 1;
                     }
-                    b.wait();
+                    b.wait().unwrap();
                 }
                 park::detach();
                 bad

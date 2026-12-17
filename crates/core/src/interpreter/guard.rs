@@ -200,16 +200,19 @@ impl GuardCell {
         // that time lets nothing go twice.
         *self.contents.borrow_mut() = None;
         cell.release(self.mode);
-        let notified = match deadline {
+        let waited = match deadline {
             Some(deadline) => cv.park_until_deadline(&waiter, deadline),
-            None => {
-                cv.park(&waiter);
-                true
-            }
+            None => cv.park(&waiter).map(|_| true),
         };
-        cell.acquire(self.mode)?;
+        // Cancelled or not, the lock is taken again before the guard is used or ends, so a task that
+        // is cancelled in the middle of a wait unwinds holding what its `using` will let go.
+        let relock = {
+            let _keep = super::cancel::suppress();
+            cell.acquire(self.mode)
+        };
+        relock?;
         *self.contents.borrow_mut() = Some(cell.load());
-        Ok(notified)
+        Ok(waited?)
     }
 }
 

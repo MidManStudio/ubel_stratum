@@ -12,6 +12,7 @@
 
 use std::sync::atomic::{AtomicI64, AtomicUsize, Ordering};
 
+use super::cancel::Cancelled;
 use super::park;
 
 pub struct SemaphoreCell {
@@ -49,33 +50,34 @@ impl SemaphoreCell {
     }
 
     /// Take a permit, waiting through the executor while there is none.
-    pub fn acquire(&self) {
+    pub fn acquire(&self) -> Result<(), Cancelled> {
         loop {
             if self.try_acquire() {
-                return;
+                return Ok(());
             }
             self.waiters.fetch_add(1, Ordering::SeqCst);
-            park::park_until(&|| self.permits.load(Ordering::SeqCst) > 0);
+            let parked = park::park_until(&|| self.permits.load(Ordering::SeqCst) > 0);
             self.waiters.fetch_sub(1, Ordering::SeqCst);
+            parked?;
         }
     }
 
     /// Take a permit, waiting through the executor until `deadline` while there is none. `false` when
     /// the time ran out first. A deadline already past still takes a permit that is there.
-    pub fn acquire_until(&self, deadline: std::time::Instant) -> bool {
+    pub fn acquire_until(&self, deadline: std::time::Instant) -> Result<bool, Cancelled> {
         loop {
             if self.try_acquire() {
-                return true;
+                return Ok(true);
             }
             if std::time::Instant::now() >= deadline {
-                return false;
+                return Ok(false);
             }
             self.waiters.fetch_add(1, Ordering::SeqCst);
-            let ready = park::park_until_deadline(&|| self.permits.load(Ordering::SeqCst) > 0, deadline);
+            let parked = park::park_until_deadline(&|| self.permits.load(Ordering::SeqCst) > 0, deadline);
             self.waiters.fetch_sub(1, Ordering::SeqCst);
-            if !ready {
+            if !parked? {
                 // A permit that came at the deadline is still taken.
-                return self.try_acquire();
+                return Ok(self.try_acquire());
             }
         }
     }
@@ -116,9 +118,9 @@ mod tests {
     #[test]
     fn acquire_takes_a_permit_and_release_gives_it_back() {
         let s = SemaphoreCell::new(2).unwrap();
-        s.acquire();
+        s.acquire().unwrap();
         assert_eq!(s.available(), 1);
-        s.acquire();
+        s.acquire().unwrap();
         assert_eq!(s.available(), 0);
         s.release().unwrap();
         assert_eq!(s.available(), 1);
@@ -138,16 +140,16 @@ mod tests {
     #[test]
     fn a_timed_acquire_takes_a_permit_that_is_there_even_with_a_deadline_already_past() {
         let s = SemaphoreCell::new(1).unwrap();
-        assert!(s.acquire_until(std::time::Instant::now() - Duration::from_millis(5)));
+        assert!(s.acquire_until(std::time::Instant::now() - Duration::from_millis(5)).unwrap());
         assert_eq!(s.available(), 0);
-        assert!(!s.acquire_until(std::time::Instant::now() - Duration::from_millis(5)));
+        assert!(!s.acquire_until(std::time::Instant::now() - Duration::from_millis(5)).unwrap());
     }
 
     #[test]
     fn a_timed_acquire_gives_up_at_the_deadline_and_takes_nothing() {
         let s = SemaphoreCell::new(0).unwrap();
         let started = std::time::Instant::now();
-        assert!(!s.acquire_until(started + Duration::from_millis(40)));
+        assert!(!s.acquire_until(started + Duration::from_millis(40)).unwrap());
         assert!(started.elapsed() >= Duration::from_millis(40));
         assert_eq!(s.available(), 0);
         assert_eq!(s.waiters.load(Ordering::SeqCst), 0, "the waiter is not left counted");
@@ -162,7 +164,7 @@ mod tests {
             let (exec, s) = (exec.clone(), s.clone());
             std::thread::spawn(move || {
                 park::attach(exec);
-                let got = s.acquire_until(std::time::Instant::now() + Duration::from_secs(30));
+                let got = s.acquire_until(std::time::Instant::now() + Duration::from_secs(30)).unwrap();
                 park::detach();
                 got
             })
@@ -200,7 +202,7 @@ mod tests {
             let (exec, s) = (exec.clone(), s.clone());
             std::thread::spawn(move || {
                 park::attach(exec);
-                s.acquire();
+                s.acquire().unwrap();
                 park::detach();
             })
         };
@@ -225,7 +227,7 @@ mod tests {
             handles.push(std::thread::spawn(move || {
                 park::attach(exec);
                 for _ in 0..20 {
-                    s.acquire();
+                    s.acquire().unwrap();
                     let now = inside.fetch_add(1, Ordering::SeqCst) + 1;
                     most.fetch_max(now, Ordering::SeqCst);
                     std::thread::yield_now();
@@ -251,7 +253,7 @@ mod tests {
             let (exec, s) = (exec.clone(), s.clone());
             handles.push(std::thread::spawn(move || {
                 park::attach(exec);
-                s.acquire();
+                s.acquire().unwrap();
                 park::detach();
             }));
         }

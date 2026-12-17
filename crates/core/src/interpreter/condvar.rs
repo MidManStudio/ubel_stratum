@@ -30,6 +30,7 @@ use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
+use super::cancel::Cancelled;
 use super::park;
 
 /// One task that waits. Its flag is the only thing the park condition reads.
@@ -69,17 +70,27 @@ impl CondvarCell {
     }
 
     /// Wait through the executor until a notification releases `waiter`.
-    pub fn park(&self, waiter: &Arc<Waiter>) {
-        park::park_until(&|| waiter.is_released());
+    pub fn park(&self, waiter: &Arc<Waiter>) -> Result<(), Cancelled> {
+        if park::park_until(&|| waiter.is_released()).is_err() {
+            // A waiter leaves the queue when it is cancelled. A notification that came in the
+            // meantime is not lost: the wait was over, and the cancellation shows at the next check.
+            return if self.cancel(waiter) { Ok(()) } else { Err(Cancelled) };
+        }
+        Ok(())
     }
 
     /// Wait through the executor until a notification releases `waiter` or `deadline` passes. `true`
     /// when it was notified, `false` when the time ran out first; a timed-out waiter has left the queue.
-    pub fn park_until_deadline(&self, waiter: &Arc<Waiter>, deadline: std::time::Instant) -> bool {
-        if park::park_until_deadline(&|| waiter.is_released(), deadline) {
-            return true;
+    pub fn park_until_deadline(
+        &self,
+        waiter:   &Arc<Waiter>,
+        deadline: std::time::Instant,
+    ) -> Result<bool, Cancelled> {
+        match park::park_until_deadline(&|| waiter.is_released(), deadline) {
+            Ok(true)  => Ok(true),
+            Ok(false) => Ok(self.cancel(waiter)),
+            Err(_)    => if self.cancel(waiter) { Ok(true) } else { Err(Cancelled) },
         }
-        self.cancel(waiter)
     }
 
     /// Leave the queue without having been notified. `false` when the waiter was still queued and is
@@ -216,7 +227,7 @@ mod tests {
         let cv = CondvarCell::new();
         let waiter = cv.register();
         let started = Instant::now();
-        assert!(!cv.park_until_deadline(&waiter, started + Duration::from_millis(40)));
+        assert!(!cv.park_until_deadline(&waiter, started + Duration::from_millis(40)).unwrap());
         assert!(started.elapsed() >= Duration::from_millis(40));
         assert_eq!(cv.waiting(), 0, "the waiter that gave up is no longer counted");
         assert!(!waiter.is_released());
@@ -226,7 +237,7 @@ mod tests {
     fn a_waiter_that_timed_out_does_not_swallow_the_next_notify_one() {
         let cv = CondvarCell::new();
         let gone = cv.register();
-        assert!(!cv.park_until_deadline(&gone, Instant::now() - Duration::from_millis(1)));
+        assert!(!cv.park_until_deadline(&gone, Instant::now() - Duration::from_millis(1)).unwrap());
         let stays = cv.register();
         cv.notify_one();
         assert!(stays.is_released(), "the notification went to the task that is still waiting");
@@ -239,7 +250,7 @@ mod tests {
         let waiter = cv.register();
         cv.notify_one();
         // The deadline is past, but the notification came first: it was notified.
-        assert!(cv.park_until_deadline(&waiter, Instant::now() - Duration::from_millis(1)));
+        assert!(cv.park_until_deadline(&waiter, Instant::now() - Duration::from_millis(1)).unwrap());
     }
 
     #[test]
@@ -267,7 +278,7 @@ mod tests {
             let (exec, cv, waiter) = (exec.clone(), cv.clone(), waiter.clone());
             std::thread::spawn(move || {
                 park::attach(exec);
-                cv.park(&waiter);
+                cv.park(&waiter).unwrap();
                 park::detach();
             })
         };
@@ -289,7 +300,7 @@ mod tests {
             let (exec, cv, waiter) = (exec.clone(), cv.clone(), waiter.clone());
             std::thread::spawn(move || {
                 park::attach(exec);
-                let notified = cv.park_until_deadline(&waiter, Instant::now() + Duration::from_secs(30));
+                let notified = cv.park_until_deadline(&waiter, Instant::now() + Duration::from_secs(30)).unwrap();
                 park::detach();
                 notified
             })
@@ -312,7 +323,7 @@ mod tests {
             let (exec, cv) = (exec.clone(), cv.clone());
             handles.push(std::thread::spawn(move || {
                 park::attach(exec);
-                cv.park(&waiter);
+                cv.park(&waiter).unwrap();
                 park::detach();
             }));
         }

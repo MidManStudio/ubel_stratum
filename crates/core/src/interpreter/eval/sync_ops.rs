@@ -154,13 +154,13 @@ impl<'ast> Interpreter<'ast> {
 
     fn sync_load(&mut self, w: &Value) -> EvalResult {
         let cell  = Self::handle_arg("load", w)?;
-        let guard = cell.lock().map_err(Signal::Panic)?;
+        let guard = cell.lock().map_err(crate::interpreter::cancel::signal_of)?;
         Ok(guard.load())
     }
 
     fn sync_store(&mut self, w: &Value, value: &Value) -> EvalResult {
         let cell      = Self::handle_arg("store", w)?;
-        let mut guard = cell.lock().map_err(Signal::Panic)?;
+        let mut guard = cell.lock().map_err(crate::interpreter::cancel::signal_of)?;
         guard.put(value, self.declared_functions).map_err(refuse)?;
         Ok(Value::Void)
     }
@@ -171,7 +171,7 @@ impl<'ast> Interpreter<'ast> {
         let Value::Function(id) = f else {
             return Err(Signal::Panic(format!("`SyncShared.update` takes a function, got {}", f.type_name())));
         };
-        let mut guard = cell.lock().map_err(Signal::Panic)?;
+        let mut guard = cell.lock().map_err(crate::interpreter::cancel::signal_of)?;
         let next = self.call_function(*id, &[guard.load()])?;
         guard.put(&next, self.declared_functions).map_err(refuse)?;
         Ok(next)
@@ -194,7 +194,7 @@ impl<'ast> Interpreter<'ast> {
         let mut from = 0usize;
         for _ in 0..MAX_NESTING {
             let rest = &steps[from..];
-            let mut guard = cell.lock().map_err(Signal::Panic)?;
+            let mut guard = cell.lock().map_err(crate::interpreter::cancel::signal_of)?;
             let root = guard.load();
             let Some((last, parent_steps)) = rest.split_last() else {
                 guard.put(&value, self.declared_functions).map_err(refuse)?;
@@ -230,7 +230,7 @@ impl<'ast> Interpreter<'ast> {
         let mut from = 0usize;
         for _ in 0..MAX_NESTING {
             let rest = &steps[from..];
-            let mut guard = cell.lock().map_err(Signal::Panic)?;
+            let mut guard = cell.lock().map_err(crate::interpreter::cancel::signal_of)?;
             let root = guard.load();
             let Some((last, parent_steps)) = rest.split_last() else {
                 let new = combine(self, root)?;
@@ -272,7 +272,7 @@ impl<'ast> Interpreter<'ast> {
         let mut from = 0usize;
         for _ in 0..MAX_NESTING {
             let rest = &steps[from..];
-            let mut guard = cell.lock().map_err(Signal::Panic)?;
+            let mut guard = cell.lock().map_err(crate::interpreter::cancel::signal_of)?;
             let root = guard.load();
             let next = match self.walk(root.clone(), rest)? {
                 Reach::Handle(next, at) => Some((next, at)),
