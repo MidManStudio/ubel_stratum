@@ -2,8 +2,10 @@
 // that function's stack frame: nothing is allocated and nothing is freed. A struct value is still a pointer,
 // so field reads and writes are the same code as in HIGH and MID. A LOW function that gives a struct back
 // fills in an object its caller provides: a GC object when HIGH calls it, a slot of the caller's frame when
-// LOW does. The meaning is still the interpreter's (reference) meaning: `@copy` and the move rules come
-// with S2, so nothing here uses a value after it was passed on or bound to another name.
+// LOW does. `V` is `@copy` (D32.2) so that the move checker (S2b) accepts using it more than once; copying
+// itself comes with S2c and S2d, so for now the interpreter and the native build both still alias it, and
+// `bump` below shows that. `Tag` has a string, cannot be `@copy`, and moves.
+@copy
 struct V {
     x: int
     y: int

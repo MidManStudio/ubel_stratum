@@ -207,6 +207,20 @@ fn other_allocation_in_low_is_still_refused() {
     assert!(msg.contains("not supported yet"), "{msg}");
 }
 
+#[test]
+fn a_copy_struct_is_accepted_and_is_still_just_a_pointer_until_copying_is_built() {
+    let source = "@copy\nstruct V {\n    x: int\n    y: int\n}\n\n@tier(low)\nfn run(a: int) int {\n    let v = V { x = a, y = 1 }\n    return v.x + v.y\n}\n\nfn main() void {\n    println(run(1))\n}\n";
+    let ir = ir_for(source, &T64);
+    let body = function_body(&ir, "run");
+    assert!(body.contains("alloca %struct.V, align 16"), "{body}");
+}
+
+#[test]
+fn another_attribute_on_a_struct_is_still_refused() {
+    let source = "@doc(\"a vector\")\nstruct V {\n    x: int\n}\n\nfn main() void {\n    let v = V { x = 1 }\n    println(v.x)\n}\n";
+    not_supported(source, "attributes on structs");
+}
+
 // -- Build and run -------------------------------------------------------------------------------------------------------
 
 fn have_cc() -> bool {

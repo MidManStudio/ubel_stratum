@@ -1295,7 +1295,9 @@ impl<'a> Emitter<'a> {
                     self.handles.insert(s.name.to_string());
                     continue;
                 }
-                if !s.attributes.is_empty() {
+                // `@copy` (D32.2) is accepted and means nothing here yet: copying a `@copy` struct comes with S2c (the
+                // interpreter) and S2d (this emitter). Any other attribute is still refused.
+                if s.attributes.iter().any(|a| a.name != "copy") {
                     return unsupported(s.span, "attributes on structs");
                 }
                 if self.struct_ids.contains_key(s.name) {
