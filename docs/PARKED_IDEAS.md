@@ -891,6 +891,32 @@ types. `crates/rd_parser/tests/lock_try.rs` covers it, and `lock.rs` and `guard.
   waits out the 10 second keep-alive. A mutant that treats every worker as a normal one survives the run
   of the tests for that reason, and differs only after the keep-alive.
 
+## Found while building AS6 (parked)
+
+- Unknown members of a built-in namespace are not seen by sema: `Task.nonsense()` and `Math.nonsense(1)` pass
+  `ubel check` and panic when the program runs. The members are listed for completions (`builtins/mod.rs`) and
+  nothing checks a call against that list. Older than AS6, and a sema-accepts and run-time-panics case.
+- The check of the borrows of a scope reads assignments and `&mut`. A call that changes a value through a
+  method (`x.push(1)`) is not seen, and neither is a write through an alias made before the block, because a
+  HIGH list is a shared reference. The interpreter hands the task a copy, so nothing can go wrong there, but a
+  native backend that shares the memory of a borrow would have to close both.
+- A `Scope` cannot be written as a type, so a helper function cannot spawn into the scope of its caller. A helper
+  can build and return the tasks, and the block spawns them.
+- Cancellation is cooperative. A loop that neither awaits nor waits has to ask `Task.cancelled()`, and a task
+  that never does holds the end of its scope for good, because the end of a scope waits with cancellation
+  suppressed.
+- A cleanup that runs while its task unwinds from a cancellation is cancelled too, so a wait inside a `Dispose`
+  (a `send` that has to wait for room, a `recv`) ends at once with the cancellation. A cleanup that has to
+  wait cannot.
+- A task that spins (a loop on `Task.cancelled()`) holds a worker for good. The pool counts waits and not
+  spinning, so with fewer workers than spinning tasks the others do not start.
+- `t.cancel()` on a task that has not been started with `Task.spawn` or in a scope is a run-time panic, and
+  sema does not say so.
+- A task that is still running when the program ends, and whose handle was dropped, is not reported. The
+  reporter of the failures of tasks nobody awaited is set for the whole process.
+- A task cancelled before a worker starts it never runs, so its first `using` is never entered and nothing
+  tells the handle apart from a task that ran and was cancelled.
+
 ## Built
 
 **Unsuffixed integer literals: full context-driven typing (Rust style).**

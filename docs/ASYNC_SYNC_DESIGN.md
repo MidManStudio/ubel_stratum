@@ -92,6 +92,66 @@ those choices cost.
   cleaned up at the end, `fail` is accepted in a function that is not fallible (so a `dispose` can
   fail at run time), and the native backend reports `using` as unsupported.
 
+### AS6 decisions: scopes, cancellation and failure capture (2026-12-16)
+
+- Decided with the user, in two rounds of questions on 2026-12-16 (each answer is the recommended one unless
+  marked):
+  - Failure typing is `Task<User!>`. A `fail` of a task reaches the awaiting code as a `fail`, a panic is
+    re-raised at the await, and `t.capture()` hands a captured panic back as a failure that carries the
+    message. `Task<User>!` stays `TYPE-144`.
+  - `Task.scope()` gives structure and borrows: a task of a scope may borrow shared data of a `Sync` type from
+    the block. *Against the recommendation of structure only.*
+  - Cancellation reaches the `await`, the `Task.cancelled()` check and the blocking waits (a channel, a lock, a
+    `Condvar`, a `Semaphore`, a `Barrier`, a timed receive and a `join`).
+  - A borrow into a task of a scope is a snapshot copy in HIGH, as every task boundary is. Sharing without a copy
+    is for MID and LOW and for a native backend that can prove it safe; the interpreter always copies, which is
+    exact because `Sync` data is only read through a borrow.
+  - The check that keeps the block from changing borrowed data is a dedicated lexical check with the same rule in
+    every tier, not an extension of the LOW borrow checker.
+  - AS6 is built as one slice. *Against the recommendation of three slices.*
+- What is built:
+  - `Task.scope()` gives a `Scope` (`SyncKind::Scope`, which cannot be written as a type and is neither `Send`
+    nor `Sync`) and has to initialize a `using` binding (`TYPE-156`). `s.spawn(task)` gives the task back and
+    records it in the scope, `s.cancel()` cancels the scope, `t.cancel()` cancels a running task,
+    `Task.cancelled()` asks the running task, and `t.capture()` gives `Task<T!>`.
+  - `interpreter/cancel.rs` holds the `CancelToken`: a flag and the token above it. A task of a scope has the
+    token of the scope as its parent, and the token of a scope has the token of the task that opened it as its
+    parent, so cancelling a task cancels the scopes it opened and the tasks in them. A task started with
+    `Task.spawn` has no parent. `Signal::Cancelled` unwinds like a panic and runs `using` cleanups.
+  - `park_until` and `park_until_deadline` return `Err(Cancelled)` when the task is cancelled while it waits, and
+    a condition that holds wins over a cancellation that arrives with it. Every wait site undoes what it
+    registered before it parks: a cancelled writer leaves `writers_waiting` and wakes the readers it held back,
+    a cancelled barrier waiter leaves the round, a cancelled `Condvar` waiter leaves the queue and a notification
+    that came in meanwhile is kept, and a cancelled `cv.wait(g)` takes its lock again, with cancellation
+    suppressed, before it unwinds.
+  - The end of a `using` block that binds a scope waits for every task of the scope with cancellation
+    suppressed, runs the tasks that no worker has taken yet when the waiting thread is a worker, and raises the
+    first failure or panic that no `await` took, by the order of the spawns.
+  - A task that is cancelled before a worker starts it never runs and ends as cancelled.
+  - A `SlotRef` in the handle reports the failure of a task whose handle was dropped without an `await`
+    (`interpreter/detached.rs`), to the error output or to the reporter a host sets.
+  - `scope_borrows.rs` reads the block of a scope in order: a place that an `s.spawn(..)` borrows may not be
+    written to or borrowed mutably until the block ends, and a spawn inside a loop lends from the start of the
+    loop.
+- Settled without a question (each can be changed):
+  - The name is `capture`, and not `catch`, which is the keyword of `try { } catch`.
+  - Awaiting a cancelled task raises the cancellation in the awaiting task, silently. A scope absorbs the
+    cancellation of its own tasks, or raises the failure that caused it. Where nothing absorbs it, `main` ends
+    with an error that starts with `cancelled:`.
+  - A task of a scope that fails or panics cancels the tasks beside it, and a block that ends in a failure, a
+    panic or a cancellation cancels the tasks it started.
+  - A failure that an `await` took is not raised again at the end of the block.
+  - A borrow goes into a task only where the task is built, `s.spawn(work(&x))`, as `&x` and not `&mut x`, and
+    with a `Sync` type. A task built earlier that carries a borrow is `TYPE-147`, so every loan is written in
+    the arguments of a spawn.
+  - The new diagnostics are `TYPE-156` and `TYPE-157`, and not a `BORROW` code, because the check lives in the type
+    checker. `TaskNotSend` has a `scoped` flag that words `TYPE-147` for `s.spawn`.
+  - The report of a task that nobody awaited goes to the error output as `a task panicked and nobody awaited it:
+    ...` or `a task failed and nobody awaited it: ...`. The reporter is set for the whole process.
+  - A worker that joins a task that is still running now waits through `park::park_until`, so the wait is counted
+    for the extra workers of AS5f. Before it waited directly through the executor and was not counted, against
+    the text of AS5f. The thread that runs `main` still parks through the host every time.
+
 ### AS5f decisions: a task that waits does not hold the program back (2026-12-15)
 
 - Decided with the user: the method that Rust uses is the one to use for a worker that has to block (the
@@ -977,10 +1037,9 @@ a recommendation.
 2. **Signature and typing of async functions and failed tasks.** *Signature decided 2026-11-17:*
    `async fn f() Task<T>` with a body that returns `T`, and a bare `async fn run()` for no result,
    which means `Task<void>` (against the recommendation of an explicit `Task<void>`). *Failure
-   typing is still open and belongs to AS6:* the placement of `!` for expected errors, `Task<User!>`
-   against `Task<User>!` (the earlier tour wrote the second form, which then means the call itself
-   can fail). Recommended: `Task<User!>`, with `await` re-raising a captured panic and `Task.join`
-   returning the error. AS2 already accepts `Task<User!>` as a declared result and rejects
+   typing decided 2026-12-16:* `Task<User!>`, with `await` re-raising a captured panic and `t.capture()`
+   handing it back as a failure (the earlier tour wrote `Task<User>!`, which means the call itself can
+   fail). Built in AS6. AS2 already accepts `Task<User!>` as a declared result and rejects
    `Task<User>!` (`TYPE-144`).
 3. **Executor interface shape.** The methods in 2.8, the default worker count (recommended:
    logical cores minus one, at least one), thread names and affinity for engines that pin
@@ -1044,7 +1103,7 @@ for traits.
 | **AS4a** | **Done 2026-11-24.** `Send` and `Sync` as prelude marker traits, `unsafe impl`, impls checked against the fields (`TYPE-145`, `TYPE-146`), the rules for built-in types. | AS3 |
 | **AS4b** | **Done 2026-11-27.** The `Task.spawn` check (`TYPE-147`): a task is sendable by where it was built, and a function of the program has a type of its own that is `Send`. | AS4a |
 | **AS4c** | **Done 2026-11-29.** A real `SyncShared`: an `Arc` of a lock around plain data, a lock for each access, `TIER-014` lifted for it, `TYPE-148` for what cannot go in, and field access through `Unique`, `Shared` and `SyncShared`. | AS4a |
-| **AS5** | Delivered in slices. **AS5a, done 2026-11-30:** parking through the executor and `Atomic` with `MemoryOrder`. **AS5b, done 2026-12-03:** `Mutex`, `RwLock`, the guards and the guard rules. **AS5c, done 2026-12-08:** `Channel` with `bounded`, `close` and `T?` from `recv`. **AS5d, done 2026-12-09:** `Condvar`, `Semaphore`, `Barrier`. **AS5e part 1, done 2026-12-10:** `Duration`, `Instant`, `acquire_timeout`, `wait_timeout`, `recv_timeout`. **AS5e part 2, done 2026-12-14:** `try_lock`, the lock timeouts and `AsyncMutex`. **AS5f, done 2026-12-15:** a replacement worker when a task on a worker has to wait. Next: AS6, scopes, cancellation and failure capture. | AS1, AS3, AS4 |
-| **AS6** | Scopes, cancellation, failure capture. | AS1, AS3, AS5 |
+| **AS5** | Delivered in slices. **AS5a, done 2026-11-30:** parking through the executor and `Atomic` with `MemoryOrder`. **AS5b, done 2026-12-03:** `Mutex`, `RwLock`, the guards and the guard rules. **AS5c, done 2026-12-08:** `Channel` with `bounded`, `close` and `T?` from `recv`. **AS5d, done 2026-12-09:** `Condvar`, `Semaphore`, `Barrier`. **AS5e part 1, done 2026-12-10:** `Duration`, `Instant`, `acquire_timeout`, `wait_timeout`, `recv_timeout`. **AS5e part 2, done 2026-12-14:** `try_lock`, the lock timeouts and `AsyncMutex`. **AS5f, done 2026-12-15:** a replacement worker when a task on a worker has to wait. Next: AS7, async in traits. | AS1, AS3, AS4 |
+| **AS6** | **Done 2026-12-18.** `Task.scope()` with `s.spawn`, borrows of `Sync` data into the tasks of a scope with a lexical check (`TYPE-157`), `t.cancel()`, `s.cancel()` and `Task.cancelled()` with cancellation in every wait, `t.capture()` and the report of a task that nobody awaited. `TYPE-156`, `TYPE-157`. | AS1, AS3, AS5 |
 | **AS7** | `async` methods in traits and boxed `dyn` calls. | AS2 |
 | **AS8** | Native backend items: thread-aware collector, coroutine lowering. Planned in the backend's own documents. | AS2 and the backend |

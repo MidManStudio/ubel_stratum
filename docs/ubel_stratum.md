@@ -103,6 +103,16 @@ and the methods of an atomic, and checks the `MemoryOrder`. `sema/type_infer/ato
 (`TYPE-149`, `TYPE-150`) and `SemaType::Sync { kind, args }` is the type. `crates/rd_parser/tests/atomics.rs`
 covers it, and `sync_prim.rs` and `park.rs` have unit tests.
 
+`interpreter/cancel.rs` holds the `CancelToken` of a task and of a scope (AS6): a flag and the token above it, and the
+token the running thread works for. `park_until` and `park_until_deadline` end with `Err(Cancelled)` when that
+token is cancelled while the task waits, `cancel::suppress` turns that off for the end of a scope and for the
+lock that a cancelled `cv.wait` takes again, and `Signal::Cancelled` unwinds like a panic. `Value::Scope` holds a
+`ScopeData`, the token of a scope and the slot of every task spawned in it, and the end of the `using` that
+binds it waits for them (`Interpreter::finish_scope`). `TaskState::Captured` is `t.capture()`, and `SlotRef` in
+`TaskState::Spawned` reports the failure of a task whose handle was dropped, through `interpreter/detached.rs`.
+In sema, `scopes.rs` types the calls on a scope and on a task handle and `scope_borrows.rs` is the lexical check
+of the borrows of a scope block (`TYPE-157`).
+
 `interpreter/lock.rs` (AS5b) is the lock behind `Mutex` and `RwLock`: a `LockCell` holds the contents as
 `Sent` behind a mutex that is held only to read or replace them, and the lock itself as a state taken by a
 compare-exchange, with the owner, a count of waiters and a count of waiting writers. `acquire` parks through

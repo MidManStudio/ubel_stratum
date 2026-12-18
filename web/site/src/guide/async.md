@@ -825,6 +825,134 @@ fn main() {
 }
 ```
 
+## Scopes
+
+A scope is a block that waits for the tasks started in it. `Task.scope()` opens one and `using` binds it, so
+that the end of the block waits for every task started with `s.spawn(task)`, awaited or not. `s.spawn` gives
+the task back, so it can still be joined inside the block.
+
+<!-- ubel-test: run -->
+```ubel
+async fn double(n: int) Task<int> {
+    return n * 2
+}
+
+fn main() {
+    using let s = Task.scope() {
+        let a = s.spawn(double(1))
+        let b = s.spawn(double(2))
+        println(a.join() + b.join())
+    }
+    println("every task of the scope has ended")
+}
+```
+
+A scope cannot be written as a type, so it cannot be passed to a function, kept in a field or taken by a task:
+the block that opened it is the only place that spawns into it. It is neither `Send` nor `Sync`.
+`Task.scope()` that no `using` binds is `TYPE-156`.
+
+### Borrowing from the block
+
+A task of a scope may borrow shared data from the block, because the block waits for the task and the borrow
+cannot outlive what it points to. The borrow is `&x`, the type has to be `Sync`, and it is written where the task
+is built: `s.spawn(read(&x))`. Anything else is `TYPE-147`: a mutable borrow, a borrow of a type that is not
+`Sync`, and a task built earlier that carries a borrow and is spawned by name.
+
+<!-- ubel-test: run -->
+```ubel
+struct Data {
+    n: int,
+}
+impl Send for Data { }
+impl Sync for Data { }
+
+async fn read(d: &Data) Task<int> {
+    return d.n
+}
+
+fn main() {
+    let mut x = Data { n = 41 }
+    using let s = Task.scope() {
+        let a = s.spawn(read(&x))
+        println(a.join() + 1)
+    }
+    x.n = 7
+    println(x.n)
+}
+```
+
+From the spawn to the end of the block, the block may read `x` but may not write to it or borrow it mutably
+(`TYPE-157`). A spawn inside a loop lends from the start of the loop. After the block the data is the block's
+again, as the last line above shows. In the interpreter the task is handed a copy of what it borrows. A value of
+a `Sync` type is only read through a borrow, so a copy cannot be told from the borrow itself.
+
+### Failures
+
+A `fail` of a task reaches the code that awaits it as a `fail`, and a panic is re-raised at the await.
+`t.capture()` is the same task with the panic handed back as a failure that carries the message, so it can be
+caught like any other. A task whose result is already `T!` keeps its type.
+
+<!-- ubel-test: run -->
+```ubel
+async fn boom() Task<int> {
+    panic("kaboom")
+}
+
+fn main() {
+    try {
+        let v = Task.spawn(boom()).capture().join()?
+        println("not reached")
+    } catch (e) {
+        println($"caught {e}")
+    }
+}
+```
+
+In a scope, a task that nobody awaited and that failed or panicked raises its failure when the block ends, the
+first one by the order of the spawns. A failure that an `await` already took is not raised a second time. A task
+of a scope that fails or panics also cancels the tasks beside it, and a block that ends in a failure, a panic or
+a cancellation cancels the tasks it started.
+
+### Cancelling
+
+`t.cancel()` asks a running task to stop, `s.cancel()` asks every task of a scope, and `Task.cancelled()` tells
+the running task whether it was asked. A cancelled task stops at its next `await`, at its next
+`Task.cancelled()` check and in every wait: a channel, a lock, a condition variable, a semaphore, a barrier, a
+timed receive and a `join`. It unwinds the way a panic does, so a `using` cleanup runs, but it is no error. A task
+cancelled before it starts never runs. A loop that neither awaits nor waits has to ask `Task.cancelled()` itself.
+
+<!-- ubel-test: run -->
+```ubel
+async fn waits(ready: Channel<int>, ch: Channel<int>) Task<int> {
+    ready.send(1)
+    let v = ch.recv()
+    return 1
+}
+
+fn main() {
+    let ready = Channel.new()
+    let ch = Channel.new()
+    using let s = Task.scope() {
+        let t = s.spawn(waits(ready, ch))
+        let go = ready.recv()
+        t.cancel()
+    }
+    println("the task stopped waiting and the block ended")
+}
+```
+
+Awaiting a cancelled task raises the cancellation in the awaiting task. A scope absorbs the cancellation of its own
+tasks, or raises the failure that caused it. Where nothing absorbs it, in `main`, the program ends with a message
+that starts with `cancelled:`. Cancelling a task cancels the scopes it opened and the tasks in them.
+
+### A task that nobody awaits
+
+A task started with `Task.spawn` whose handle is dropped without an `await` or a `join` has no one to hand a panic
+or a `fail` to. The program goes on and the failure is reported to the error output, as `a task panicked and
+nobody awaited it: boom` or `a task failed and nobody awaited it: negative`. A host can send the reports
+elsewhere (`interpreter::detached::set_reporter`). The tasks of a scope are not reported, because the end of the
+block raises their failures.
+
 ## The decided design (the async core, real threads, `SyncShared`, `Atomic`, `Mutex`, `RwLock`, `Channel`, `Condvar`, `Semaphore` and `Barrier` are built)
 
 The record is `docs/ASYNC_SYNC_DESIGN.md`. In brief, the decisions are:

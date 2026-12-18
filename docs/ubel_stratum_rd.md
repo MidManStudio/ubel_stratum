@@ -743,7 +743,9 @@ takes only a `Send` task (AS4b). `tests/sync_shared.rs` covers `SyncShared` and 
 satisfies, the methods, hashing, the `Dictionary` key requirement, the
 operators on a type parameter, hand-written impls and what calls them
 (operators, `contains`, dictionaries, `order_by`, `group_by`, derived
-comparison, `Hash` and `Clone` inside other values) and shadowing.
+comparison, `Hash` and `Clone` inside other values) and shadowing. `tests/scopes.rs` covers `Task.scope()`,
+the borrows of a scope, cancellation in every wait and `capture` (AS6), and `tests/detached_report.rs` covers the
+report of a task that nobody awaited.
 
 **Decisions:**
 - The prelude source is lexed once per process and every token span is

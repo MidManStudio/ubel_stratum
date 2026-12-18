@@ -147,6 +147,8 @@ written. `TIER-002`, `TIER-003` and `TIER-007` are retired and their numbers are
 | [TYPE-153](./type.md#type-153) | WriteThroughReadGuard |
 | [TYPE-154](./type.md#type-154) | GuardAcrossAwait |
 | [TYPE-155](./type.md#type-155) | ChannelNotSend |
+| [TYPE-156](./type.md#type-156) | ScopeNotInUsing |
+| [TYPE-157](./type.md#type-157) | ScopeBorrowConflict |
 
 ## For contributors
 
