@@ -46,6 +46,7 @@ pub mod tier_check;
 pub mod borrow_check;
 pub mod move_check;
 pub mod copy_check;
+pub mod move_struct;
 pub mod outlives_check;
 
 #[cfg(test)]
@@ -109,11 +110,12 @@ pub fn analyse<'ast>(
     }
 
     // ── Pass 6: LOW-tier move checking ────────────────────────────
-    for violation in move_check::check_program(program) {
-        errors.add_move_error(MoveError::UseAfterMove {
-            place: violation.place,
-            moved_span: violation.moved_span,
-            used_span: violation.used_span,
+    for violation in move_check::check_program_typed(program, &ctx) {
+        let (place, moved_span, used_span) = (violation.place, violation.moved_span, violation.used_span);
+        errors.add_move_error(if violation.is_struct {
+            MoveError::StructUseAfterMove { place, moved_span, used_span }
+        } else {
+            MoveError::UseAfterMove { place, moved_span, used_span }
         });
     }
 

@@ -83,6 +83,42 @@ fn main() void {
 
 **Fix:** Borrow instead of moving (`&a` / `&mut a`), or assign a fresh value before the second use.
 
+A **struct value** in a `@tier(low)` function moves too (D32.2): a struct that is not marked [`@copy`](#move-002) is moved when it is bound to another name, passed by value or given back, and using it afterwards is the same MOVE-001. A field read (`a.x`) is not a move, but reading a field of a value that has already moved is a use of it. The checker finds these values from sema's inferred types, so a struct that comes from a call or from a by-value parameter is tracked as well as one built by a literal. Only free LOW functions are checked, exactly as for `Unique<T>`.
+
+<!-- ubel-test: error MOVE-001 -->
+```ubel
+struct V {
+    x: int
+    y: int
+}
+
+@tier(low)
+fn main() void {
+    let a = V { x = 1, y = 2 }
+    let b = a
+    let c = a
+}
+```
+
+```text
+>>> error[MOVE-001]: use of `a` after it was already moved
+  --> 10:13
+     |
+  10 |     let c = a
+     |             ^
+  ~> note: value moved here
+    --> 9:13
+      |
+    9 |     let b = a
+      |             ^
+  <~
+  ~> help: `a` is a struct value, and a struct moves instead of copying unless it is marked `@copy`. Borrow it (`&a` / `&mut a`) if the earlier use did not need to consume it, mark the struct `@copy` if it is plain data (numbers, `bool`, `char`, shared references, other `@copy` structs), or assign a fresh value to `a` before this point
+  <~
+<<<
+```
+
+**Fix:** Borrow it (`&a` / `&mut a`), mark the struct `@copy` if it is plain data, or assign a fresh value before the second use.
+
 ### MOVE-002
 
 **CopyFieldNotCopy** - `` `@copy` struct `Struct` has field `field` that is not Copy: reason ``

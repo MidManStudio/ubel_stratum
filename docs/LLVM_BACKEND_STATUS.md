@@ -87,7 +87,7 @@ the numbers). The 165 that are still refused after M3b (recounted on all 196 fil
 | a value or annotation of an unsupported type (`InlineList`, `Dictionary`, `Unique`, `Queue`, `Shared`, `&mut`, `Callback`, `char`, and other annotations) | 19 | the rest of the collections (M4 onwards) |
 | trait, `impl` and `extend` declarations | 40 | traits (the traits chat) |
 | generic structs, types and functions | 27 | monomorphization (decision) |
-| attributes on structs (`@derive`) | 21 | derives, which wait on traits |
+| attributes on structs (`@derive`; `@copy` is accepted and means nothing here yet) | 21 | derives, which wait on traits |
 | references that are not to a struct, struct-style variants, `static`, constants, struct methods, other blocks, format specifiers; with lists: a `List.new()` with no type where it is stored (9), a list in an arena (3) | 58 | several small slices |
 
 The self-hosted tokenizer (137 lines, the project's own next target in `self-hosted/docs/SELF_HOSTED.md`) compiles

@@ -124,6 +124,14 @@ harmless); an enum is refused until enums get a marker; `Ptr<T>` is allowed beca
 not allowed because nothing says it is Copy; only top-level structs are looked at, `@copy` on anything but a struct is ignored
 like any other attribute, and the check needs no inferred types (it reads the declarations).
 
+### S2b (built, chat 16): struct values move in LOW
+
+The move checker now tracks, in every free LOW function, the locals and by-value parameters whose inferred type is a struct that is not `@copy`, next to the `Unique` locals it tracked before. A bare use of one (`let b = a`, `f(a)`, `return a`, a struct literal field) moves it, and any later use is MOVE-001, with its own hint (`MoveError::StructUseAfterMove`): borrow it, mark the struct `@copy`, or assign a fresh value. A field read (`a.x`) is a plain read, not a move, but a read after a move is a use of a moved value (`MoveFacts::read_at`). HIGH and MID functions are not checked.
+
+How: `move_check::check_program_typed(program, &ctx)` is the new entry point (`check_program` is unchanged and still used by the unit tests); `sema/move_struct.rs` reads `SemaContext::binding_types` (a parameter by its span, a `let` by its statement) and the program's `@copy` names; `move_facts::collect_with_extra` tracks the names it returns. The recognition is type-driven, as the owner chose; the tracking itself is by name, like `Unique`: a name is only tracked if every binding of it in the function is a move-only struct, so a shadowed name is left alone.
+
+Known gaps (under-approximations, never a rejected safe program): a name that a pattern, a loop variable or a closure parameter also binds is not seen; a closure body is not descended (a capture is not a move); a move out of a field is not tracked (nested value structs are not available in LOW yet); `&a` of a moved value is not flagged (as for `Unique`); a method call on a struct local whose name is neither builtin nor user-defined counts as a read. The emitter now also accepts `@copy` on a struct (it refused every attribute on a struct) and the attribute means nothing there yet: copying comes with S2c (the interpreter) and S2d (the emitter), so until then a `@copy` struct still aliases in both. `63_low_struct.ubl` marks `V` `@copy` because its `driver` uses a struct more than once.
+
 ## 5. Open questions
 
 * What may a HIGH caller do with a struct it passes to a LOW function by value (move it, copy it, nothing enforced)?

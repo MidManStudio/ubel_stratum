@@ -115,6 +115,11 @@ pub struct MoveFacts<'ast> {
     /// `facts::loan_invalidated_at` has to `borrow_check.rs`'s liveness
     /// fixed point. This is the raw candidate list only.
     pub moved_at: HashMap<Place<'ast>, Vec<MoveFact<'ast>>>,
+    /// Every point where a tracked *struct* local is read without being moved: a field read (`a.x`). Not a move on
+    /// its own, but a read after a move is a use of a moved value (D32.2, S2b).
+    pub read_at: HashMap<Place<'ast>, Vec<MoveFact<'ast>>>,
+    /// The tracked locals that are move-only struct values (from inferred types), as opposed to `Unique` locals.
+    pub struct_locals: HashSet<Place<'ast>>,
 }
 
 // ── Collection ───────────────────────────────────────────────────────────
@@ -176,6 +181,17 @@ pub fn collect_with<'ast>(
     cfg:          &Cfg<'ast>,
     user_methods: &HashSet<&'ast str>,
 ) -> MoveFacts<'ast> {
+    collect_with_extra(cfg, user_methods, &HashSet::new())
+}
+
+/// `collect_with`, plus the locals and parameters that are move-only *struct* values, found from inferred types by
+/// `move_struct` (D32.2, S2b). They are tracked like the `Unique` locals, except that a field read of one is a plain
+/// read, not a move.
+pub fn collect_with_extra<'ast>(
+    cfg:           &Cfg<'ast>,
+    user_methods:  &HashSet<&'ast str>,
+    extra_tracked: &HashSet<&'ast str>,
+) -> MoveFacts<'ast> {
     let mut facts = MoveFacts::default();
 
     for block in &cfg.blocks {
@@ -190,6 +206,10 @@ pub fn collect_with<'ast>(
     // Nothing tracked in this function -- skip the second walk entirely,
     // same early-out shape facts::collect itself would use if a
     // function had zero borrows.
+    for name in extra_tracked {
+        facts.tracked_locals.insert(Place::Local(*name));
+        facts.struct_locals.insert(Place::Local(*name));
+    }
     if facts.tracked_locals.is_empty() {
         return facts;
     }
@@ -198,11 +218,15 @@ pub fn collect_with<'ast>(
         for (stmt_index, stmt) in block.stmts.iter().enumerate() {
             let point = Point { block: block.id, stmt_index };
             for_each_top_expr(stmt, &mut |e| {
-                walk_expr_move_aware(e, user_methods, &mut |use_expr, name| {
+                walk_expr_move_aware(e, user_methods, extra_tracked, &mut |use_expr, name, is_read| {
                     let place = Place::Local(name);
                     if facts.tracked_locals.contains(&place) {
-                        facts.moved_at.entry(place).or_default()
-                            .push(MoveFact { place, point, span: use_expr.span });
+                        let fact = MoveFact { place, point, span: use_expr.span };
+                        if is_read {
+                            facts.read_at.entry(place).or_default().push(fact);
+                        } else {
+                            facts.moved_at.entry(place).or_default().push(fact);
+                        }
                     }
                 });
             });
@@ -263,19 +287,38 @@ fn is_unique_new_call<'ast>(expr: &'ast Expr<'ast>) -> bool {
 // with two extra opacity rules of this module's own layered on top; see
 // the module doc's "What counts as a move" section for why each exists.
 
-struct MoveExprWalker<'w, 'ast, F: FnMut(&'ast Expr<'ast>, &'ast str)> {
+struct MoveExprWalker<'w, 'ast, F: FnMut(&'ast Expr<'ast>, &'ast str, bool)> {
     visit:        &'w mut F,
     user_methods: &'w HashSet<&'ast str>,
+    /// Move-only struct locals: a field read of one (`a.x`) is a read, not a move.
+    struct_locals: &'w HashSet<&'ast str>,
+    /// Above zero while walking a comparison, an interpolated string or the arguments of `println`: there a struct
+    /// local is borrowed, as in Rust, not moved.
+    borrow_depth: u32,
     _marker: std::marker::PhantomData<&'ast ()>,
 }
 
-impl<'w, 'ast, F: FnMut(&'ast Expr<'ast>, &'ast str)> crate::ast::visitor::AstVisitor<'ast>
+impl<'w, 'ast, F: FnMut(&'ast Expr<'ast>, &'ast str, bool)> crate::ast::visitor::AstVisitor<'ast>
     for MoveExprWalker<'w, 'ast, F>
 {
     fn visit_expr(&mut self, e: &'ast Expr<'ast>) {
         match &e.kind {
-            ExprKind::Ident(name) => { (self.visit)(e, name); return; }
+            ExprKind::Ident(name) => { (self.visit)(e, name, self.borrow_depth > 0 && self.struct_locals.contains(name)); return; }
             ExprKind::Borrow { .. } => return,
+            ExprKind::Field { target, .. } if matches!(&target.kind, ExprKind::Ident(n) if self.struct_locals.contains(n)) => {
+                if let ExprKind::Ident(n) = &target.kind {
+                    (self.visit)(target, n, true);
+                }
+                return;
+            }
+            ExprKind::BinOp { op: crate::ast::common::BinOp::Eq | crate::ast::common::BinOp::Ne | crate::ast::common::BinOp::Lt
+                | crate::ast::common::BinOp::Le | crate::ast::common::BinOp::Gt | crate::ast::common::BinOp::Ge, .. }
+            | ExprKind::Lit(crate::ast::literals::Literal::InterpolatedStr(_) | crate::ast::literals::Literal::InterpolatedVerbatimStr(_)) => {
+                self.borrow_depth += 1;
+                crate::ast::visitor::walk_expr(self, e);
+                self.borrow_depth -= 1;
+                return;
+            }
             ExprKind::Assign { value, .. } => { self.visit_expr(value); return; }
             ExprKind::Lambda(_) | ExprKind::Block(_) | ExprKind::Unsafe(_) | ExprKind::If(_) | ExprKind::Match(_) => return,
             ExprKind::Call { callee, args } => {
@@ -293,6 +336,17 @@ impl<'w, 'ast, F: FnMut(&'ast Expr<'ast>, &'ast str)> crate::ast::visitor::AstVi
                 // Still walk `target` normally when it is not a bare
                 // identifier (a move could be buried deeper inside it,
                 // e.g. an index expression), and always walk every arg.
+                if let ExprKind::Ident(fname) = &callee.kind {
+                    // The printing builtins borrow their arguments, as `println!` does in Rust.
+                    if matches!(*fname, "println" | "print" | "eprintln" | "eprint") {
+                        self.borrow_depth += 1;
+                        for a in *args {
+                            crate::ast::visitor::walk_arg_kind(self, &a.kind);
+                        }
+                        self.borrow_depth -= 1;
+                        return;
+                    }
+                }
                 if let ExprKind::Field { target, field } = &callee.kind {
                     if crate::builtins::instance::is_builtin_instance_method_name(field)
                         || self.user_methods.contains(field)
@@ -314,12 +368,13 @@ impl<'w, 'ast, F: FnMut(&'ast Expr<'ast>, &'ast str)> crate::ast::visitor::AstVi
 }
 
 fn walk_expr_move_aware<'ast>(
-    expr:         &'ast Expr<'ast>,
-    user_methods: &HashSet<&'ast str>,
-    visit:        &mut impl FnMut(&'ast Expr<'ast>, &'ast str),
+    expr:          &'ast Expr<'ast>,
+    user_methods:  &HashSet<&'ast str>,
+    struct_locals: &HashSet<&'ast str>,
+    visit:         &mut impl FnMut(&'ast Expr<'ast>, &'ast str, bool),
 ) {
     use crate::ast::visitor::AstVisitor;
-    MoveExprWalker { visit, user_methods, _marker: std::marker::PhantomData }.visit_expr(expr);
+    MoveExprWalker { visit, user_methods, struct_locals, borrow_depth: 0, _marker: std::marker::PhantomData }.visit_expr(expr);
 }
 
 // ── Tests ────────────────────────────────────────────────────────────

@@ -54,6 +54,8 @@ use crate::sema::borrow_check::succ_points;
 use crate::sema::cfg::{self, Cfg};
 use crate::sema::facts::{self, Facts, Place, Point};
 use crate::sema::move_facts::{self, MoveFacts};
+use crate::sema::move_struct;
+use crate::sema::sema_context::SemaContext;
 
 /// Pure representation of one real violation — same split `borrow_check
 /// ::Violation` uses (`errors::MoveError` conversion happens one layer
@@ -63,6 +65,8 @@ pub struct Violation {
     pub place:      String,
     pub moved_span: Span,
     pub used_span:  Span,
+    /// The moved value is a struct (found from inferred types, D32.2 S2b), not a `Unique`.
+    pub is_struct:  bool,
 }
 
 /// Runs move checking on every `@tier(low)` free function in `program`.
@@ -103,12 +107,34 @@ pub fn check_function_with<'ast>(
     check(&graph, &loan_facts, &mfacts)
 }
 
+/// Like `check_program`, plus the move-only struct values of every LOW function, found from `ctx`'s inferred types
+/// (D32.2, S2b; provisional, docs/LOW_DESIGN.md). A struct moves unless it is `@copy`; only free LOW functions
+/// are looked at, as for `Unique`.
+pub fn check_program_typed<'ast>(program: &Program<'ast>, ctx: &SemaContext) -> Vec<Violation> {
+    let user_methods = move_facts::user_method_names(program);
+    let copy_structs = move_struct::copy_struct_names(program);
+    let mut violations = Vec::new();
+    for item in program.items {
+        if let Item::Function(f) = item {
+            if move_struct::is_checked_function(f) {
+                let graph = cfg::build(f);
+                let extra = move_struct::move_only_locals(f, &graph, ctx, &copy_structs);
+                let loan_facts = facts::collect(&graph);
+                let mfacts = move_facts::collect_with_extra(&graph, &user_methods, &extra);
+                violations.extend(check(&graph, &loan_facts, &mfacts));
+            }
+        }
+    }
+    violations
+}
+
 pub fn check<'ast>(cfg: &Cfg<'ast>, facts: &Facts<'ast>, mfacts: &MoveFacts<'ast>) -> Vec<Violation> {
     let mut violations = Vec::new();
 
     for place in &mfacts.tracked_locals {
         let Some(candidates) = mfacts.moved_at.get(place) else { continue; };
         if candidates.is_empty() { continue; }
+        let reads = mfacts.read_at.get(place);
 
         let kill_points: HashSet<Point> = facts.place_defined_at
             .get(place).into_iter().flatten().copied().collect();
@@ -117,7 +143,7 @@ pub fn check<'ast>(cfg: &Cfg<'ast>, facts: &Facts<'ast>, mfacts: &MoveFacts<'ast
 
         for source in candidates {
             let reaches = compute_moved_reaches(cfg, source.point, &kill_points);
-            for candidate in candidates {
+            for candidate in candidates.iter().chain(reads.into_iter().flatten()) {
                 if already_reported.contains(&candidate.point) { continue; }
                 if reaches.contains(&candidate.point) {
                     already_reported.insert(candidate.point);
@@ -125,6 +151,7 @@ pub fn check<'ast>(cfg: &Cfg<'ast>, facts: &Facts<'ast>, mfacts: &MoveFacts<'ast
                         place: match place { Place::Local(n) => n.to_string(), Place::Unknown => "<unknown>".to_string() },
                         moved_span: source.span,
                         used_span:  candidate.span,
+                        is_struct:  mfacts.struct_locals.contains(place),
                     });
                 }
             }

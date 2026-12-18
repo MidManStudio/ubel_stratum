@@ -1329,8 +1329,9 @@ fn main() void {
     let c = Slot { m = Unique.new(Money { cents = 250 }) }
     println(a == b)
     println(a == c)
-    println(digest(a) == digest(b))
-    println(digest(a) == digest(c))
+    let da = digest(a)
+    println(da == digest(b))
+    println(da == digest(c))
     let d = Slot { m = Unique.new(Money { cents = 199 }) }
     let e = d.clone()
     println(digest(e) == digest(d))
