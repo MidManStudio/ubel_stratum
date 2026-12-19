@@ -935,6 +935,8 @@ fn eval_assign<'ast>(
     value:  &'ast Expr<'ast>,
 ) -> EvalResult {
     let rhs = eval_expr(interp, value)?;
+    // D32.2 (S2c): inside a LOW function a `@copy` struct is copied when it is assigned.
+    let rhs = if interp.in_low && matches!(op, AssignOp::Assign) { interp.copy_if_copy_struct(&rhs) } else { rhs };
 
     if let AssignOp::Assign = op {
         return write_lvalue(interp, target, rhs);

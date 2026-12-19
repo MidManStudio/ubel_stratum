@@ -132,9 +132,19 @@ How: `move_check::check_program_typed(program, &ctx)` is the new entry point (`c
 
 Known gaps (under-approximations, never a rejected safe program): a name that a pattern, a loop variable or a closure parameter also binds is not seen; a closure body is not descended (a capture is not a move); a move out of a field is not tracked (nested value structs are not available in LOW yet); `&a` of a moved value is not flagged (as for `Unique`); a method call on a struct local whose name is neither builtin nor user-defined counts as a read. The emitter now also accepts `@copy` on a struct (it refused every attribute on a struct) and the attribute means nothing there yet: copying comes with S2c (the interpreter) and S2d (the emitter), so until then a `@copy` struct still aliases in both. `63_low_struct.ubl` marks `V` `@copy` because its `driver` uses a struct more than once.
 
+### S2c and S2d (built, chat 16): `@copy` structs are copied
+
+Where a `@copy` struct is copied (the same in the interpreter, S2c, and in the native build, S2d): when it is passed into a LOW function (so also from HIGH or MID, the boundary the owner chose); when a LOW function gives one back; when one is bound with `let` (or `:=`) inside a LOW function; and when one is assigned to a local variable inside a LOW function. HIGH and MID code keeps sharing. A struct that is not `@copy` is never copied (it is aliased, and the caller's later use is not checked, as the owner chose). A nested `@copy` struct is copied with its parent.
+
+Interpreter: `Interpreter::copy_structs` holds the `@copy` names (from the declarations) and `in_low` is true while a LOW body runs. `copy_if_copy_struct` (new file `eval/copy_value.rs`) copies the field map, recursing into nested `@copy` structs and cloning everything else; it is not `Value::deep_clone`, which would also copy what a reference points at. It is applied in `run_function` (the arguments in and the result out, for a LOW callee), at `let` and at plain assignment while `in_low`.
+
+Native: `StructInfo::is_copy`; `copy_struct_value` copies into a fresh frame slot (an entry-block `alloca` and `llvm.memmove`) for an argument to a LOW function, from any tier, and for `let` and `:=` in LOW unless the value is a struct literal or a call result (which already has a slot of its own). Assigning a `@copy` struct to a local variable in LOW is now allowed and copies the bytes into the variable's slot: the first S1 refusal, lifted for exactly that case, which is safe because every `@copy` local owns its slot (a parameter is copied at the call, a `let` is copied or fresh). The other assignment cases (a field, a list element, a struct that is not `@copy`) are still refused. A struct given back goes through `%sret` as since S1.
+
+The S1 difference for a returned struct is gone for a `@copy` struct (both copy); for any other struct it remains (native copies, the interpreter returns the same object). `run_method` (struct methods) is not changed. `63_low_struct` and the new `64_low_copy` check at both widths that the interpreter and the native build agree.
+
 ## 5. Open questions
 
-* What may a HIGH caller do with a struct it passes to a LOW function by value (move it, copy it, nothing enforced)?
+* (Answered by the owner for S2: a `@copy` struct is copied at the boundary and any other struct is aliased, the caller's later use unchecked. Built in S2c and S2d.)
 * Nested value structs in LOW (an inline layout, or a second slot with a deep copy): needed to lift the second refusal.
 * A LOW list and a LOW string type (a byte buffer owned by a `Unique`): where `s.to_cstr()` of FFI slice 2b-2 would land.
 * How a LOW function reaches a struct field that is a `Unique` when only `&` is passed.

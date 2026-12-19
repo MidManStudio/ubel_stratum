@@ -8,6 +8,7 @@
 #![allow(dead_code)]
 
 pub mod expr;
+pub mod copy_value;
 pub mod stmt;
 pub mod pattern;
 pub mod user_ops;
@@ -114,6 +115,11 @@ pub struct Interpreter<'ast> {
     /// `Value::Struct::derives_partial_eq` — not re-checked per
     /// comparison.
     pub(crate) struct_derives: HashMap<String, HashSet<String>>,
+    /// The structs declared `@copy` (D32.2, S2c): copied, not shared, when they cross into a LOW function, come back
+    /// out of one, or are bound or assigned inside one.
+    pub(crate) copy_structs: HashSet<String>,
+    /// True while the body of a LOW function is running (D32.2, S2c).
+    pub(crate) in_low: bool,
     /// struct_type_name → field names in declaration order. Built in the
     /// same pre-declare pass as `struct_derives`, from the same `s:
     /// StructDecl` walk (`StructMember::Field` members, in encounter
@@ -232,6 +238,8 @@ impl<'ast> Interpreter<'ast> {
             method_table: HashMap::new(),
             enum_table:   HashMap::new(),
             struct_derives: HashMap::new(),
+            copy_structs: HashSet::new(),
+            in_low: false,
             struct_field_order: HashMap::new(),
             _arena: PhantomData,
             declared_functions: 0,
@@ -585,6 +593,9 @@ impl<'ast> Interpreter<'ast> {
                     if !derived.is_empty() {
                         self.struct_derives.insert(s.name.to_string(), derived);
                     }
+                    if s.attributes.iter().any(|a| a.name == "copy") {
+                        self.copy_structs.insert(s.name.to_string());
+                    }
                     let field_names: Vec<String> = s.members.iter()
                         .filter_map(|m| match m {
                             StructMember::Field(f) => Some(f.name.to_string()),
@@ -831,14 +842,14 @@ impl<'ast> Interpreter<'ast> {
             self.functions[id].name.as_deref(),
             Some("println" | "print" | "log" | "to_string" | "assert" | "panic")
         );
-        let (body, param_names, closure) = {
+        let (body, param_names, closure, tier) = {
             let def = &self.functions[id];
             let body = match &def.body {
                 FunctionBody::Builtin(f)        => BodyData::Builtin(*f),
                 FunctionBody::Ast { block }     => BodyData::Block(*block),
                 FunctionBody::ExprBody { expr } => BodyData::Expr(expr),
             };
-            (body, def.params.clone(), def.closure.clone())
+            (body, def.params.clone(), def.closure.clone(), def.tier)
         }; // ← immutable borrow released here
 
         // Phase 2: run the body — may mutate self freely.
@@ -857,13 +868,19 @@ impl<'ast> Interpreter<'ast> {
             BodyData::Block(block) => {
                 let caller_env = std::mem::replace(&mut self.env, closure);
                 self.env.push();
+                let into_low = tier == TierAnnotation::Low;
                 for (name, val) in param_names.iter().zip(args.iter()) {
-                    self.env.define(name, val.clone());
+                    // D32.2 (S2c): a `@copy` struct passed into a LOW function is copied, so the callee cannot
+                    // change the caller's value; any other value is shared as before.
+                    let val = if into_low { self.copy_if_copy_struct(val) } else { val.clone() };
+                    self.env.define(name, val);
                 }
+                let outer_low = std::mem::replace(&mut self.in_low, into_low);
                 let result = stmt::eval_block(self, &block);
+                self.in_low = outer_low;
                 self.env = caller_env;
                 match result {
-                    Ok(v) | Err(Signal::Return(v)) => Ok(v),
+                    Ok(v) | Err(Signal::Return(v)) => Ok(if into_low { self.copy_if_copy_struct(&v) } else { v }),
                     Err(other)                     => Err(other),
                 }
             }
@@ -871,13 +888,19 @@ impl<'ast> Interpreter<'ast> {
             BodyData::Expr(e) => {
                 let caller_env = std::mem::replace(&mut self.env, closure);
                 self.env.push();
+                let into_low = tier == TierAnnotation::Low;
                 for (name, val) in param_names.iter().zip(args.iter()) {
-                    self.env.define(name, val.clone());
+                    // D32.2 (S2c): a `@copy` struct passed into a LOW function is copied, so the callee cannot
+                    // change the caller's value; any other value is shared as before.
+                    let val = if into_low { self.copy_if_copy_struct(val) } else { val.clone() };
+                    self.env.define(name, val);
                 }
+                let outer_low = std::mem::replace(&mut self.in_low, into_low);
                 let result = expr::eval_expr(self, e);
+                self.in_low = outer_low;
                 self.env = caller_env;
                 match result {
-                    Ok(v) | Err(Signal::Return(v)) => Ok(v),
+                    Ok(v) | Err(Signal::Return(v)) => Ok(if into_low { self.copy_if_copy_struct(&v) } else { v }),
                     Err(other)                     => Err(other),
                 }
             }

@@ -194,6 +194,8 @@ pub fn eval_stmt<'ast>(
         // ── Variable binding ──────────────────────────────────────
         StmtKind::Let { binding, ty: _, value, .. } => {
             let val = expr::eval_expr(interp, value)?;
+            // D32.2 (S2c): inside a LOW function a `@copy` struct is copied when it is bound to a name.
+            let val = if interp.in_low { interp.copy_if_copy_struct(&val) } else { val };
             bind_target(interp, binding, val);
             Ok(Value::Void)
         }
