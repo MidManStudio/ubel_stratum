@@ -1899,3 +1899,79 @@ fn main() {
 ```
 
 **Fix:** Change the data after the block, or give the task a copy: `s.spawn(work(x))`.
+
+### TYPE-156
+
+**ScopeNotInUsing** — `` `Task.scope()` opens a scope, which has to be bound by `using`, or nothing waits for its tasks ``
+
+A scope waits for the tasks spawned in it when its block ends. `Task.scope()` has to be the initializer of a `using` binding, so that there is a block to end. Without one nothing would wait, and the tasks would run on after the function that started them. A scope cannot be written as a type, cannot be passed to a function and cannot be taken by a task, so the block that opened it is the only place that spawns into it.
+
+<!-- ubel-test: error TYPE-156 -->
+```ubel
+async fn work() Task<int> {
+    return 1
+}
+
+fn go() {
+    let s = Task.scope()
+}
+
+fn main() {
+}
+```
+
+```text
+>>> error[TYPE-156]: `Task.scope()` opens a scope, which has to be bound by `using`, or nothing waits for its tasks
+  --> 6:13
+    |
+  6 |     let s = Task.scope()
+    |             ^^^^^^^^^^^^
+  ~> help: bind the scope with `using`: `using let s = Task.scope() { ... }`
+  <~
+<<<
+```
+
+**Fix:** Bind the scope: `using let s = Task.scope() { ... }`.
+
+### TYPE-157
+
+**ScopeBorrowConflict** — `` cannot write to `x.n` while a task of this scope borrows it: the task may still be reading it until the block ends ``
+
+A task of a scope may borrow shared data from the block: `s.spawn(read(&x))`. The block waits for the task, so the borrow lasts from the spawn to the closing brace, and in that stretch the block may read `x` but may not write to it (`x = ..`, `x.n = ..`, `x[i] = ..`, `x += ..`) or borrow it mutably (`&mut x`). A spawn inside a loop lends from the start of the loop, because a write that comes before the spawn in the text runs again while the task of the turn before is still reading. A write before the spawn, a write to another place, a read, and a write after the block are fine. A call that changes a value through a method (`x.push(1)`) is not seen.
+
+<!-- ubel-test: error TYPE-157 -->
+```ubel
+struct Data {
+    n: int,
+}
+impl Send for Data { }
+impl Sync for Data { }
+
+async fn read(d: &Data) Task<int> {
+    return d.n
+}
+
+fn go() {
+    let mut x = Data { n = 1 }
+    using let s = Task.scope() {
+        s.spawn(read(&x))
+        x.n = 5
+    }
+}
+
+fn main() {
+}
+```
+
+```text
+>>> error[TYPE-157]: cannot write to `x.n` while a task of this scope borrows it: the task may still be reading it until the block ends
+  --> 15:9
+     |
+  15 |         x.n = 5
+     |         ^^^^^^^
+  ~> help: change the data after the block, or give the task a copy (`s.spawn(work(x))` instead of `s.spawn(work(&x))`)
+  <~
+<<<
+```
+
+**Fix:** Change the data after the block, or give the task a copy: `s.spawn(work(x))`.
