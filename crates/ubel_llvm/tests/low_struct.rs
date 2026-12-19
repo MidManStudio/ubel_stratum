@@ -221,6 +221,103 @@ fn another_attribute_on_a_struct_is_still_refused() {
     not_supported(source, "attributes on structs");
 }
 
+// -- `@copy` structs are copied (D32.2, S2d) -----------------------------------------------------------------------------
+
+const COPY_V: &str = "@copy\nstruct V {\n    x: int\n    y: int\n}\n";
+
+#[test]
+fn a_copy_struct_handed_to_a_low_function_from_high_is_copied_first() {
+    let source = format!("{COPY_V}\n@tier(low)\nfn bump(v: V) int {{\n    v.x += 1\n    return v.x\n}}\n\nfn main() void {{\n    let a = V {{ x = 1, y = 2 }}\n    println(bump(a))\n}}\n");
+    let ir = ir_for(&source, &T64);
+    let body = function_body(&ir, "main");
+    let copy = body.find("llvm.memmove").expect("a copy before the call");
+    let call = body.find("@ubel_bump(ptr %lowobj.").expect("the callee gets the copy, a slot of the caller's frame");
+    assert!(copy < call, "{body}");
+}
+
+#[test]
+fn a_struct_that_is_not_copy_is_passed_as_it_is() {
+    let source = format!("{V}\n@tier(low)\nfn bump(v: V) int {{\n    v.x += 1\n    return v.x\n}}\n\nfn main() void {{\n    let a = V {{ x = 1, y = 2 }}\n    println(bump(a))\n}}\n");
+    let ir = ir_for(&source, &T64);
+    let body = function_body(&ir, "main");
+    assert!(!body.contains("llvm.memmove"), "{body}");
+}
+
+#[test]
+fn binding_a_copy_struct_in_low_copies_it() {
+    let source = format!("{COPY_V}\n@tier(low)\nfn run() int {{\n    let a = V {{ x = 1, y = 2 }}\n    let b = a\n    b.x = 9\n    return a.x * 10 + b.x\n}}\n\nfn main() void {{\n    println(run())\n}}\n");
+    let ir = ir_for(&source, &T64);
+    let body = function_body(&ir, "run");
+    assert_eq!(body.matches("alloca %struct.V").count(), 2, "the literal and the copy: {body}");
+    assert_eq!(body.matches("call void @llvm.memmove").count(), 1, "{body}");
+}
+
+#[test]
+fn a_literal_and_a_call_result_are_not_copied_again() {
+    let source = format!("{COPY_V}\n@tier(low) {{\n    fn make() V {{\n        return V {{ x = 1, y = 2 }}\n    }}\n\n    fn run() int {{\n        let a = V {{ x = 3, y = 4 }}\n        let b = make()\n        return a.x + b.x\n    }}\n}}\n\nfn main() void {{\n    println(run())\n}}\n");
+    let ir = ir_for(&source, &T64);
+    let body = function_body(&ir, "run");
+    assert!(!body.contains("llvm.memmove"), "{body}");
+}
+
+#[test]
+fn assigning_a_copy_struct_to_a_local_in_low_copies_into_it() {
+    let source = format!("{COPY_V}\n@tier(low)\nfn run() int {{\n    let q = V {{ x = 5, y = 6 }}\n    let mut p = V {{ x = 1, y = 1 }}\n    p = q\n    q.x = 50\n    return p.x * 100 + q.x\n}}\n\nfn main() void {{\n    println(run())\n}}\n");
+    let ir = ir_for(&source, &T64);
+    let body = function_body(&ir, "run");
+    assert!(body.contains("load ptr, ptr %"), "the variable's own slot is loaded: {body}");
+    assert_eq!(body.matches("call void @llvm.memmove").count(), 1, "{body}");
+}
+
+#[test]
+fn assigning_a_copy_struct_to_a_field_is_still_refused() {
+    let source = format!("{COPY_V}\nstruct Out {{\n    i: V\n}}\n\n@tier(low)\nfn set(o: Out, i: V) {{\n    o.i = i\n}}\n\nfn main() void {{\n    let o = Out {{ i = V {{ x = 1, y = 2 }} }}\n    set(o, V {{ x = 3, y = 4 }})\n    println(o.i.x)\n}}\n");
+    not_supported(&source, "assigning a struct value in `@tier(low)`");
+}
+
+#[test]
+fn a_short_declaration_of_a_copy_struct_in_low_copies_it() {
+    let source = format!("{COPY_V}\n@tier(low)\nfn run() int {{\n    let a = V {{ x = 1, y = 2 }}\n    b := a\n    b.x = 9\n    return a.x * 10 + b.x\n}}\n\nfn main() void {{\n    println(run())\n}}\n");
+    let ir = ir_for(&source, &T64);
+    let body = function_body(&ir, "run");
+    assert_eq!(body.matches("call void @llvm.memmove").count(), 1, "{body}");
+}
+
+const READ_OUT_UBL: &str = "@copy\nstruct V {\n    x: int\n    y: int\n}\n\nstruct Out {\n    i: V\n}\n\n@tier(low)\nfn get(o: Out) V {\n    return o.i\n}\n\nfn main() void {\n    let o = Out { i = V { x = 1, y = 2 } }\n    let c = get(o)\n    c.x = 50\n    println(o.i.x)\n    println(c.x)\n}\n";
+
+#[test]
+fn a_copy_struct_read_out_of_another_struct_and_given_back_is_a_copy_natively_too() {
+    if !have_cc() {
+        return;
+    }
+    let scratch = Scratch::new("readout");
+    for (opt, name) in [(OptLevel::O0, "ro0"), (OptLevel::O2, "ro2")] {
+        let exe = build(&scratch, name, READ_OUT_UBL, opt, &[]);
+        assert_eq!(stdout(&run_with(&exe, None)), "1\n50\n", "{name}");
+    }
+}
+
+const COPY_EXAMPLE: &str = include_str!("../examples/64_low_copy.ubl");
+const COPY_EXAMPLE_OUT: &str = "bump: 2 1\ntwice: 202\nalias: 19\nassign: 550\nreturned: 330\nfrom high: 1 7\nhigh shares: 40 40\n";
+
+#[test]
+fn copy_structs_are_copied_by_the_native_build() {
+    if !have_cc() {
+        return;
+    }
+    let scratch = Scratch::new("copyex");
+    for (opt, name) in [(OptLevel::O0, "copy0"), (OptLevel::O2, "copy2")] {
+        let exe = build(&scratch, name, COPY_EXAMPLE, opt, &[]);
+        for stress in [None, Some("1"), Some("3")] {
+            assert_eq!(stdout(&run_with(&exe, stress)), COPY_EXAMPLE_OUT, "{name} stress {stress:?}");
+        }
+    }
+    if can_run_32_bit(&scratch) {
+        let exe = build(&scratch, "copy32", COPY_EXAMPLE, OptLevel::O0, &["-m32"]);
+        assert_eq!(stdout(&run_with(&exe, None)), COPY_EXAMPLE_OUT, "32 bits");
+    }
+}
+
 // -- Build and run -------------------------------------------------------------------------------------------------------
 
 fn have_cc() -> bool {

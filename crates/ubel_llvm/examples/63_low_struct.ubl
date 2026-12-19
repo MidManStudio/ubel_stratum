@@ -2,9 +2,9 @@
 // that function's stack frame: nothing is allocated and nothing is freed. A struct value is still a pointer,
 // so field reads and writes are the same code as in HIGH and MID. A LOW function that gives a struct back
 // fills in an object its caller provides: a GC object when HIGH calls it, a slot of the caller's frame when
-// LOW does. `V` is `@copy` (D32.2) so that the move checker (S2b) accepts using it more than once; copying
-// itself comes with S2c and S2d, so for now the interpreter and the native build both still alias it, and
-// `bump` below shows that. `Tag` has a string, cannot be `@copy`, and moves.
+// LOW does. `V` is `@copy` (D32.2): the move checker (S2b) accepts using it more than once, and it is copied
+// where the LOW rules apply (S2c, S2d), so `bump` below changes its own copy and `main` still sees the original.
+// `Tag` has a string, cannot be `@copy`, and moves.
 @copy
 struct V {
     x: int
@@ -51,7 +51,7 @@ struct Tag {
         return add(prev, V { x = 1, y = n })
     }
 
-    // Writing a field of a parameter changes the caller's object, as in the interpreter.
+    // `v` is a copy: writing a field of it does not change the caller's value.
     fn bump(v: V) {
         v.x += 1
     }

@@ -275,6 +275,8 @@ struct FieldInfo {
 struct StructInfo {
     name: String,
     fields: Vec<FieldInfo>,
+    /// Declared `@copy` (D32.2): copied, not shared, where the LOW rules apply (S2d).
+    is_copy: bool,
 }
 
 /// Fields per struct. A GC object is at most 64 pointer-words, which is 256 bytes on a
@@ -1304,7 +1306,11 @@ impl<'a> Emitter<'a> {
                     return Err(CompileError::at(s.span, format!("the struct `{}` is declared twice", s.name)));
                 }
                 self.struct_ids.insert(s.name.to_string(), self.structs.len());
-                self.structs.push(StructInfo { name: s.name.to_string(), fields: Vec::new() });
+                self.structs.push(StructInfo {
+                    name: s.name.to_string(),
+                    fields: Vec::new(),
+                    is_copy: s.attributes.iter().any(|a| a.name == "copy"),
+                });
                 decls.push(s);
             }
         }
@@ -1895,6 +1901,15 @@ impl<'a> Emitter<'a> {
                         self.need(w, &v, value.span)?;
                     }
                 }
+                // D32.2 (S2d): in a LOW function a `@copy` struct is copied when it is bound to a name, unless it is
+                // a fresh value (a literal or a call result), which already has a slot of its own.
+                let v = if self.cur_tier == TierAnnotation::Low
+                    && !matches!(value.kind, ExprKind::StructLit { .. } | ExprKind::Call { .. })
+                {
+                    self.copy_struct_value(v)
+                } else {
+                    v
+                };
                 let slot = self.declare(name, v.ty);
                 if mutable {
                     self.mark_mutable(name);
@@ -2389,10 +2404,27 @@ impl<'a> Emitter<'a> {
                 };
                 let rhs = self.expr_as(value, pty)?;
                 if self.cur_tier == TierAnnotation::Low && matches!(pty, Ty::Struct(_)) {
-                    return unsupported(
-                        value.span,
-                        "assigning a struct value in `@tier(low)` (a LOW struct lives in the stack frame of the function that made it, and a copy or a move into another place comes with the move rules)",
-                    );
+                    // D32.2 (S2d): a `@copy` struct can be assigned to a local variable, which owns its slot, so the
+                    // assignment copies the bytes into it. Every other struct assignment is still refused.
+                    let copy_sid = match pty {
+                        Ty::Struct(sid) if self.structs[sid].is_copy => Some(sid),
+                        _ => None,
+                    };
+                    match copy_sid {
+                        Some(sid) if matches!(target.kind, ExprKind::Ident(_)) && assign_binop(op).is_none() => {
+                            self.need(pty, &rhs, value.span)?;
+                            let cur = self.fresh();
+                            self.inst(&format!("{cur} = load ptr, ptr {addr}"));
+                            self.memmove_struct(sid, &cur, &rhs.v);
+                            return Ok(Val::void());
+                        }
+                        _ => {
+                            return unsupported(
+                                value.span,
+                                "assigning a struct value in `@tier(low)` (a LOW struct lives in the stack frame of the function that made it; only a `@copy` struct can be assigned, and only to a local variable)",
+                            );
+                        }
+                    }
                 }
                 if matches!(target.kind, ExprKind::Index { .. }) && self.sema_tags_arena_string(value) {
                     return unsupported(value.span, "storing a value that lives in an arena into a list (the list could outlive the arena)");
@@ -2589,6 +2621,29 @@ impl<'a> Emitter<'a> {
         let sname = self.structs[sid].name.clone();
         let _ = writeln!(self.allocas, "  {name} = alloca %struct.{sname}, align 16");
         name
+    }
+
+    /// A `@copy` struct value copied into a fresh slot of this frame (D32.2, S2d; the same rule the interpreter has,
+    /// S2c); any other value is returned as it is. The slot is an entry-block `alloca` like every LOW struct, so a
+    /// copy made in a loop reuses one slot; the copy never outlives the call or the binding it is made for.
+    fn copy_struct_value(&mut self, v: Val) -> Val {
+        let Ty::Struct(sid) = v.ty else { return v };
+        if !self.structs[sid].is_copy {
+            return v;
+        }
+        let slot = self.frame_object(sid);
+        self.memmove_struct(sid, &slot, &v.v);
+        Val { v: slot, ty: v.ty }
+    }
+
+    /// Copies one struct object over another (`llvm.memmove`, the size from the struct's `@ubel_sz` helper).
+    fn memmove_struct(&mut self, sid: usize, dest: &str, src: &str) {
+        let sname = self.structs[sid].name.clone();
+        self.sized.insert(sid);
+        let size = self.fresh();
+        self.inst(&format!("{size} = call i64 @ubel_sz.{sname}()"));
+        self.declare_intrinsic("declare void @llvm.memmove.p0.p0.i64(ptr, ptr, i64, i1 immarg)".to_string());
+        self.inst(&format!("call void @llvm.memmove.p0.p0.i64(ptr {dest}, ptr {src}, i64 {size}, i1 false)"));
     }
 
     /// The object a call to a LOW function that gives back a struct fills in (see `Sig::sret`): a frame slot when
@@ -4157,6 +4212,9 @@ impl<'a> Emitter<'a> {
                 ArgKind::Named { .. } => return unsupported(a.span, "named arguments"),
             };
             let v = self.expr_as(ae, sig.params[i])?;
+            // D32.2 (S2d): a `@copy` struct handed to a LOW function is copied, from any tier, so the callee cannot
+            // change the caller's value.
+            let v = if sig.tier == TierAnnotation::Low && sig.ext.is_none() { self.copy_struct_value(v) } else { v };
             self.need(sig.params[i], &v, ae.span)?;
             let attr = if sig.ext.is_some() { Self::ext_attr(sig.params[i]) } else { "" };
             ops.push(format!("{} {}{}", sig.params[i].ir(), attr, v.v));
