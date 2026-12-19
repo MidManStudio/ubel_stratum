@@ -215,4 +215,35 @@ mod tests {
         let bad: usize = handles.into_iter().map(|h| h.join().unwrap()).sum();
         assert_eq!(bad, 0, "no task saw a round that was not complete");
     }
+
+    // ── Cancellation (AS6) ──────────────────────────────────────────────────────
+
+    #[test]
+    fn a_cancelled_waiter_leaves_the_round_it_joined() {
+        use crate::interpreter::cancel::support::as_task;
+        use crate::interpreter::cancel::{CancelToken, Cancelled};
+        use crate::interpreter::executor::{DefaultExecutor, Executor};
+        let b = Arc::new(BarrierCell::new(2).unwrap());
+        let exec: Arc<dyn Executor> = Arc::new(DefaultExecutor::new());
+        // The thread that cancels is attached too, so the wake of the cancellation reaches the waiter.
+        crate::interpreter::park::attach(exec.clone());
+        let token = CancelToken::new(None);
+        let b1 = Arc::clone(&b);
+        let first = as_task(exec.clone(), token.clone(), move || b1.wait());
+        std::thread::sleep(std::time::Duration::from_millis(80));
+        assert_eq!(b.waiting(), 1);
+        token.cancel();
+        assert_eq!(first.join().unwrap(), Err(Cancelled));
+        assert_eq!(b.waiting(), 0, "the task that was cancelled is no longer counted as waiting");
+        // The round is still open: one new party does not complete it, two do.
+        let b2 = Arc::clone(&b);
+        let second = as_task(exec.clone(), CancelToken::new(None), move || b2.wait());
+        std::thread::sleep(std::time::Duration::from_millis(80));
+        assert!(!second.is_finished(), "one party does not complete a round of two");
+        let b3 = Arc::clone(&b);
+        let third = as_task(exec.clone(), CancelToken::new(None), move || b3.wait());
+        let leaders = [second.join().unwrap().unwrap(), third.join().unwrap().unwrap()];
+        assert_eq!(leaders.iter().filter(|l| **l).count(), 1, "one party of the round is its leader");
+        crate::interpreter::park::detach();
+    }
 }

@@ -637,3 +637,264 @@ fn main() void {
         assert_eq!(run(src, workers), "all three stopped\n", "at {workers} workers");
     }
 }
+
+#[test]
+fn a_task_spawned_into_a_cancelled_scope_never_runs() {
+    let src = r#"async fn mark(c: Atomic<int>) Task<int> {
+    c.fetch_add(1)
+    return 1
+}
+fn main() void {
+    let c = Atomic.new(0)
+    using let s = Task.scope() {
+        s.cancel()
+        s.spawn(mark(c))
+        s.spawn(mark(c))
+    }
+    println(c.load())
+}
+"#;
+    for workers in [1, 2, 4] {
+        assert_eq!(run(src, workers), "0\n", "at {workers} workers");
+    }
+}
+
+#[test]
+fn a_cancelled_task_stops_at_its_next_await() {
+    let src = r#"async fn inner() Task<int> {
+    return 1
+}
+async fn child(ready: Channel<int>, done: Atomic<int>) Task<int> {
+    ready.send(1)
+    while Task.cancelled() == false {
+    }
+    let v = await inner()
+    done.fetch_add(1)
+    return v
+}
+fn main() void {
+    let ready = Channel.new()
+    let done = Atomic.new(0)
+    using let s = Task.scope() {
+        s.spawn(child(ready, done))
+        let go = ready.recv()
+        s.cancel()
+    }
+    println(done.load())
+}
+"#;
+    for workers in [1, 2, 4] {
+        assert_eq!(run(src, workers), "0\n", "at {workers} workers");
+    }
+}
+
+#[test]
+fn a_cancelled_task_waits_for_the_tasks_of_its_own_scope_before_it_ends() {
+    let src = r#"async fn slow_after_cancel(ready: Channel<int>, done: Atomic<int>) Task<int> {
+    ready.send(1)
+    while Task.cancelled() == false {
+    }
+    let mut i = 0
+    while i < 200000 {
+        i += 1
+    }
+    done.fetch_add(1)
+    return 0
+}
+async fn outer(ready: Channel<int>, done: Atomic<int>) Task<int> {
+    using let inner = Task.scope() {
+        inner.spawn(slow_after_cancel(ready, done))
+        let sem = Semaphore.new(0)
+        sem.acquire()
+    }
+    return 0
+}
+fn main() void {
+    let ready = Channel.new()
+    let done = Atomic.new(0)
+    using let s = Task.scope() {
+        let t = s.spawn(outer(ready, done))
+        let go = ready.recv()
+        t.cancel()
+    }
+    println(done.load())
+}
+"#;
+    for workers in [1, 2, 4] {
+        assert_eq!(run(src, workers), "1\n", "at {workers} workers");
+    }
+}
+
+#[test]
+fn cancelling_a_task_reaches_the_tasks_of_its_scope_while_the_block_is_busy() {
+    // The block of `outer` neither awaits nor waits: only the link from the token of the scope to the
+    // token of `outer` can stop the child that it waits for. A spinning task takes a worker for good, so
+    // this needs two workers at least.
+    let src = r#"async fn child(ready: Channel<int>, done: Atomic<int>) Task<int> {
+    ready.send(1)
+    while Task.cancelled() == false {
+    }
+    done.fetch_add(1)
+    return 0
+}
+async fn outer(ready: Channel<int>, done: Atomic<int>) Task<int> {
+    using let inner = Task.scope() {
+        inner.spawn(child(ready, done))
+        while done.load() == 0 {
+        }
+    }
+    return 0
+}
+fn main() void {
+    let ready = Channel.new()
+    let done = Atomic.new(0)
+    using let s = Task.scope() {
+        let t = s.spawn(outer(ready, done))
+        let go = ready.recv()
+        t.cancel()
+    }
+    println(done.load())
+}
+"#;
+    for workers in [2, 4] {
+        assert_eq!(run(src, workers), "1\n", "at {workers} workers");
+    }
+}
+
+#[test]
+fn a_task_cancelled_while_it_joins_another_task_stops_waiting() {
+    let src = r#"async fn child(ch: Channel<int>) Task<int> {
+    let v = ch.recv()
+    return 1
+}
+async fn outer(ready: Channel<int>, ch: Channel<int>) Task<int> {
+    let c = Task.spawn(child(ch))
+    ready.send(1)
+    return c.join()
+}
+fn main() void {
+    let ready = Channel.new()
+    let ch = Channel.new()
+    using let s = Task.scope() {
+        let t = s.spawn(outer(ready, ch))
+        let go = ready.recv()
+        t.cancel()
+    }
+    ch.send(1)
+    println("outer stopped while it joined")
+}
+"#;
+    for workers in [1, 2, 4] {
+        assert_eq!(run(src, workers), "outer stopped while it joined\n", "at {workers} workers");
+    }
+}
+
+#[test]
+fn what_a_spawn_writes_in_its_own_arguments_is_not_a_change_by_the_block() {
+    let src = format!(
+        "{SYNC_DATA}\nasync fn pair(a: &Data, b: &mut Data) Task<int> {{\n    return 1\n}}\nfn main() void {{\n    let mut x = Data {{ n = 1 }}\n    using let s = Task.scope() {{\n        s.spawn(pair(&x, &mut x))\n    }}\n}}\n"
+    );
+    assert_eq!(codes(&src).1, vec!["TYPE-147"], "the mutable borrow is refused once, as a borrow into a task");
+}
+
+#[test]
+fn a_task_of_a_scope_may_not_borrow_a_type_that_is_send_but_not_sync() {
+    let src = r#"struct OnlySend {
+    n: int,
+}
+impl Send for OnlySend { }
+async fn peek(p: &OnlySend) Task<int> {
+    return p.n
+}
+fn main() void {
+    let p = OnlySend { n = 1 }
+    using let s = Task.scope() {
+        s.spawn(peek(&p))
+    }
+}
+"#;
+    assert_eq!(codes(src).1, vec!["TYPE-147"]);
+    assert!(messages(src)[0].contains("borrows `OnlySend`, which is not `Sync`"), "{:?}", messages(src));
+}
+
+#[test]
+fn capture_keeps_the_type_of_a_task_that_already_fails_and_adds_the_failure_to_one_that_does_not() {
+    let src = r#"async fn checked(n: int) Task<int!> {
+    if n < 0 {
+        fail "negative"
+    }
+    return n + 1
+}
+async fn plain() Task<int> {
+    return 1
+}
+fn main() void {
+    let a: Task<int!> = Task.spawn(checked(1)).capture()
+    let b: Task<int!> = Task.spawn(plain()).capture()
+}
+"#;
+    assert!(is_clean(src), "{:?}", codes(src).1);
+}
+
+#[test]
+fn a_task_cancelled_while_it_joins_a_task_that_a_worker_runs_stops_waiting() {
+    // The child has started on another worker before the join, so the join cannot run it inline and has
+    // to wait for it: the wait is what the cancellation has to end. The child stays blocked, a task of
+    // its own, until main lets it go.
+    let src = r#"async fn child(started: Channel<int>, ch: Channel<int>) Task<int> {
+    started.send(1)
+    let v = ch.recv()
+    return 1
+}
+async fn outer(ready: Channel<int>, started: Channel<int>, ch: Channel<int>) Task<int> {
+    let c = Task.spawn(child(started, ch))
+    let up = started.recv()
+    ready.send(1)
+    return c.join()
+}
+fn main() void {
+    let ready = Channel.new()
+    let started = Channel.new()
+    let ch = Channel.new()
+    using let s = Task.scope() {
+        let t = s.spawn(outer(ready, started, ch))
+        let go = ready.recv()
+        t.cancel()
+    }
+    ch.send(1)
+    println("outer stopped while it waited for the child")
+}
+"#;
+    for workers in [1, 2, 4] {
+        assert_eq!(run(src, workers), "outer stopped while it waited for the child\n", "at {workers} workers");
+    }
+}
+
+#[test]
+fn a_task_cancelled_inside_its_own_scope_does_not_run_on_past_the_block() {
+    // The scope absorbs the cancellation of its own tasks, but not the cancellation of the task that
+    // opened it: that one keeps unwinding, so nothing after the block runs.
+    let src = r#"async fn outer(ready: Channel<int>, after: Atomic<int>) Task<int> {
+    let sem = Semaphore.new(0)
+    using let inner = Task.scope() {
+        ready.send(1)
+        sem.acquire()
+    }
+    after.fetch_add(1)
+    return 0
+}
+fn main() void {
+    let ready = Channel.new()
+    let after = Atomic.new(0)
+    using let s = Task.scope() {
+        let t = s.spawn(outer(ready, after))
+        let go = ready.recv()
+        t.cancel()
+    }
+    println(after.load())
+}
+"#;
+    for workers in [1, 2, 4] {
+        assert_eq!(run(src, workers), "0\n", "at {workers} workers");
+    }
+}

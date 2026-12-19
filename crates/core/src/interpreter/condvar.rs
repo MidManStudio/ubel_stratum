@@ -336,4 +336,58 @@ mod tests {
         }
         assert_eq!(cv.waiting(), 0);
     }
+
+    // ── Cancellation (AS6) ──────────────────────────────────────────────────────
+
+    #[test]
+    fn a_waiter_that_is_cancelled_leaves_the_queue() {
+        use crate::interpreter::cancel::support::HookExecutor;
+        use crate::interpreter::cancel::{self, CancelToken, Cancelled};
+        let cv = CondvarCell::new();
+        let waiter = cv.register();
+        assert_eq!(cv.waiting(), 1);
+        park::attach(HookExecutor::new());
+        let token = CancelToken::new(None);
+        token.cancel();
+        let _entered = cancel::enter(Some(token));
+        assert_eq!(cv.park(&waiter), Err(Cancelled));
+        assert_eq!(cv.waiting(), 0, "a cancelled waiter is not left in the queue to be notified");
+        park::detach();
+    }
+
+    #[test]
+    fn a_waiter_cancelled_and_notified_at_the_same_moment_counts_as_notified() {
+        use crate::interpreter::cancel::support::HookExecutor;
+        use crate::interpreter::cancel::{self, CancelToken};
+        let cv = Arc::new(CondvarCell::new());
+        let waiter = cv.register();
+        let exec = HookExecutor::new();
+        let token = CancelToken::new(None);
+        let (cv2, t2) = (Arc::clone(&cv), token.clone());
+        // The task is cancelled, the wait sees it, and only then does the notification land.
+        exec.set_before(move || t2.cancel());
+        exec.set_after(move || cv2.notify_one());
+        park::attach(exec);
+        let _entered = cancel::enter(Some(token));
+        assert_eq!(cv.park(&waiter), Ok(()), "the notification is not lost");
+        park::detach();
+    }
+
+    #[test]
+    fn a_timed_waiter_cancelled_and_notified_at_the_same_moment_counts_as_notified() {
+        use crate::interpreter::cancel::support::HookExecutor;
+        use crate::interpreter::cancel::{self, CancelToken};
+        let cv = Arc::new(CondvarCell::new());
+        let waiter = cv.register();
+        let exec = HookExecutor::new();
+        let token = CancelToken::new(None);
+        let (cv2, t2) = (Arc::clone(&cv), token.clone());
+        exec.set_before(move || t2.cancel());
+        exec.set_after(move || cv2.notify_one());
+        park::attach(exec);
+        let _entered = cancel::enter(Some(token));
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        assert_eq!(cv.park_until_deadline(&waiter, deadline), Ok(true));
+        park::detach();
+    }
 }

@@ -592,4 +592,32 @@ mod tests {
         drop(g);
         assert!(!GuardCell::try_acquire(&l, GuardMode::Exclusive).is_untaken());
     }
+
+    // ── Cancellation (AS6) ──────────────────────────────────────────────────────
+
+    #[test]
+    fn a_task_cancelled_in_a_wait_takes_its_lock_again_even_when_the_lock_is_busy() {
+        use crate::interpreter::cancel::support::as_task;
+        use crate::interpreter::cancel::{CancelToken, CANCELLED_MSG};
+        use crate::interpreter::executor::{DefaultExecutor, Executor};
+        let lock = mutex(Value::Int(0));
+        let cv = Arc::new(CondvarCell::new());
+        let exec: Arc<dyn Executor> = Arc::new(DefaultExecutor::new());
+        let token = CancelToken::new(None);
+        let (l2, cv2) = (Arc::clone(&lock), Arc::clone(&cv));
+        let waiter = as_task(exec.clone(), token.clone(), move || {
+            let g = GuardCell::acquire(&l2, GuardMode::Exclusive).unwrap();
+            g.wait_on(&cv2, 0)
+        });
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        // The waiter has let the lock go. This thread takes it while the waiter is cancelled.
+        crate::interpreter::park::attach(exec.clone());
+        let held = GuardCell::acquire(&lock, GuardMode::Exclusive).unwrap();
+        token.cancel();
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        assert!(!waiter.is_finished(), "a cancelled wait still waits for its lock before it unwinds");
+        drop(held);
+        assert_eq!(waiter.join().unwrap().unwrap_err(), CANCELLED_MSG);
+        crate::interpreter::park::detach();
+    }
 }

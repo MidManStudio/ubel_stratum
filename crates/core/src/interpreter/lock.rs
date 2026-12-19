@@ -762,4 +762,80 @@ mod tests {
         assert!(err.contains("already write-locked by this task"), "{err}");
         rw.release(GuardMode::Write);
     }
+
+    // ── Cancellation (AS6) ──────────────────────────────────────────────────────
+
+    #[test]
+    fn a_cancelled_writer_leaves_the_queue_and_wakes_the_readers_it_held_back() {
+        use crate::interpreter::cancel::support::{as_task, CountingExecutor};
+        use crate::interpreter::cancel::{CancelToken, CANCELLED_MSG};
+        let l = rwlock(0);
+        let counting = CountingExecutor::new();
+        let exec: Arc<dyn Executor> = counting.clone();
+        park::attach(exec.clone());
+        // This thread holds a read lock for the whole test.
+        l.acquire(GuardMode::Read).unwrap();
+        let token = CancelToken::new(None);
+        let w = Arc::clone(&l);
+        let writer = as_task(exec.clone(), token.clone(), move || w.acquire(GuardMode::Write));
+        thread::sleep(Duration::from_millis(80));
+        let r = Arc::clone(&l);
+        let reader = as_task(exec.clone(), CancelToken::new(None), move || {
+            r.acquire_until(GuardMode::Read, Some(Instant::now() + Duration::from_secs(3)))
+        });
+        thread::sleep(Duration::from_millis(80));
+        assert!(!reader.is_finished(), "a reader waits behind a writer that waits");
+        let before = counting.wakes();
+        token.cancel();
+        assert_eq!(writer.join().unwrap().unwrap_err(), CANCELLED_MSG);
+        assert_eq!(reader.join().unwrap(), Ok(true), "the reader goes in once the writer has left the queue");
+        assert!(
+            counting.wakes() >= before + 2,
+            "the writer woke the readers on its way out, besides the wake of the cancellation"
+        );
+        l.release(GuardMode::Read);
+        park::detach();
+    }
+
+    #[test]
+    fn a_cancelled_reader_stops_waiting_and_the_lock_is_whole_afterwards() {
+        use crate::interpreter::cancel::support::as_task;
+        use crate::interpreter::cancel::{CancelToken, CANCELLED_MSG};
+        let l = rwlock(0);
+        let exec: Arc<dyn Executor> = Arc::new(DefaultExecutor::new());
+        park::attach(exec.clone());
+        l.acquire(GuardMode::Write).unwrap();
+        let token = CancelToken::new(None);
+        let r = Arc::clone(&l);
+        let reader = as_task(exec.clone(), token.clone(), move || r.acquire(GuardMode::Read));
+        thread::sleep(Duration::from_millis(80));
+        assert!(!reader.is_finished());
+        token.cancel();
+        assert_eq!(reader.join().unwrap().unwrap_err(), CANCELLED_MSG);
+        l.release(GuardMode::Write);
+        assert!(l.try_acquire(GuardMode::Write), "nothing of the cancelled reader is left in the lock");
+        l.release(GuardMode::Write);
+        park::detach();
+    }
+
+    #[test]
+    fn a_cancelled_mutex_waiter_stops_waiting_and_the_lock_is_whole_afterwards() {
+        use crate::interpreter::cancel::support::as_task;
+        use crate::interpreter::cancel::{CancelToken, CANCELLED_MSG};
+        let l = mutex(0);
+        let exec: Arc<dyn Executor> = Arc::new(DefaultExecutor::new());
+        park::attach(exec.clone());
+        l.acquire(GuardMode::Exclusive).unwrap();
+        let token = CancelToken::new(None);
+        let m = Arc::clone(&l);
+        let waiter = as_task(exec.clone(), token.clone(), move || m.acquire(GuardMode::Exclusive));
+        thread::sleep(Duration::from_millis(80));
+        assert!(!waiter.is_finished());
+        token.cancel();
+        assert_eq!(waiter.join().unwrap().unwrap_err(), CANCELLED_MSG);
+        l.release(GuardMode::Exclusive);
+        assert!(l.try_acquire(GuardMode::Exclusive));
+        l.release(GuardMode::Exclusive);
+        park::detach();
+    }
 }
