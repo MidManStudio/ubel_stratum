@@ -103,7 +103,7 @@ and the methods of an atomic, and checks the `MemoryOrder`. `sema/type_infer/ato
 (`TYPE-149`, `TYPE-150`) and `SemaType::Sync { kind, args }` is the type. `crates/rd_parser/tests/atomics.rs`
 covers it, and `sync_prim.rs` and `park.rs` have unit tests.
 
-`interpreter/cancel.rs` holds the `CancelToken` of a task and of a scope (AS6): a flag and the token above it, and the
+`interpreter/cancel.rs` holds the `CancelToken` of a task and of a scope (AS6): a flag, the token above it, a second token for a task that a `join` runs inline (`CancelToken::joined`), and the
 token the running thread works for. `park_until` and `park_until_deadline` end with `Err(Cancelled)` when that
 token is cancelled while the task waits, `cancel::suppress` turns that off for the end of a scope and for the
 lock that a cancelled `cv.wait` takes again, and `Signal::Cancelled` unwinds like a panic. `Value::Scope` holds a

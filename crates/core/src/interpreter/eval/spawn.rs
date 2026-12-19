@@ -351,11 +351,18 @@ impl<'ast> Interpreter<'ast> {
     /// Run a task that was copied out of some interpreter, in this one.
     pub(crate) fn run_send_task(&mut self, task: SendTask) -> Outcome {
         let SendTask { func, has_receiver, n_args, values, control } = task;
+        // A task that no worker had started and that a `join` runs inline is part of the task that
+        // runs it: that task is stuck inside this one until it ends, so its cancellation stops this
+        // one too. A task that a worker starts has no runner and answers to its own token alone.
+        let token = match cancel::current() {
+            Some(runner) => CancelToken::joined(control.token.clone(), runner),
+            None         => control.token.clone(),
+        };
         // A task that was cancelled before it started never runs.
-        if control.token.is_cancelled() {
+        if token.is_cancelled() {
             return Outcome::Cancelled;
         }
-        let _entered = cancel::enter(Some(control.token.clone()));
+        let _entered = cancel::enter(Some(token));
         let mut vals = values.decode();
         let captured = vals.split_off(has_receiver as usize + n_args);
         let args = vals.split_off(has_receiver as usize);

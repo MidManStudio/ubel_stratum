@@ -914,6 +914,10 @@ types. `crates/rd_parser/tests/lock_try.rs` covers it, and `lock.rs` and `guard.
   sema does not say so.
 - A task that is still running when the program ends, and whose handle was dropped, is not reported. The
   reporter of the failures of tasks nobody awaited is set for the whole process.
+- What cancelling a task does to a task it is joining depends on who runs the joined task: one that the joiner
+  runs inline is cancelled with it, one that another worker runs stays detached and keeps running. Both
+  end the wait of the joiner. A `Task.spawn` task is detached by design, and the inline case is the only one
+  where the joiner is inside it.
 - A task cancelled before a worker starts it never runs, so its first `using` is never entered and nothing
   tells the handle apart from a task that ran and was cancelled.
 

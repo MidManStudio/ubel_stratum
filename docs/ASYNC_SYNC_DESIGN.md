@@ -151,6 +151,11 @@ those choices cost.
   - A worker that joins a task that is still running now waits through `park::park_until`, so the wait is counted
     for the extra workers of AS5f. Before it waited directly through the executor and was not counted, against
     the text of AS5f. The thread that runs `main` still parks through the host every time.
+  - A task that no worker had started and that a `join` runs inline is part of the task that runs it, so
+    cancelling that task cancels it too (`CancelToken::joined`, a token with two parents: its own and the one
+    of the runner). A task that another worker starts has no runner and stays detached. Found by a mutation
+    test: before, a cancelled task that joined a task nobody had started ran it inline and could not be
+    cancelled, so the program hung at one worker.
 
 ### AS5f decisions: a task that waits does not hold the program back (2026-12-15)
 
