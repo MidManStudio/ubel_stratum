@@ -1,0 +1,44 @@
+// tests/fixtures/ok_unique_field_reads.ubl
+// Reading fields through a `Unique<T>` never moves it (D32.3, S3a), for a local and for a by-value parameter, and so does
+// writing one, indexing a `Unique<List<int>>` and borrowing. Reading two fields of a `Unique` local used to be rejected
+// as a use after move.
+// Expected: sema OK, zero errors.
+
+struct P {
+    x: int
+    y: int
+}
+
+@tier(low)
+fn sum(p: Unique<P>) int {
+    let a = p.x
+    let b = p.y
+    p.x = 5
+    return a + b + p.x
+}
+
+@tier(low)
+fn first_two(xs: Unique<List<int>>) int {
+    let a = xs[0]
+    let b = xs[1]
+    return a + b
+}
+
+@tier(low)
+fn peek(p: &Unique<P>) int {
+    return p.x
+}
+
+@tier(low)
+fn run() int {
+    let p = Unique.new(P { x = 1, y = 2 })
+    let a = p.x
+    let b = p.y
+    let r = peek(&p)
+    let s = peek(&p)
+    return a + b + r + s
+}
+
+fn main() void {
+    println(1)
+}

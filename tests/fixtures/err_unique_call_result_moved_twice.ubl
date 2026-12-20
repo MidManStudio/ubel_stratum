@@ -1,0 +1,28 @@
+// tests/fixtures/err_unique_call_result_moved_twice.ubl
+// A `Unique<T>` that comes back from a call is found by its inferred type (D32.3, S3a), not by how the `let` looks,
+// so handing `q` on twice is MOVE-001.
+
+struct P {
+    x: int
+    y: int
+}
+
+@tier(low)
+fn eat(p: Unique<P>) void {
+}
+
+@tier(low)
+fn make() Unique<P> {
+    return Unique.new(P { x = 1, y = 2 })
+}
+
+@tier(low)
+fn run() void {
+    let q = make()
+    eat(q)
+    eat(q)
+}
+
+fn main() void {
+    println(1)
+}

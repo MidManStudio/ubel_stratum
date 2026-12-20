@@ -1,0 +1,22 @@
+// tests/fixtures/err_unique_param_moved_twice.ubl
+// A by-value `Unique<T>` parameter is move-only like a `Unique` local (D32.3, S3a): handing it on twice is MOVE-001.
+// The move checker used to recognise only a `let` that looked like a `Unique`, so a parameter could be moved twice.
+
+struct P {
+    x: int
+    y: int
+}
+
+@tier(low)
+fn eat(p: Unique<P>) void {
+}
+
+@tier(low)
+fn twice(p: Unique<P>) void {
+    eat(p)
+    eat(p)
+}
+
+fn main() void {
+    println(1)
+}
