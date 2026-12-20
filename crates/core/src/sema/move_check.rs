@@ -107,9 +107,10 @@ pub fn check_function_with<'ast>(
     check(&graph, &loan_facts, &mfacts)
 }
 
-/// Like `check_program`, plus the move-only struct values of every LOW function, found from `ctx`'s inferred types
-/// (D32.2, S2b; provisional, docs/LOW_DESIGN.md). A struct moves unless it is `@copy`; only free LOW functions
-/// are looked at, as for `Unique`.
+/// Like `check_program`, plus the move-only values of every LOW function, found from `ctx`'s inferred types: struct
+/// values (D32.2, S2b) and `Unique<T>` values that the syntactic rule misses, a by-value parameter or a call result
+/// (D32.3, S3a; provisional, docs/LOW_DESIGN.md). A struct moves unless it is `@copy`; only free LOW functions are
+/// looked at, as for `Unique`.
 pub fn check_program_typed<'ast>(program: &Program<'ast>, ctx: &SemaContext) -> Vec<Violation> {
     let user_methods = move_facts::user_method_names(program);
     let copy_structs = move_struct::copy_struct_names(program);
@@ -118,9 +119,9 @@ pub fn check_program_typed<'ast>(program: &Program<'ast>, ctx: &SemaContext) -> 
         if let Item::Function(f) = item {
             if move_struct::is_checked_function(f) {
                 let graph = cfg::build(f);
-                let extra = move_struct::move_only_locals(f, &graph, ctx, &copy_structs);
+                let tracked = move_struct::move_only_locals(f, &graph, ctx, &copy_structs);
                 let loan_facts = facts::collect(&graph);
-                let mfacts = move_facts::collect_with_extra(&graph, &user_methods, &extra);
+                let mfacts = move_facts::collect_with_tracked(&graph, &user_methods, &tracked.structs, &tracked.uniques);
                 violations.extend(check(&graph, &loan_facts, &mfacts));
             }
         }

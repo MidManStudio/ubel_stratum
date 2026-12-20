@@ -119,6 +119,45 @@ fn main() void {
 
 **Fix:** Borrow it (`&a` / `&mut a`), mark the struct `@copy` if it is plain data, or assign a fresh value before the second use.
 
+A `Unique<T>` **parameter**, and a `Unique<T>` that **comes back from a call**, are move-only in the same way (D32.3). The checker finds them from sema's inferred types, not from how the `let` looks, so `let q = make()` is tracked as much as `let q = Unique.new(..)`. Reading a field (`p.x`), writing one, indexing a `Unique<List<T>>` and borrowing (`&p`) are not moves, and a reference parameter (`&Unique<P>`) is never tracked.
+
+<!-- ubel-test: error MOVE-001 -->
+```ubel
+struct P {
+    x: int
+    y: int
+}
+
+@tier(low)
+fn eat(p: Unique<P>) void {
+}
+
+@tier(low)
+fn twice(p: Unique<P>) void {
+    eat(p)
+    eat(p)
+}
+```
+
+```text
+>>> error[MOVE-001]: use of `p` after it was already moved
+  --> 13:9
+     |
+  13 |     eat(p)
+     |         ^
+  ~> note: value moved here
+    --> 12:9
+       |
+    12 |     eat(p)
+       |         ^
+  <~
+  ~> help: `p` is `Unique<T>` -- move-only, not `Copy`. Borrow it instead (`&p`/`&mut p`) if the earlier use didn't need to consume it, or reassign a fresh value to `p` before this point
+  <~
+<<<
+```
+
+**Fix:** Borrow it (`&p` / `&mut p`) if the first use did not need to consume it, or assign a fresh value before the second use.
+
 ### MOVE-002
 
 **CopyFieldNotCopy** - `` `@copy` struct `Struct` has field `field` that is not Copy: reason ``

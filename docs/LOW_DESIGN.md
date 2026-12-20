@@ -1,6 +1,6 @@
 # The LOW ownership model (D32)
 
-Status: **DECIDED by the owner on 2026-12-15 (chat 16), all of it provisional.** Slice S1 is built; S2 to S6 are not.
+Status: **DECIDED by the owner on 2026-12-15 (chat 16), all of it provisional.** Slices S1, S2 and S3a are built; S3b to S6 are not.
 This page is the design of roadmap item B3 (docs/LLVM_ROADMAP.md): how LOW makes, holds and frees values. It follows
 the owner's choices, one question at a time, and lists the small decisions made along the way so they can be
 overruled. Where this page and an older note disagree, this page is newer.
@@ -102,7 +102,8 @@ would need to be looked at again (the same assumption D31 makes; slice 5 of the 
 |------|------|---------|
 | S1 | LOW struct values on the stack, result slots, the three refusals, this page | emitter only (`crates/ubel_llvm`), docs. **Built.** |
 | S2 | `@copy` read by sema; move checking for plain LOW struct locals, parameters and results (closing the `let b = a` gap); the interpreter copies `@copy` structs in LOW code; lifts the first two refusals where the rules allow | **shared core** (sema `move_check`, interpreter): ask the owner first |
-| S3 | `Unique.new`, malloc, automatic drop at scope end for a pure-data `T`, `*p`, `get`, `take`, `set` | emitter, plus core for `*` on a `Unique` and for the interpreter |
+| S3a | The move checker finds every `Unique<T>` by its inferred type (a by-value parameter, a call result), and a field read or an index is not a move | **shared core** (sema `move_struct`, `move_facts`). **Built.** |
+| S3b | `Unique.new`, malloc, automatic drop at scope end for a pure-data `T`, `*p`, `get`, `take`, `set` | emitter, plus core for `*` on a `Unique` and for the interpreter |
 | S4 | Drop code for a struct that holds a `Unique` (recursive drop; a long chain can overflow the stack as in Rust) | emitter |
 | S5 | Scanned blocks for a `T` that holds GC references: an intrusive registry (the global-root array is append-only and has no remove) | runtime, emitter |
 | S6 | The LOW binary-trees benchmark (manual track). Needs optionals as struct fields in the emitter, a known limit | emitter |
@@ -141,6 +142,18 @@ Interpreter: `Interpreter::copy_structs` holds the `@copy` names (from the decla
 Native: `StructInfo::is_copy`; `copy_struct_value` copies into a fresh frame slot (an entry-block `alloca` and `llvm.memmove`) for an argument to a LOW function, from any tier, and for `let` and `:=` in LOW unless the value is a struct literal or a call result (which already has a slot of its own). Assigning a `@copy` struct to a local variable in LOW is now allowed and copies the bytes into the variable's slot: the first S1 refusal, lifted for exactly that case, which is safe because every `@copy` local owns its slot (a parameter is copied at the call, a `let` is copied or fresh). The other assignment cases (a field, a list element, a struct that is not `@copy`) are still refused. A struct given back goes through `%sret` as since S1.
 
 The S1 difference for a returned struct is gone for a `@copy` struct (both copy); for any other struct it remains (native copies, the interpreter returns the same object). `run_method` (struct methods) is not changed. `63_low_struct` and the new `64_low_copy` check at both widths that the interpreter and the native build agree.
+
+### S3a (built, chat 17): a `Unique` is found by its type
+
+Decided by the owner on 2026-12-20 (provisional): close the move checker's `Unique` gaps first and build the emitter's `Unique.new`, malloc and drop after (S3b), over building the emitter first and refusing the shapes sema cannot see, and over emitter first with the gaps closed right after.
+
+Why first. Once S3b frees a `Unique` at scope end, a program that moves one twice is a double free and a program that reads it after the move is a use after free. A drop flag in the emitter stops the double free at run time; nothing stops the read, so sema has to see every owner. Real runs of `ubel check` on master 92e2089, before the change: a `let`-bound `Unique` moved twice, or moved on one branch and read afterwards, was MOVE-001 (the analysis is a may-analysis, so a value that might be moved cannot be used); a `Unique<P>` **parameter** moved twice and a `Unique<P>` that **came back from a call** moved twice were both accepted. A second, older bug turned up in the same runs: reading two fields of a `Unique` local (`let a = p.x` then `let b = p.y`) was MOVE-001, because a field read counted as a move.
+
+What changed (core only, nothing in the emitter): `move_struct::move_only_locals` now returns two sets, the move-only structs of S2b and the locals and by-value parameters whose inferred type is `Unique<T>` (`SemaType::Unique`), and `move_facts::collect_with_tracked` tracks both. A name is tracked as one kind only if every binding of it in the function is that kind, so a name that is also something else is left alone. For every tracked name, whichever rule found it (the old syntactic one for a `let` or the new typed one), a field read (`p.x`) and an index (`xs[i]`) are plain reads, not moves (a read after a move is still a use of a moved value), and a comparison, an interpolated string and the arguments of `println` borrow. A field write was never a move. A `&Unique<T>` or `&mut Unique<T>` parameter is a reference and is never tracked, and `Shared<T>` clones instead of moving, so it is not tracked either. A method call on a `Unique` whose name is neither a builtin instance method nor user-declared still consumes it, as before (S3b needs that for consuming methods). The diagnostic is MOVE-001 with the `Unique` hint.
+
+Small decisions, for the owner to overrule: a field read, an index, a comparison, an interpolated string and `println` treat a `Unique` like a struct (as Rust does, they take a reference), which is also what fixes the false positive above; recognition is by name and only in free LOW functions, as for structs; `collect_with_extra` was folded into the new `collect_with_tracked`.
+
+Known gaps, all under-approximations (a safe program is never rejected, a bad one can slip through), so S3b must not rely on sema for them: a `Unique` that a pattern, a loop variable or a closure parameter binds; a closure body (a capture is not a move); a move out of a field (`let a = h.u`) and a `Unique` held in a struct field (S4); a move inside an `if`, `match` or block used as an expression (those are not descended); `&p` of a moved value; and a method call whose name is neither a builtin instance method nor user-declared, which counts as a bare use of its receiver.
 
 ## 5. Open questions
 

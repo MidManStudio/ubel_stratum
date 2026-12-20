@@ -44,7 +44,7 @@
 //!
 //! **Only `let`-bound locals, not parameters.** A `@tier(low)`
 //! function's own `Unique<T>`-typed *parameter* isn't tracked by this
-//! collector — real, separate follow-up, not silently assumed safe.
+//! collector's syntactic rule (S3a tracks it from inferred types, see `move_struct`) — real, separate follow-up, not silently assumed safe.
 //!
 //! ## What counts as a "move"
 //!
@@ -181,16 +181,18 @@ pub fn collect_with<'ast>(
     cfg:          &Cfg<'ast>,
     user_methods: &HashSet<&'ast str>,
 ) -> MoveFacts<'ast> {
-    collect_with_extra(cfg, user_methods, &HashSet::new())
+    collect_with_tracked(cfg, user_methods, &HashSet::new(), &HashSet::new())
 }
 
-/// `collect_with`, plus the locals and parameters that are move-only *struct* values, found from inferred types by
-/// `move_struct` (D32.2, S2b). They are tracked like the `Unique` locals, except that a field read of one is a plain
-/// read, not a move.
-pub fn collect_with_extra<'ast>(
-    cfg:           &Cfg<'ast>,
-    user_methods:  &HashSet<&'ast str>,
-    extra_tracked: &HashSet<&'ast str>,
+/// `collect_with`, plus the locals and parameters that `move_struct` finds from inferred types (D32.2 S2b, D32.3 S3a):
+/// move-only *struct* values (`structs`), and `Unique<T>` values that the syntactic rule above never saw, a by-value
+/// parameter or a value that comes back from a call (`uniques`). Every tracked name, whichever rule found it, has its
+/// field reads and indexing counted as reads, not moves.
+pub fn collect_with_tracked<'ast>(
+    cfg:          &Cfg<'ast>,
+    user_methods: &HashSet<&'ast str>,
+    structs:      &HashSet<&'ast str>,
+    uniques:      &HashSet<&'ast str>,
 ) -> MoveFacts<'ast> {
     let mut facts = MoveFacts::default();
 
@@ -206,19 +208,26 @@ pub fn collect_with_extra<'ast>(
     // Nothing tracked in this function -- skip the second walk entirely,
     // same early-out shape facts::collect itself would use if a
     // function had zero borrows.
-    for name in extra_tracked {
+    for name in structs {
         facts.tracked_locals.insert(Place::Local(*name));
         facts.struct_locals.insert(Place::Local(*name));
+    }
+    for name in uniques {
+        facts.tracked_locals.insert(Place::Local(*name));
     }
     if facts.tracked_locals.is_empty() {
         return facts;
     }
+    let tracked_names: HashSet<&'ast str> = facts.tracked_locals.iter()
+        .filter_map(|p| match p { Place::Local(n) => Some(*n), Place::Unknown => None })
+        .collect();
+    let unique_names: HashSet<&'ast str> = tracked_names.iter().filter(|n| !structs.contains(*n)).copied().collect();
 
     for block in &cfg.blocks {
         for (stmt_index, stmt) in block.stmts.iter().enumerate() {
             let point = Point { block: block.id, stmt_index };
             for_each_top_expr(stmt, &mut |e| {
-                walk_expr_move_aware(e, user_methods, extra_tracked, &mut |use_expr, name, is_read| {
+                walk_expr_move_aware(e, user_methods, &tracked_names, &unique_names, &mut |use_expr, name, is_read| {
                     let place = Place::Local(name);
                     if facts.tracked_locals.contains(&place) {
                         let fact = MoveFact { place, point, span: use_expr.span };
@@ -290,11 +299,15 @@ fn is_unique_new_call<'ast>(expr: &'ast Expr<'ast>) -> bool {
 struct MoveExprWalker<'w, 'ast, F: FnMut(&'ast Expr<'ast>, &'ast str, bool)> {
     visit:        &'w mut F,
     user_methods: &'w HashSet<&'ast str>,
-    /// Move-only struct locals: a field read of one (`a.x`) is a read, not a move.
+    /// Every tracked local (a move-only struct or a `Unique`): a field read of one (`a.x`) or an index (`a[i]`) is a read,
+    /// not a move.
     struct_locals: &'w HashSet<&'ast str>,
     /// Above zero while walking a comparison, an interpolated string or the arguments of `println`: there a struct
     /// local is borrowed, as in Rust, not moved.
     borrow_depth: u32,
+    /// The tracked locals that are `Unique` (not structs): a method call on one whose name is neither a builtin instance
+    /// method nor a user-declared one still consumes it, as it always did.
+    unique_locals: &'w HashSet<&'ast str>,
     _marker: std::marker::PhantomData<&'ast ()>,
 }
 
@@ -309,6 +322,13 @@ impl<'w, 'ast, F: FnMut(&'ast Expr<'ast>, &'ast str, bool)> crate::ast::visitor:
                 if let ExprKind::Ident(n) = &target.kind {
                     (self.visit)(target, n, true);
                 }
+                return;
+            }
+            ExprKind::Index { target, index } if matches!(&target.kind, ExprKind::Ident(n) if self.struct_locals.contains(n)) => {
+                if let ExprKind::Ident(n) = &target.kind {
+                    (self.visit)(target, n, true);
+                }
+                self.visit_expr(index);
                 return;
             }
             ExprKind::BinOp { op: crate::ast::common::BinOp::Eq | crate::ast::common::BinOp::Ne | crate::ast::common::BinOp::Lt
@@ -360,6 +380,17 @@ impl<'w, 'ast, F: FnMut(&'ast Expr<'ast>, &'ast str, bool)> crate::ast::visitor:
                         return;
                     }
                 }
+                if let ExprKind::Field { target, .. } = &callee.kind {
+                    if let ExprKind::Ident(n) = &target.kind {
+                        if self.unique_locals.contains(n) {
+                            (self.visit)(target, n, false);
+                            for a in *args {
+                                crate::ast::visitor::walk_arg_kind(self, &a.kind);
+                            }
+                            return;
+                        }
+                    }
+                }
             }
             _ => {}
         }
@@ -371,10 +402,11 @@ fn walk_expr_move_aware<'ast>(
     expr:          &'ast Expr<'ast>,
     user_methods:  &HashSet<&'ast str>,
     struct_locals: &HashSet<&'ast str>,
+    unique_locals: &HashSet<&'ast str>,
     visit:         &mut impl FnMut(&'ast Expr<'ast>, &'ast str, bool),
 ) {
     use crate::ast::visitor::AstVisitor;
-    MoveExprWalker { visit, user_methods, struct_locals, borrow_depth: 0, _marker: std::marker::PhantomData }.visit_expr(expr);
+    MoveExprWalker { visit, user_methods, struct_locals, unique_locals, borrow_depth: 0, _marker: std::marker::PhantomData }.visit_expr(expr);
 }
 
 // ── Tests ────────────────────────────────────────────────────────────
@@ -649,6 +681,44 @@ mod tests {
             with.moved_at.get(&Place::Local("a")).is_none(),
             "a user-declared method name must not count as a move of its receiver"
         );
+    }
+
+    #[test]
+    fn the_arguments_of_a_consuming_method_call_are_walked_too() {
+        // let a = Unique.new(5); let b = Unique.new(6); a.custom_op(b); a.custom_op(b)
+        // `custom_op` is unknown, so the call consumes `a`, and each argument is a bare use of `b` (S3a keeps this for a Unique).
+        let arena = AstArena::new();
+        let stmts = [
+            let_stmt(&arena, "a", unique_new(&arena, lit_int(&arena, 5))),
+            let_stmt(&arena, "b", unique_new(&arena, lit_int(&arena, 6))),
+            method_call_stmt(&arena, "a", "custom_op", ident(&arena, "b")),
+            method_call_stmt(&arena, "a", "custom_op", ident(&arena, "b")),
+        ];
+        let decl = arena.alloc(func(&arena, &stmts));
+        let graph = cfg::build(decl);
+        let facts = collect_with(&graph, &HashSet::new());
+        let moves = |n: &'static str| facts.moved_at.get(&Place::Local(n)).map(|v| v.len()).unwrap_or(0);
+        assert_eq!(moves("a"), 2, "an unknown method name consumes its receiver");
+        assert_eq!(moves("b"), 2, "each argument is a bare use of `b`");
+    }
+
+    #[test]
+    fn an_unknown_method_call_on_a_struct_local_is_a_read_not_a_move() {
+        // Struct locals are found from types (S2b), so `a` is handed over by name here. A method whose name is unknown (a trait's default
+        // method, say) must not reject a program that may be safe, so it only reads the struct. A `Unique` is different (above).
+        let arena = AstArena::new();
+        let stmts = [
+            let_stmt(&arena, "a", lit_int(&arena, 5)),
+            method_call_stmt(&arena, "a", "custom_op", lit_int(&arena, 1)),
+            method_call_stmt(&arena, "a", "custom_op", lit_int(&arena, 2)),
+        ];
+        let decl = arena.alloc(func(&arena, &stmts));
+        let graph = cfg::build(decl);
+        let mut structs = HashSet::new();
+        structs.insert("a");
+        let facts = collect_with_tracked(&graph, &HashSet::new(), &structs, &HashSet::new());
+        assert!(facts.moved_at.get(&Place::Local("a")).is_none(), "an unknown method name does not consume a struct");
+        assert_eq!(facts.read_at.get(&Place::Local("a")).map(|v| v.len()).unwrap_or(0), 2, "it is a read of the struct");
     }
 
     #[test]
