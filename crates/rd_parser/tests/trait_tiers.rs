@@ -692,16 +692,15 @@ fn an_impl_of_a_prelude_trait_with_supertraits_is_low_throughout() {
     );
 }
 
-// ── async in a trait is not built yet ────────────────────────────────────────
+// ── async in a trait (AS7) ───────────────────────────────────────────────────
 
 #[test]
-fn an_async_trait_method_is_not_supported_yet_in_any_tier() {
-    // Async methods in traits arrive with AS7 (docs/ASYNC_SYNC_DESIGN.md). Until then
-    // every one is an explicit error, whatever the tier, instead of being accepted
-    // and run as a plain method.
+fn an_async_trait_method_is_accepted_in_every_tier() {
+    // Async methods in traits arrived with AS7 (docs/ASYNC_SYNC_DESIGN.md, section 2.7); `async`
+    // and `await` are legal in every tier, and the method keeps the tier its trait declares.
     for tier in ["low", "mid", "high"] {
         let src = prog(&format!("@tier({tier}) trait T {{ async fn f(self) Task<int> {{ return 1 }} }}"));
-        assert_eq!(codes(&src), (Stage::Parse, vec!["PARSE-004"]), "{tier}");
+        assert_eq!(codes(&src), (Stage::Clean, vec![]), "{tier}");
     }
 }
 

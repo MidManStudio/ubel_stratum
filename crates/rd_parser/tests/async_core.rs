@@ -292,19 +292,32 @@ fn tier_rules_still_apply_to_the_operand_of_an_await() {
     assert_eq!(codes(src), (Stage::Sema, vec!["TIER-005"]));
 }
 
-// ── Not built yet ────────────────────────────────────────────────
+// ── Async methods in traits (AS7) ────────────────────────────────
 
 #[test]
-fn async_methods_in_a_trait_or_a_trait_impl_are_explicit_errors() {
+fn async_methods_in_a_trait_and_a_trait_impl_are_accepted() {
+    // `PARSE-004` for these two was retired with AS7; docs/ASYNC_SYNC_DESIGN.md, section 2.7.
     let decl = "trait T { async fn go(self) Task<int> }\nfn main() void { }\n";
-    assert_eq!(codes(decl), (Stage::Parse, vec!["PARSE-004"]));
-    assert!(messages(decl)[0].contains("async methods in a trait are not supported yet"));
-    let imp = "trait T { fn go(self) Task<int> }\nstruct S { x: int }\n\
+    assert!(is_clean(decl), "{:?}", codes(decl).1);
+    let imp = "trait T { async fn go(self) Task<int> }\nstruct S { x: int }\n\
                impl T for S { async fn go(self) Task<int> { return 1 } }\nfn main() void { }\n";
-    assert_eq!(codes(imp), (Stage::Parse, vec!["PARSE-004"]));
-    assert!(messages(imp)[0].contains("async methods in a trait impl are not supported yet"));
+    assert!(is_clean(imp), "{:?}", codes(imp).1);
     let inherent = "struct S { x: int }\nimpl S { async fn go(self) Task<int> { return 1 } }\nfn main() void { }\n";
     assert!(is_clean(inherent), "an inherent async method is fine: {:?}", codes(inherent).1);
+}
+
+#[test]
+fn an_impl_has_to_repeat_the_async_of_its_trait_method() {
+    // Exact match in both directions: the word is part of the signature (`TYPE-125`).
+    let plain_impl = "trait T { async fn go(self) Task<int> }\nstruct S { x: int }\n\
+               impl T for S { fn go(self) Task<int> { return Task.spawn(one()) } }\n\
+               async fn one() Task<int> { return 1 }\nfn main() void { }\n";
+    assert_eq!(codes(plain_impl), (Stage::Sema, vec!["TYPE-125"]));
+    assert!(messages(plain_impl)[0].contains("expected `async fn(self) Task<int>`, found `fn(self) Task<int>`"));
+    let async_impl = "trait T { fn go(self) Task<int> }\nstruct S { x: int }\n\
+               impl T for S { async fn go(self) Task<int> { return 1 } }\nfn main() void { }\n";
+    assert_eq!(codes(async_impl), (Stage::Sema, vec!["TYPE-125"]));
+    assert!(messages(async_impl)[0].contains("expected `fn(self) Task<int>`, found `async fn(self) Task<int>`"));
 }
 
 #[test]

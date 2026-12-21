@@ -141,6 +141,8 @@ impl<'a> InferCtx<'a> {
     /// Whether `callee` is an async function, or an async method of the type its receiver has (or
     /// of the type it names, for a call that has no receiver).
     fn is_async_callee(&mut self, callee: &Expr<'_>) -> bool {
+        // An async method of a trait, called through a bound or a `dyn` (AS7).
+        if self.async_trait_calls.contains(&callee.span) { return true; }
         if let Some(t) = self.ctx.expr_type(callee.span) {
             let t = self.apply(t);
             if self.async_fn_types.contains(&t) { return true; }
@@ -350,7 +352,16 @@ impl<'a> InferCtx<'a> {
     fn send_problem(&mut self, label: &str, ty: TypeId) -> Option<String> {
         match self.marker_status("Send", ty) {
             Some(true)  => None,
-            Some(false) => Some(format!("{} has type `{}`, which is not `Send`", label, self.display_type(ty))),
+            Some(false) => {
+                // A type parameter is named as written (`T`), not by its position.
+                let applied = self.apply(ty);
+                let shown = if matches!(self.ctx.types.get(applied), SemaType::Param(_)) {
+                    self.param_display_name(applied)
+                } else {
+                    self.display_type(ty)
+                };
+                Some(format!("{} has type `{}`, which is not `Send`", label, shown))
+            }
             None        => Some(format!("{} has a type that is not known here", label)),
         }
     }

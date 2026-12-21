@@ -312,6 +312,10 @@ struct MethodShape {
     params:      Vec<TypeId>,
     return_type: TypeId,
     is_fallible: bool,
+    /// Written `async fn` (AS7). The result type already is the task (`Task<T>`), so what this
+    /// adds is the word itself: an impl of a trait method has to repeat it, in both directions,
+    /// and a call through a bound or a `dyn` builds a task only when the trait's method is async.
+    is_async:    bool,
     /// The method's own generic parameters (`fn pick<U: Show>(self, x: U)`).
     generics:    MethodGenerics,
     /// What the `impl` or `extend` block that supplied the method asks of the
@@ -634,6 +638,9 @@ struct InferCtx<'a> {
     async_fn_types:   HashSet<TypeId>,
     /// The async methods: a type and the name of the method. A call of one builds a task.
     async_methods:    HashSet<(DefId, String)>,
+    /// The callee spans of calls through a bound or a `dyn` to a trait method that is `async` (AS7):
+    /// such a call builds a task, though no type names the method.
+    async_trait_calls: HashSet<Span>,
     /// The `async { }` blocks being inferred, the innermost last.
     capture_frames:   Vec<task_send::CaptureFrame>,
     /// An immutable local bound to a task: the expressions that built it.
@@ -813,6 +820,7 @@ impl<'a> InferCtx<'a> {
             task_parts:        HashMap::new(),
             async_fn_types:    HashSet::new(),
             async_methods:     HashSet::new(),
+            async_trait_calls: HashSet::new(),
             capture_frames:    Vec::new(),
             task_origins:      HashMap::new(),
             using_inits:       HashSet::new(),
@@ -2706,10 +2714,10 @@ impl<'a> InferCtx<'a> {
         }
     }
 
-    fn method_shape_of_fn_type(&self, has_self: bool, fn_ty: TypeId, generics: MethodGenerics) -> Option<MethodShape> {
+    fn method_shape_of_fn_type(&self, has_self: bool, fn_ty: TypeId, generics: MethodGenerics, is_async: bool) -> Option<MethodShape> {
         match self.ctx.types.get(fn_ty).clone() {
             SemaType::Function { params, return_type, is_fallible, .. } =>
-                Some(MethodShape { has_self, params, return_type, is_fallible, generics, guard: None, tier: None }),
+                Some(MethodShape { has_self, params, return_type, is_fallible, is_async, generics, guard: None, tier: None }),
             _ => None,
         }
     }
@@ -2734,10 +2742,15 @@ impl<'a> InferCtx<'a> {
                 _ => None,
             })
             .collect();
-        let (return_type, is_fallible) = self.return_type_to_sema(sig.return_type.as_ref());
+        // An async signature is written `async fn f() Task<T>` like a function, so a call has the
+        // type `Task<T>`; `fn_return_types` also reports a result that is not a task (`TYPE-144`).
+        let (return_type, is_fallible, _, _) = self.fn_return_types(sig.is_async, sig.return_type.as_ref(), sig.span, true);
         let generics = self.method_generics_of(sig.generic_params, base);
         self.pop_own_generic_scope(scope);
-        MethodShape { has_self: has_self_param(sig.params), params, return_type, is_fallible, generics, guard: None, tier: Some(sig.tier) }
+        MethodShape {
+            has_self: has_self_param(sig.params), params, return_type, is_fallible, is_async: sig.is_async,
+            generics, guard: None, tier: Some(sig.tier),
+        }
     }
 
     /// Collect a trait: its required signatures and its default methods,
@@ -2764,7 +2777,7 @@ impl<'a> InferCtx<'a> {
                 }
                 TraitItem::DefaultMethod(m) => {
                     let (fn_ty, generics) = self.collect_method_sig(m, arity + 1);
-                    if let Some(mut shape) = self.method_shape_of_fn_type(has_self_param(m.params), fn_ty, generics) {
+                    if let Some(mut shape) = self.method_shape_of_fn_type(has_self_param(m.params), fn_ty, generics, m.is_async) {
                         shape.tier = Some(m.tier);
                         methods.push(TraitMethodInfo {
                             name: m.name.to_string(), shape, has_default: true,
@@ -2847,6 +2860,7 @@ impl<'a> InferCtx<'a> {
             .collect();
         MethodShape {
             has_self: shape.has_self, params, return_type, is_fallible: shape.is_fallible,
+            is_async: shape.is_async,
             generics: MethodGenerics { base: 0, own },
             guard: None,
             tier: shape.tier,
@@ -2868,6 +2882,7 @@ impl<'a> InferCtx<'a> {
     fn shapes_match(&self, a: &MethodShape, b: &MethodShape) -> bool {
         a.has_self == b.has_self
             && a.is_fallible == b.is_fallible
+            && a.is_async == b.is_async
             && a.params.len() == b.params.len()
             && a.params.iter().zip(&b.params).all(|(x, y)| self.same_type(*x, *y))
             && self.same_type(a.return_type, b.return_type)
@@ -2914,7 +2929,8 @@ impl<'a> InferCtx<'a> {
             }).collect();
             format!("<{}>", own.join(", "))
         };
-        format!("fn{}({}) {}{}", header, parts.join(", "), show(s.return_type), fallible)
+        let word = if s.is_async { "async " } else { "" };
+        format!("{}fn{}({}) {}{}", word, header, parts.join(", "), show(s.return_type), fallible)
     }
 
     /// Put one trait-supplied method into `target`'s dispatch table. An
@@ -3189,13 +3205,16 @@ impl<'a> InferCtx<'a> {
 
         for tm in &info.methods {
             let impl_m = i.methods.iter().find(|m| m.name == tm.name.as_str());
+            // A call on the concrete type builds a task too (AS7): the type's own method, or the
+            // trait's default, is async because the trait says so.
+            if tm.shape.is_async { self.async_methods.insert((target_def, tm.name.clone())); }
             let mut expected = self.instantiate_trait_shape(&tm.shape, self_ty, &impl_args);
             match impl_m {
                 Some(m) => {
                     let fn_ty = self.ctx.resolutions.get(m.span)
                         .and_then(|d| self.ctx.def_type(d));
                     let found = fn_ty.and_then(|t|
-                        self.method_shape_of_fn_type(has_self_param(m.params), t, self.generics_at(m.span)));
+                        self.method_shape_of_fn_type(has_self_param(m.params), t, self.generics_at(m.span), m.is_async));
                     if let Some(found) = found {
                         if !self.shapes_match(&expected, &found) {
                             self.errors.add_type_error(TypeError::TraitMethodSignatureMismatch {
@@ -3384,6 +3403,7 @@ impl<'a> InferCtx<'a> {
                 // The interpreter must run THIS trait's method for this call,
                 // not an inherent method the concrete type may also have.
                 self.ctx.trait_call_sites.insert(callee_span, found[0].0.clone());
+                if shape.is_async { self.async_trait_calls.insert(callee_span); }
                 inst.return_type
             }
             _ => {
@@ -3966,7 +3986,7 @@ impl<'a> InferCtx<'a> {
                     if m.is_async { self.async_methods.insert((def_id, m.name.to_string())); }
                     self.struct_methods.entry(def_id).or_default().push((
                         m.name.to_string(),
-                        MethodShape { has_self, params, return_type, is_fallible, generics, guard: guard.clone(), tier: Some(m.tier) },
+                        MethodShape { has_self, params, return_type, is_fallible, is_async: m.is_async, generics, guard: guard.clone(), tier: Some(m.tier) },
                     ));
                 }
             }
@@ -4089,7 +4109,7 @@ impl<'a> InferCtx<'a> {
                     {
                         if m.is_async { self.async_methods.insert((def_id, m.name.to_string())); }
                         methods.push((m.name.to_string(), MethodShape {
-                            has_self, params, return_type, is_fallible, generics, guard: None,
+                            has_self, params, return_type, is_fallible, is_async: m.is_async, generics, guard: None,
                             tier: Some(m.tier),
                         }));
                     }

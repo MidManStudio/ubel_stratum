@@ -197,6 +197,9 @@ pub struct MethodSig<'ast> {
     /// otherwise `High`. A call through a bound is checked against it and
     /// every impl method has to match it (docs/TRAITS_TIERS_SPEC.md).
     pub tier:           TierAnnotation,
+    /// `async fn` in a trait (AS7): the method builds a task, and an impl has
+    /// to be `async` too.
+    pub is_async:       bool,
     pub name:           &'ast str,
     pub generic_params: &'ast [GenericParam<'ast>],
     pub params:         &'ast [Param<'ast>],
