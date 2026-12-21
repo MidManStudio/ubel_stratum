@@ -1,0 +1,176 @@
+// tests/fixtures/ok_async_trait_combined.ubl
+// Async methods in traits (AS7) together with what is already built: scopes and cancellation (AS6), channels,
+// locks, `using` cleanups, atomics, `dyn` lists, supertraits and default methods. A scope spawns the tasks of
+// a list of `dyn Worker` values, a cancelled worker stops in its wait and runs the `using` of a default method
+// of the trait, a failing task cancels the worker beside it, and a lock is taken and released inside an impl.
+// A task is cancelled only after it has reported that it started. Every program here finishes at one worker,
+// at two and at four.
+// Expected: sema OK, interpret OK.
+
+struct Tally {
+    hits: Atomic<int>,
+}
+impl Send for Tally { }
+impl Dispose for Tally {
+    fn dispose(self) {
+        self.hits.fetch_add(1)
+    }
+}
+
+trait Worker: Send {
+    async fn work(self, out: Channel<int>) Task<int>
+    async fn idle(self, ready: Channel<int>, ch: Channel<int>) Task<int>
+    async fn bump(self, m: Mutex<int>) Task<int>
+
+    async fn guarded(self, ready: Channel<int>, ch: Channel<int>, hits: Atomic<int>) Task<int> {
+        using let t = Tally { hits = hits } {
+            ready.send(1)
+            let v = ch.recv()
+        }
+        return 1
+    }
+}
+
+struct Fast {
+    n: int,
+}
+impl Send for Fast { }
+impl Worker for Fast {
+    async fn work(self, out: Channel<int>) Task<int> {
+        out.send(self.n * 10)
+        return self.n
+    }
+    async fn idle(self, ready: Channel<int>, ch: Channel<int>) Task<int> {
+        ready.send(1)
+        let v = ch.recv()
+        return 1
+    }
+    async fn bump(self, m: Mutex<int>) Task<int> {
+        using let g = m.lock() {
+            *g += self.n
+        }
+        return self.n
+    }
+}
+
+struct Slow {
+    n: int,
+}
+impl Send for Slow { }
+impl Worker for Slow {
+    async fn work(self, out: Channel<int>) Task<int> {
+        out.send(self.n * 100)
+        return self.n * 2
+    }
+    async fn idle(self, ready: Channel<int>, ch: Channel<int>) Task<int> {
+        ready.send(1)
+        let v = ch.recv()
+        return 2
+    }
+    async fn bump(self, m: Mutex<int>) Task<int> {
+        using let g = m.lock() {
+            *g += self.n * 2
+        }
+        return self.n * 2
+    }
+}
+
+trait Checked: Send {
+    async fn get(self) Task<int!>
+}
+struct Gate {
+    n: int,
+}
+impl Send for Gate { }
+impl Checked for Gate {
+    async fn get(self) Task<int!> {
+        if self.n < 0 {
+            fail "negative"
+        }
+        return self.n
+    }
+}
+
+fn make(k: int) dyn Worker {
+    if k % 2 == 0 {
+        return Fast { n = k + 1 }
+    }
+    return Slow { n = k + 1 }
+}
+
+fn a_scope_runs_a_list_of_dyn_workers() void {
+    let workers: List<dyn Worker> = [make(0), make(1), make(2), make(3)]
+    let out = Channel.new()
+    using let s = Task.scope() {
+        for w in workers {
+            s.spawn(w.work(out))
+        }
+    }
+    let mut total = 0
+    for i in 0 .. 4 {
+        total += out.recv()
+    }
+    assert(total == 10 + 200 + 30 + 400, "every worker sent its own result")
+}
+
+fn a_cancelled_worker_stops_in_its_wait() void {
+    let ready = Channel.new()
+    let ch = Channel.new()
+    using let s = Task.scope() {
+        let a = s.spawn(make(0).idle(ready, ch))
+        let b = s.spawn(make(1).idle(ready, ch))
+        let go1 = ready.recv()
+        let go2 = ready.recv()
+        s.cancel()
+    }
+    println("both workers were cancelled in their wait and the block ended")
+}
+
+fn the_default_method_runs_its_cleanup_on_cancel() void {
+    let ready = Channel.new()
+    let ch = Channel.new()
+    let hits = Atomic.new(0)
+    using let s = Task.scope() {
+        let t = s.spawn(make(1).guarded(ready, ch, hits))
+        let go = ready.recv()
+        t.cancel()
+    }
+    assert(hits.load() == 1, "the using of a default method ran its cleanup")
+}
+
+fn a_failure_cancels_the_worker_beside_it() void {
+    let ready = Channel.new()
+    let ch = Channel.new()
+    let bad: dyn Checked = Gate { n = -1 }
+    using let s = Task.scope() {
+        let w = s.spawn(make(0).idle(ready, ch))
+        let f = s.spawn(bad.get())
+        try {
+            let v = f.join()?
+            assert(false, "the failure arrives at the await")
+        } catch (e) {
+            println("caught the failure of the task from the dyn")
+        }
+    }
+    println("the waiting worker was cancelled and the block ended")
+}
+
+fn locks_inside_impls() void {
+    let m = Mutex.new(0)
+    using let s = Task.scope() {
+        let a = s.spawn(make(0).bump(m))
+        let b = s.spawn(make(1).bump(m))
+        let c = s.spawn(make(2).bump(m))
+    }
+    using let g = m.lock() {
+        assert(*g == 1 + 4 + 3, "every worker added its share under the lock")
+    }
+}
+
+fn main() {
+    a_scope_runs_a_list_of_dyn_workers()
+    a_cancelled_worker_stops_in_its_wait()
+    the_default_method_runs_its_cleanup_on_cancel()
+    a_failure_cancels_the_worker_beside_it()
+    locks_inside_impls()
+}

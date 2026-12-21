@@ -1,24 +1,115 @@
 // tests/fixtures/err_async_trait_isolated.ubl
-// Async methods in a trait, and in an impl of a trait, are not built yet. Each is an
-// explicit error where it is written instead of being accepted and run as a plain
-// method. Async methods in an inherent impl are fine and are not reported.
-// Expected: parse FAIL (PARSE-004 twice).
+// Async methods in traits (AS7) used wrongly, each mistake once. An impl has to repeat the `async` of its
+// trait method in both directions (`TYPE-125`). The signature of an async method has to return a task
+// (`TYPE-144`). The task of a call through a bound or a `dyn` can be given to `Task.spawn` or `s.spawn` only
+// when the receiver, the arguments and the result are `Send`, so a type parameter with no `Send` bound, a `dyn`
+// whose trait does not have `Send` among its traits, a concrete receiver that is not `Send` and an argument
+// that is not `Send` are all `TYPE-147` (the last worded for `s.spawn` when a scope is given the task). A
+// trait whose async method returns `Task<Self>` is not fit for `dyn` (`TYPE-138`). A call through a bound
+// still checks its arguments (`TYPE-102`) and `await` stays inside async code (`TYPE-143`).
+// Expected: sema FAIL (ArgumentCountMismatch TYPE-102 once, TraitMethodSignatureMismatch TYPE-125 twice,
+// NotObjectSafe TYPE-138 once, AwaitOutsideAsync TYPE-143 once, AsyncReturnNotTask TYPE-144 once,
+// TaskNotSend TYPE-147 five times).
 
 trait Job {
-    async fn go(self) Task<int>
+    async fn run(self) Task<int>
 }
 
-struct W {
-    x: int,
+trait Plain {
+    fn plain(self) Task<int>
 }
 
-impl Job for W {
-    async fn go(self) Task<int> { return 1 }
+trait Bad {
+    async fn run(self) int
 }
 
-impl W {
-    async fn fine(self) Task<int> { return 2 }
+trait Me {
+    async fn me(self) Task<Self>
 }
 
-fn main() void {
+trait Sendable: Send {
+    async fn run(self, p: Opaque) Task<int>
+}
+
+struct Opaque {
+    n: int,
+}
+
+struct A {
+    n: int,
+}
+impl Send for A { }
+
+struct Quiet {
+    n: int,
+}
+
+async fn one() Task<int> {
+    return 1
+}
+
+impl Job for A {
+    fn run(self) Task<int> {
+        return Task.spawn(one())
+    }
+}
+
+impl Plain for A {
+    async fn plain(self) Task<int> {
+        return 1
+    }
+}
+
+impl Job for Quiet {
+    async fn run(self) Task<int> {
+        return self.n
+    }
+}
+
+impl Sendable for A {
+    async fn run(self, p: Opaque) Task<int> {
+        return p.n
+    }
+}
+
+fn unbounded<T: Job>(j: T) int {
+    return Task.spawn(j.run()).join()
+}
+
+fn plain_dyn(j: dyn Job) int {
+    return Task.spawn(j.run()).join()
+}
+
+fn quiet_receiver() int {
+    let q = Quiet { n = 1 }
+    return Task.spawn(q.run()).join()
+}
+
+fn opaque_argument(j: dyn Sendable) int {
+    return Task.spawn(j.run(Opaque { n = 1 })).join()
+}
+
+fn scoped_plain_dyn(j: dyn Job) int {
+    using let s = Task.scope() {
+        let t = s.spawn(j.run())
+    }
+    return 1
+}
+
+fn use_me(m: dyn Me) int {
+    return 1
+}
+
+fn wrong_count<T: Job>(x: T) int {
+    return x.run(5).join()
+}
+
+fn not_async() int {
+    let q = Quiet { n = 1 }
+    let v = await q.run()
+    return v
+}
+
+fn main() {
+    println(1)
 }

@@ -1,0 +1,224 @@
+// tests/fixtures/ok_async_trait_isolated.ubl
+// Async methods in traits (AS7), one feature in each function. A trait method may be `async fn`, with a body
+// or without one. The signature is written like a function's, `async fn run(self) Task<int>`, and an impl
+// repeats the word. A call builds a cold task whether the receiver is a concrete type, a type parameter that
+// has the trait as its bound or a `dyn` value, and `await` runs it. A trait with an async method is still fit
+// for `dyn`. The task of such a call may be given to `Task.spawn` and `s.spawn` when the receiver, the
+// arguments and the result are `Send`: a type parameter says so with a `Send` bound, a `dyn` with `Send`
+// among its traits (`trait Job: Send`). Every program here finishes at one worker, at two and at four.
+// Expected: sema OK, interpret OK.
+
+trait Job: Send {
+    async fn run(self) Task<int>
+
+    async fn twice(self) Task<int> {
+        let a = await self.run()
+        return a * 2
+    }
+}
+
+struct Add {
+    n: int,
+}
+impl Send for Add { }
+impl Job for Add {
+    async fn run(self) Task<int> {
+        return self.n + 1
+    }
+}
+
+struct Mul {
+    n: int,
+}
+impl Send for Mul { }
+impl Job for Mul {
+    async fn run(self) Task<int> {
+        return self.n * 3
+    }
+    async fn twice(self) Task<int> {
+        return 1000
+    }
+}
+
+trait Mapper {
+    async fn map<U>(self, x: U) Task<U>
+}
+struct Id {
+    n: int,
+}
+impl Send for Id { }
+impl Mapper for Id {
+    async fn map<U>(self, x: U) Task<U> {
+        return x
+    }
+}
+
+trait Checked: Send {
+    async fn get(self) Task<int!>
+}
+struct Gate {
+    n: int,
+}
+impl Send for Gate { }
+impl Checked for Gate {
+    async fn get(self) Task<int!> {
+        if self.n < 0 {
+            fail "negative"
+        }
+        return self.n
+    }
+}
+
+trait Boom: Send {
+    async fn boom(self) Task<int>
+}
+struct Bomb {
+    n: int,
+}
+impl Send for Bomb { }
+impl Boom for Bomb {
+    async fn boom(self) Task<int> {
+        panic("boom")
+    }
+}
+
+trait Hit: Send {
+    async fn hit(self, c: Atomic<int>) Task<int>
+}
+struct Counter {
+    n: int,
+}
+impl Send for Counter { }
+impl Hit for Counter {
+    async fn hit(self, c: Atomic<int>) Task<int> {
+        c.fetch_add(self.n)
+        return self.n
+    }
+}
+
+trait Doubler {
+    async fn doubled(self) Task<int>
+}
+impl Doubler for int {
+    async fn doubled(self) Task<int> {
+        return self * 2
+    }
+}
+
+async fn via_bound<T: Job>(j: T) Task<int> {
+    return await j.run()
+}
+
+async fn via_dyn(j: dyn Job) Task<int> {
+    let a = await j.run()
+    let b = await j.twice()
+    return a + b
+}
+
+async fn mapped<M: Mapper>(m: M) Task<string> {
+    return await m.map("mapped")
+}
+
+async fn checked_plus_one(c: dyn Checked) Task<int!> {
+    let v = (await c.get())?
+    return v + 1
+}
+
+async fn boom_through(b: dyn Boom) Task<int> {
+    return await b.boom()
+}
+
+async fn hit_cold<T: Hit>(h: T, c: Atomic<int>) Task<int> {
+    let cold = h.hit(c)
+    assert(c.load() == 0, "the call does nothing until the task is awaited")
+    let v = await cold
+    assert(c.load() == v, "the await ran the body")
+    return v
+}
+
+fn spawn_bound<T: Job + Send>(j: T) int {
+    return Task.spawn(j.run()).join()
+}
+
+fn spawn_dyn(j: dyn Job) int {
+    return Task.spawn(j.twice()).join()
+}
+
+fn scoped_hit(h: dyn Hit, c: Atomic<int>) void {
+    using let s = Task.scope() {
+        let t = s.spawn(h.hit(c))
+    }
+}
+
+fn concrete_calls() void {
+    assert(Add { n = 4 }.run().join() == 5, "the impl of the type")
+    assert(Add { n = 4 }.twice().join() == 10, "the default of the trait")
+    assert(Mul { n = 5 }.run().join() == 15, "the other impl")
+    assert(Mul { n = 5 }.twice().join() == 1000, "an impl that overrides the default")
+    assert(Job.run(Add { n = 9 }).join() == 10, "the qualified call")
+}
+
+fn bounds_and_dyn() void {
+    assert(Task.spawn(via_bound(Add { n = 4 })).join() == 5, "through a bound")
+    assert(Task.spawn(via_bound(Mul { n = 5 })).join() == 15, "through a bound, the other impl")
+    assert(Task.spawn(via_dyn(Add { n = 1 })).join() == 6, "through a dyn")
+    assert(Task.spawn(via_dyn(Mul { n = 2 })).join() == 1006, "through a dyn, the other impl")
+}
+
+fn own_generics() void {
+    assert(Task.spawn(mapped(Id { n = 1 })).join() == "mapped", "a method with a generic parameter of its own")
+}
+
+fn primitives() void {
+    assert(5.doubled().join() == 10, "a primitive implements an async method")
+}
+
+fn cold_tasks() void {
+    let c = Atomic.new(0)
+    assert(Task.spawn(hit_cold(Counter { n = 5 }, c)).join() == 5, "a cold task through a bound")
+}
+
+fn failing() void {
+    try {
+        let v = Task.spawn(checked_plus_one(Gate { n = 4 })).join()?
+        assert(v == 5, "a task that returns still returns")
+        let w = Task.spawn(checked_plus_one(Gate { n = -1 })).join()?
+        assert(false, "a fail in an impl arrives as a fail")
+    } catch (e) {
+        println("the failure came through the dyn")
+    }
+}
+
+fn panicking() void {
+    try {
+        let v = Task.spawn(boom_through(Bomb { n = 1 })).capture().join()?
+        assert(false, "a captured panic is a failure")
+    } catch (e) {
+        println("the panic came through the dyn")
+    }
+}
+
+fn spawning() void {
+    assert(spawn_bound(Add { n = 4 }) == 5, "a task from a bound that is Send")
+    assert(spawn_dyn(Mul { n = 2 }) == 1000, "a task from a dyn that is Send")
+    let a = Add { n = 10 }
+    assert(Task.spawn(a.run()).join() == 11, "a task from a concrete receiver that is Send")
+}
+
+fn scopes() void {
+    let c = Atomic.new(100)
+    scoped_hit(Counter { n = 7 }, c)
+    assert(c.load() == 107, "a task of a scope from a dyn ended with the block")
+}
+
+fn main() {
+    concrete_calls()
+    bounds_and_dyn()
+    own_generics()
+    primitives()
+    cold_tasks()
+    failing()
+    panicking()
+    spawning()
+    scopes()
+}

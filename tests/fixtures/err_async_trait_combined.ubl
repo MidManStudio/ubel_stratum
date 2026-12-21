@@ -1,27 +1,122 @@
 // tests/fixtures/err_async_trait_combined.ubl
-// A trait with an async default method among sound items: a plain trait method that
-// returns a task, an impl for it, and an async free function. One report, for the
-// default method.
-// Expected: parse FAIL (PARSE-004 once).
+// Async methods in traits (AS7) used wrongly together with other rules that are already built, so that the
+// checks have to agree: a trait with `Send` as its supertrait whose impl is not `Send` (`TYPE-132`), an impl
+// with a method the trait does not have and one that lacks a required async method (`TYPE-124`, `TYPE-123`),
+// an impl method with a tier of its own that is not the trait's (`TIER-016`), a lock guard held across the
+// await of an async trait method (`TYPE-154`), a scope that no `using` binds (`TYPE-156`), a write to data
+// that a task from a `dyn` borrows (`TYPE-157`) and a task from a `dyn` that is not `Send` (`TYPE-147`).
+// Expected: sema FAIL (TraitMethodMissing TYPE-123 once, UnknownTraitMethod TYPE-124 once,
+// MissingSupertraitImpl TYPE-132 once, TaskNotSend TYPE-147 once, GuardAcrossAwait TYPE-154 once,
+// ScopeNotInUsing TYPE-156 once, ScopeBorrowConflict TYPE-157 once, TraitMethodTierMismatch TIER-016 once).
 
-trait Source {
-    fn fetch(self) Task<int>
-    async fn warm(self) Task<int> { return 0 }
+struct Data {
+    n: int,
+}
+impl Send for Data { }
+impl Sync for Data { }
+
+trait Job: Send {
+    async fn run(self) Task<int>
+    async fn read(self, d: &Data) Task<int>
 }
 
-struct Db {
-    base: int,
+trait Open {
+    async fn run(self) Task<int>
 }
 
-async fn read(base: int) Task<int> {
-    return base
+struct Raw {
+    n: int,
 }
 
-impl Source for Db {
-    fn fetch(self) Task<int> { return read(self.base) }
+struct Full {
+    n: int,
+}
+impl Send for Full { }
+
+struct Partial {
+    n: int,
+}
+impl Send for Partial { }
+
+struct Tiered {
+    n: int,
+}
+impl Send for Tiered { }
+
+struct Loose {
+    n: int,
 }
 
-async fn main() {
-    let db = Db { base = 1 }
-    assert(await db.fetch() == 1, "the rest is fine")
+impl Job for Raw {
+    async fn run(self) Task<int> {
+        return self.n
+    }
+    async fn read(self, d: &Data) Task<int> {
+        return d.n
+    }
+}
+
+impl Job for Full {
+    async fn run(self) Task<int> {
+        return self.n
+    }
+    async fn read(self, d: &Data) Task<int> {
+        return d.n + self.n
+    }
+    async fn extra(self) Task<int> {
+        return 0
+    }
+}
+
+impl Job for Partial {
+    async fn run(self) Task<int> {
+        return self.n
+    }
+}
+
+impl Job for Tiered {
+    @tier(low)
+    async fn run(self) Task<int> {
+        return self.n
+    }
+    async fn read(self, d: &Data) Task<int> {
+        return d.n
+    }
+}
+
+impl Open for Loose {
+    async fn run(self) Task<int> {
+        return self.n
+    }
+}
+
+async fn holds_a_lock(m: Mutex<int>, j: dyn Job) Task<int> {
+    using let g = m.lock() {
+        let v = await j.run();
+        *g += v
+    }
+    return 1
+}
+
+fn unbound_scope(j: dyn Job) int {
+    let s = Task.scope()
+    return 1
+}
+
+fn writes_a_borrowed_value(j: dyn Job) int {
+    let mut x = Data { n = 1 }
+    using let s = Task.scope() {
+        let t = s.spawn(j.read(&x))
+        x.n = 2
+    }
+    return x.n
+}
+
+fn spawns_a_loose_task() int {
+    let l = Loose { n = 1 }
+    return Task.spawn(l.run()).join()
+}
+
+fn main() {
+    println(1)
 }
