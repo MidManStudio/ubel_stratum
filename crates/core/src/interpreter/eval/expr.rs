@@ -262,6 +262,9 @@ pub fn eval_expr<'ast>(interp: &mut Interpreter<'ast>, expr: &Expr<'ast>) -> Eva
             let v = eval_expr(interp, inner)?;
             match &v {
                 Value::Guard(g) => g.snapshot().map_err(Signal::Panic),
+                // `*p` of a `Unique<T>`: the value it owns (D32.5, S3b). A `@copy` struct is copied where it is bound or passed,
+                // as always in LOW, so no copy is made here.
+                Value::Unique(owned) => Ok((**owned).clone()),
                 _ => Ok(v),
             }
         }
@@ -1087,6 +1090,14 @@ fn write_lvalue<'ast>(
         ExprKind::Deref(inner) => match eval_expr(interp, inner)? {
             // `*g = v` on a write guard (AS5b) replaces the copy of the contents it holds.
             Value::Guard(g) => g.assign(value).map(|_| Value::Void).map_err(Signal::Panic),
+            // `*p = v` on a `Unique<T>` (D32.5, S3b): the box in the variable that holds it is replaced.
+            Value::Unique(_) => match &inner.kind {
+                ExprKind::Ident(name) => {
+                    interp.env.set(name, Value::Unique(Box::new(value)));
+                    Ok(Value::Void)
+                }
+                _ => Err(Signal::Panic("`*p = v` needs a Unique held in a local variable".into())),
+            },
             _ => Err(Signal::Panic(
                 "assignment through a dereferenced reference isn't implemented yet \
                  — needs the borrow checker's runtime reference-cell representation".into()
@@ -1433,7 +1444,41 @@ fn eval_call_with_receiver<'ast>(
             None       => receiver,
         },
     };
+    if let Value::Unique(owned) = &receiver {
+        if let Some(result) = unique_method(interp, recv_expr, owned, method_name, &args) {
+            return result;
+        }
+    }
     dispatch_method(interp, receiver, &args, method_name, callee_span)
+}
+
+/// `p.get()`, `p.take()` and `p.set(v)` on a `Unique<T>` (D32.5, S3b). `get` and `take` give the value out (a `@copy`
+/// struct is copied where it is bound or passed, as always in LOW; the move checker is what makes `p` unusable after
+/// `take`), `set` replaces it in the variable that holds the Unique. A method of the owned struct with the same name
+/// is that method's call, so `None` hands the call on.
+fn unique_method<'ast>(
+    interp:    &mut Interpreter<'ast>,
+    recv_expr: &'ast Expr<'ast>,
+    owned:     &Value,
+    method:    &str,
+    args:      &[Value],
+) -> Option<EvalResult> {
+    if let Value::Struct { type_name, .. } = owned {
+        if interp.method_table.get(type_name.as_str()).is_some_and(|m| m.contains_key(method)) {
+            return None;
+        }
+    }
+    match (method, args.len()) {
+        ("get" | "take", 0) => Some(Ok(owned.clone())),
+        ("set", 1)  => Some(match &recv_expr.kind {
+            ExprKind::Ident(name) => {
+                interp.env.set(name, Value::Unique(Box::new(args[0].clone())));
+                Ok(Value::Void)
+            }
+            _ => Err(Signal::Panic("`set` needs a Unique held in a local variable".into())),
+        }),
+        _ => None,
+    }
 }
 
 /// A method call whose receiver is evaluated and whose arguments are: `join`, a call resolved through

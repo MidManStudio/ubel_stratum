@@ -317,6 +317,13 @@ impl<'w, 'ast, F: FnMut(&'ast Expr<'ast>, &'ast str, bool)> crate::ast::visitor:
     fn visit_expr(&mut self, e: &'ast Expr<'ast>) {
         match &e.kind {
             ExprKind::Ident(name) => { (self.visit)(e, name, self.borrow_depth > 0 && self.struct_locals.contains(name)); return; }
+            // `*p` reads a tracked local (a `Unique`), it does not move it (D32.5, S3b).
+            ExprKind::Deref(target) if matches!(&target.kind, ExprKind::Ident(n) if self.struct_locals.contains(n)) => {
+                if let ExprKind::Ident(n) = &target.kind {
+                    (self.visit)(target, n, true);
+                }
+                return;
+            }
             ExprKind::Borrow { .. } => return,
             ExprKind::Field { target, .. } if matches!(&target.kind, ExprKind::Ident(n) if self.struct_locals.contains(n)) => {
                 if let ExprKind::Ident(n) = &target.kind {
@@ -365,6 +372,19 @@ impl<'w, 'ast, F: FnMut(&'ast Expr<'ast>, &'ast str, bool)> crate::ast::visitor:
                         }
                         self.borrow_depth -= 1;
                         return;
+                    }
+                }
+                // `p.get()` and `p.set(v)` read a tracked local: a `Unique` (D32.5, S3b), or a struct that declares a method of that name. They are also builtin instance method
+                // names (`List.get`), and that rule below leaves a receiver unvisited, so a use after a move would pass.
+                if let ExprKind::Field { target, field } = &callee.kind {
+                    if let ExprKind::Ident(n) = &target.kind {
+                        if matches!(*field, "get" | "set") {
+                            (self.visit)(target, n, true);
+                            for a in *args {
+                                crate::ast::visitor::walk_arg_kind(self, &a.kind);
+                            }
+                            return;
+                        }
                     }
                 }
                 if let ExprKind::Field { target, field } = &callee.kind {

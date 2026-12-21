@@ -158,6 +158,47 @@ fn twice(p: Unique<P>) void {
 
 **Fix:** Borrow it (`&p` / `&mut p`) if the first use did not need to consume it, or assign a fresh value before the second use.
 
+Using the value inside a `Unique<T>` does not move the `Unique` (D32.5). `*p` (written `deref p = v` when it starts a statement), `p.get()` and `p.set(v)` leave `p` usable; `p.take()` moves the value out and spends `p`:
+
+<!-- ubel-test: ok -->
+```ubel
+@tier(low)
+fn main() void {
+    let p = Unique.new(1)
+    p.set(p.get() + 1)
+    deref p += 5
+    let a = *p
+    let b = *p
+}
+```
+
+<!-- ubel-test: error MOVE-001 -->
+```ubel
+@tier(low)
+fn main() void {
+    let p = Unique.new(5)
+    let a = p.take()
+    let b = p.get()
+}
+```
+
+```text
+>>> error[MOVE-001]: use of `p` after it was already moved
+  --> 5:13
+    |
+  5 |     let b = p.get()
+    |             ^
+  ~> note: value moved here
+    --> 4:13
+      |
+    4 |     let a = p.take()
+      |             ^
+  <~
+  ~> help: `p` is `Unique<T>` -- move-only, not `Copy`. Borrow it instead (`&p`/`&mut p`) if the earlier use didn't need to consume it, or reassign a fresh value to `p` before this point
+  <~
+<<<
+```
+
 ### MOVE-002
 
 **CopyFieldNotCopy** - `` `@copy` struct `Struct` has field `field` that is not Copy: reason ``

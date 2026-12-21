@@ -6074,6 +6074,10 @@ impl<'a> InferCtx<'a> {
                         // does, and the call is an error rather than a
                         // runtime panic for an argument type that lacks the
                         // method (slice S1b, D6).
+                        // `p.get()`, `p.take()` and `p.set(v)` on a `Unique<T>` (D32.5, S3b).
+                        if let Some(ret) = self.unique_builtin_method(receiver_ty, field, args, expr.span) {
+                            return ret;
+                        }
                         let bare_recv = self.peel_wrappers(receiver_ty);
                         // A `dyn` receiver: the method comes from the trait, as
                         // through a bound, at the tier the trait declares.
@@ -7681,6 +7685,31 @@ impl<'a> InferCtx<'a> {
         }
     }
 
+    /// `p.get()`, `p.take()` and `p.set(v)` on a `Unique<T>` (D32.5, S3b): the value out (a copy for `get`, a move for
+    /// `take`, which the move checker knows) and a new value in. A method the owned type declares itself with the same
+    /// name wins, so these are the names the owned type does not use.
+    fn unique_builtin_method<'ast>(&mut self, receiver_ty: TypeId, field: &str, args: &[Arg<'ast>], span: Span) -> Option<TypeId> {
+        let receiver = self.apply(receiver_ty);
+        let SemaType::Unique(inner) = self.ctx.types.get(receiver).clone() else { return None; };
+        let inner = self.apply(inner);
+        if let SemaType::Named { def, .. } = self.ctx.types.get(inner) {
+            if self.struct_methods.get(def).is_some_and(|ms| ms.iter().any(|(n, m)| n == field && m.has_self)) {
+                return None;
+            }
+        }
+        match field {
+            "get" | "take" => {
+                self.check_method_args(&[], args, span);
+                Some(inner)
+            }
+            "set" => {
+                self.check_method_args(&[inner], args, span);
+                Some(self.void_ty())
+            }
+            _ => None,
+        }
+    }
+
     fn unwrap_reference(&mut self, ty: TypeId, span: Span) -> TypeId {
         let ty = self.default_if_int_lit(ty);
         let resolved = self.apply(ty);
@@ -7688,6 +7717,8 @@ impl<'a> InferCtx<'a> {
             SemaType::Reference { inner, .. } => *inner,
             // `*g` of a lock guard (AS5b) is the whole value it holds.
             SemaType::Sync { kind, args } if kind.is_guard() => args[0],
+            // `*p` of a `Unique<T>` is the `T` it owns (D32.5, S3b).
+            SemaType::Unique(inner) => *inner,
             SemaType::Var(_) => {
                 let inner = self.fresh_var();
                 let reference = self.ctx.types.intern(SemaType::Reference {

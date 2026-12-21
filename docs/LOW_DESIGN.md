@@ -1,6 +1,6 @@
 # The LOW ownership model (D32)
 
-Status: **DECIDED by the owner on 2026-12-15 (chat 16), all of it provisional.** Slices S1, S2 and S3a are built; S3b to S6 are not.
+Status: **DECIDED by the owner on 2026-12-15 (chat 16), all of it provisional.** Slices S1, S2, S3a and S3b1 are built; S3b2 to S6 are not.
 This page is the design of roadmap item B3 (docs/LLVM_ROADMAP.md): how LOW makes, holds and frees values. It follows
 the owner's choices, one question at a time, and lists the small decisions made along the way so they can be
 overruled. Where this page and an older note disagree, this page is newer.
@@ -103,7 +103,8 @@ would need to be looked at again (the same assumption D31 makes; slice 5 of the 
 | S1 | LOW struct values on the stack, result slots, the three refusals, this page | emitter only (`crates/ubel_llvm`), docs. **Built.** |
 | S2 | `@copy` read by sema; move checking for plain LOW struct locals, parameters and results (closing the `let b = a` gap); the interpreter copies `@copy` structs in LOW code; lifts the first two refusals where the rules allow | **shared core** (sema `move_check`, interpreter): ask the owner first |
 | S3a | The move checker finds every `Unique<T>` by its inferred type (a by-value parameter, a call result), and a field read or an index is not a move | **shared core** (sema `move_struct`, `move_facts`). **Built.** |
-| S3b | `Unique.new`, malloc, automatic drop at scope end for a pure-data `T`, `*p`, `get`, `take`, `set` | emitter, plus core for `*` on a `Unique` and for the interpreter |
+| S3b1 | `*p`, `deref p = v`, `p.get()`, `p.take()` and `p.set(v)` on a `Unique<T>`: typed by sema, run by the interpreter, known to the move checker | **shared core** (sema `type_infer` and `move_facts`, interpreter). **Built.** |
+| S3b2 | `Unique.new`, malloc and automatic drop at scope end (a one-byte drop flag per owner) for a pure-data `T`, and the five operations above, natively | emitter |
 | S4 | Drop code for a struct that holds a `Unique` (recursive drop; a long chain can overflow the stack as in Rust) | emitter |
 | S5 | Scanned blocks for a `T` that holds GC references: an intrusive registry (the global-root array is append-only and has no remove) | runtime, emitter |
 | S6 | The LOW binary-trees benchmark (manual track). Needs optionals as struct fields in the emitter, a known limit | emitter |
@@ -154,6 +155,16 @@ What changed (core only, nothing in the emitter): `move_struct::move_only_locals
 Small decisions, for the owner to overrule: a field read, an index, a comparison, an interpolated string and `println` treat a `Unique` like a struct (as Rust does, they take a reference), which is also what fixes the false positive above; recognition is by name and only in free LOW functions, as for structs; `collect_with_extra` was folded into the new `collect_with_tracked`.
 
 Known gaps, all under-approximations (a safe program is never rejected, a bad one can slip through), so S3b must not rely on sema for them: a `Unique` that a pattern, a loop variable or a closure parameter binds; a closure body (a capture is not a move); a move out of a field (`let a = h.u`) and a `Unique` held in a struct field (S4); a move inside an `if`, `match` or block used as an expression (those are not descended); `&p` of a moved value; and a method call whose name is neither a builtin instance method nor user-declared, which counts as a bare use of its receiver.
+
+### S3b (chat 18): the decisions, and S3b1 (built)
+
+Decided by the owner on 2026-12-20 (provisional), one tappable question each: (1) a `Unique` that is moved on only some paths is freed with a one-byte drop flag per owner (what Rust does; my recommendation), over refusing it and over freeing it at the end of the other branches; (2) `p.take()` consumes `p`: it gives the value out, frees the block, and `p` counts as moved (Rust's move out of a box), over an empty `p` that `set` refills and over leaving `take` out of S3b; (3) the emitter refuses the `Unique` moves that sema cannot see (a closure, a pattern, a field, a move inside an `if`, `match` or block used as an expression; my recommendation), over trusting sema and over extending sema first; (4) `Unique.new` may hold a scalar, a `@copy` struct or any pure-data struct, a struct with no GC reference and no `Unique` in it (a struct that holds a `Unique` waits for S4).
+
+S3b is split in two to keep each delivery small. S3b1 is the shared core and the interpreter, built here: nothing in the emitter changed, so the native build still refuses a `Unique` (S3b2). A real run of `ubel check` on master fe49c97, before the change: `*p` on a `Unique` was TYPE-114.
+
+What changed. Sema (`type_infer.rs`): `*p` and `deref p` of a `Unique<T>` is the `T`, and `unique_builtin_method` types the three methods: `get` and `take` give the `T`, `set` takes a `T` and gives nothing (a wrong argument count is TYPE-102, a wrong type TYPE-101). A method the owned struct declares itself with one of these names wins, and a `Unique<List<T>>` keeps the list's own `get` and `set`. Move checker (`move_facts.rs`): `*p`, `p.get()` and `p.set(v)` read the owner and do not move it (a read after a move is MOVE-001), and `p.take()` consumes it, as any method name that is not a builtin one did already. Interpreter (`eval/expr.rs`): `*p`, `p.get()` and `p.take()` give the owned value; `deref p = v`, `deref p += v` and `p.set(v)` put a new value in the variable that holds the `Unique`.
+
+Small decisions, for the owner to overrule: S3b is split in two; as a statement `*p = v` is written `deref p = v`, because a line that starts with `*` continues the line above as a product (a fact of the grammar, not changed here); `set` and `deref p = v` work only on a `Unique` held in a plain local variable or parameter (through a struct field the run stops with a message; a `Unique` in a field is S4); `get`, `take` and `set` are not typed through a `&Unique<T>` parameter, a reference is not an owner; an explicit `drop(p)` is not part of S3b (a block end frees early) and can be added if wanted. For S3b2, pending the owner: `*p` and `p.get()` of a struct that is not `@copy` are refused natively (use `p.take()`), because in Rust that would move out of the box, and a failed `malloc` stops the program with a message.
 
 ## 5. Open questions
 
