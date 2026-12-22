@@ -843,7 +843,7 @@ fn main() {
 
 **TraitMethodSignatureMismatch** — `` method `m` does not match trait `Tr`: expected `fn(self) int`, found `fn(self) string` ``
 
-An impl method's signature differs from the trait's, with `Self` replaced by the implementing type: parameter count, parameter types, return type, whether it takes `self`, and fallibility. Parameter names do not matter.
+An impl method's signature differs from the trait's, with `Self` replaced by the implementing type: parameter count, parameter types, return type, whether it takes `self`, whether it is `async`, and fallibility. Parameter names do not matter.
 
 <!-- ubel-test: error TYPE-125 -->
 ```ubel
@@ -873,6 +873,39 @@ fn main() void {
 ```
 
 **Fix:** Make the impl's signature match the trait's.
+
+The word `async` is part of the signature. A trait method written `async fn` is implemented by an `async fn`, and a plain method of the trait by a plain method, even where the result type is the same `Task<int>`.
+
+<!-- ubel-test: error TYPE-125 -->
+```ubel
+trait Job {
+    async fn go(self) Task<int>
+}
+
+struct Work {
+    n: int,
+}
+
+async fn one() Task<int> {
+    return 1
+}
+
+impl Job for Work {
+    fn go(self) Task<int> { return Task.spawn(one()) }
+}
+
+fn main() void {
+}
+```
+
+```text
+>>> error[TYPE-125]: method `go` does not match trait `Job`: expected `async fn(self) Task<int>`, found `fn(self) Task<int>`
+  --> 14:5
+     |
+  14 |     fn go(self) Task<int> { return Task.spawn(one()) }
+     |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+<<<
+```
 
 ### TYPE-126
 
@@ -1441,6 +1474,27 @@ fn main() {
 
 **Fix:** Declare the task: `async fn count() Task<int>`. The body still returns the `int`.
 
+The signature of an async method in a trait is checked the same way, and the error points at the method name.
+
+<!-- ubel-test: error TYPE-144 -->
+```ubel
+trait Job {
+    async fn run(self) int
+}
+
+fn main() {
+}
+```
+
+```text
+>>> error[TYPE-144]: an async function returns `Task<T>`, found `int`
+  --> 2:14
+    |
+  2 |     async fn run(self) int
+    |              ^^^
+<<<
+```
+
 ### TYPE-145
 
 **MarkerImplField** — `` `impl Send for Holder`: field `cell` has type `Shared<int>`, which is not `Send` ``
@@ -1536,6 +1590,35 @@ fn main() {
 ```
 
 **Fix:** Give a struct or an enum an `impl Send`, pass values that are `Send`, or build the task where it is spawned: `Task.spawn(work(x))`.
+
+A call of an async trait method is asked the same wherever it resolves: through a type parameter, through a `dyn`, by the qualified form `Job.run(x)` or on a type that implements it. A type parameter is `Send` through a `Send` bound, and a `dyn` is `Send` when its trait has `Send` as a supertrait (`trait Job: Send`).
+
+<!-- ubel-test: error TYPE-147 -->
+```ubel
+trait Job {
+    async fn run(self) Task<int>
+}
+
+fn go<T: Job>(j: T) int {
+    return Task.spawn(j.run()).join()
+}
+
+fn main() {
+}
+```
+
+```text
+>>> error[TYPE-147]: `Task.spawn` needs a task that is `Send`, but the receiver of `run` has type `T`, which is not `Send`
+  --> 6:12
+    |
+  6 |     return Task.spawn(j.run()).join()
+    |            ^^^^^^^^^^^^^^^^^^^^
+  ~> help: give the type parameter a `Send` bound (`T: Send`), give the trait of a `dyn` `Send` as a supertrait (`trait Job: Send`), or build the task where it is spawned: `Task.spawn(work(x))`
+  <~
+<<<
+```
+
+**Fix:** Write `T: Job + Send`, or `trait Job: Send` for a `dyn Job`.
 
 A task started with `s.spawn(task)` in a `Task.scope()` block is asked the same, with one more way in: an argument may be a shared borrow `&x` of a value whose type is `Sync`, because the block waits for the task. The sentence then starts with `` `s.spawn` ``. A mutable borrow, a borrow of a type that is not `Sync`, and a task that carries a borrow but was built earlier and passed on by name are refused with this code too.
 

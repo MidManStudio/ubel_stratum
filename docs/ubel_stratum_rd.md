@@ -745,7 +745,7 @@ operators on a type parameter, hand-written impls and what calls them
 (operators, `contains`, dictionaries, `order_by`, `group_by`, derived
 comparison, `Hash` and `Clone` inside other values) and shadowing. `tests/scopes.rs` covers `Task.scope()`,
 the borrows of a scope, cancellation in every wait and `capture` (AS6), and `tests/detached_report.rs` covers the
-report of a task that nobody awaited.
+report of a task that nobody awaited. `tests/async_traits.rs` covers async methods in traits (AS7).
 
 **Decisions:**
 - The prelude source is lexed once per process and every token span is

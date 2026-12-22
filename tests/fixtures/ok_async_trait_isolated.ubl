@@ -203,6 +203,8 @@ fn spawning() void {
     assert(spawn_dyn(Mul { n = 2 }) == 1000, "a task from a dyn that is Send")
     let a = Add { n = 10 }
     assert(Task.spawn(a.run()).join() == 11, "a task from a concrete receiver that is Send")
+    assert(Task.spawn(Job.run(Add { n = 9 })).join() == 10, "a task from a qualified call")
+    assert(Task.spawn(5.doubled()).join() == 10, "a task from a primitive that implements the method")
 }
 
 fn scopes() void {

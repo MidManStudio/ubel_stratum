@@ -107,6 +107,9 @@ pub enum TypeError {
         /// The spawn is `s.spawn(task)` of a `Task.scope()` (AS6): the task may also borrow shared data
         /// of a `Sync` type, and the sentence starts with `` `s.spawn` ``.
         scoped: bool,
+        /// The part that is not `Send` is a type parameter or a `dyn` (AS7): what makes it `Send` is a
+        /// bound or a supertrait, so the suggestion says that and not "impl Send for a struct".
+        bound: bool,
         span:   Span,
     },
 
@@ -930,6 +933,10 @@ impl TypeError {
             TypeError::UnsafeImplNotMarker { .. } =>
                 Some("drop `unsafe`: an impl of any other trait is checked like every impl".to_string()),
 
+            TypeError::TaskNotSend { scoped: true, bound: true, .. } =>
+                Some("give the type parameter a `Send` bound (`T: Send`), give the trait of a `dyn` `Send` as a supertrait (`trait Job: Send`), borrow only shared data (`&x`) of a `Sync` type, or build the task where it is spawned: `s.spawn(work(&x))`".to_string()),
+            TypeError::TaskNotSend { bound: true, .. } =>
+                Some("give the type parameter a `Send` bound (`T: Send`), give the trait of a `dyn` `Send` as a supertrait (`trait Job: Send`), or build the task where it is spawned: `Task.spawn(work(x))`".to_string()),
             TypeError::TaskNotSend { scoped: true, .. } =>
                 Some("make everything the task takes `Send` (an `impl Send` for a struct or an enum), borrow only shared data (`&x`) of a `Sync` type, or build the task where it is spawned: `s.spawn(work(&x))`".to_string()),
             TypeError::TaskNotSend { .. } =>

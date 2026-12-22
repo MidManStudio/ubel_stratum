@@ -96,7 +96,7 @@ fn main() {
 
 **IllegalInContext** — `` `what` is not allowed here: reason ``
 
-A construct is valid syntax but not in this place. Examples the compiler reports: a return type on a lambda; `@tier(...)` written on a `const` (a const is readable from every tier, so the annotation would do nothing) or `@tier(mid)` / `@tier(low)` on a `static`; and `async` on a method declared in a trait or in a trait impl. A `@tier` block around a const or static is not an annotation of its own and is not reported.
+A construct is valid syntax but not in this place. Examples the compiler reports: a return type on a lambda; `@tier(...)` written on a `const` (a const is readable from every tier, so the annotation would do nothing) or `@tier(mid)` / `@tier(low)` on a `static`. A `@tier` block around a const or static is not an annotation of its own and is not reported.
 
 <!-- ubel-test: error PARSE-004 -->
 ```ubel
@@ -124,21 +124,19 @@ fn main() void {
 
 <!-- ubel-test: error PARSE-004 -->
 ```ubel
-trait Job {
-    async fn go(self) Task<int>
-}
-
-fn main() {
+fn main() void {
+    let f = fn(x: int) int { return x }
+    println($"{f(1)}")
 }
 ```
 
 ```text
->>> error[PARSE-004]: `async fn` is not allowed here: async methods in a trait are not supported yet
-  --> 2:5
+>>> error[PARSE-004]: `a return type annotation on a lambda` is not allowed here: lambdas infer their return type from the body
+  --> 2:24
     |
-  2 |     async fn go(self) Task<int>
-    |     ^^^^^
-  ~> help: write a plain method that returns a `Task<T>` from a free async function, or wait for async trait methods
+  2 |     let f = fn(x: int) int { return x }
+    |                        ^^^
+  ~> help: remove the return type, or declare a named `fn` if the return type must be written out
   <~
 <<<
 ```

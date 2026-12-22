@@ -641,6 +641,9 @@ struct InferCtx<'a> {
     /// The callee spans of calls through a bound or a `dyn` to a trait method that is `async` (AS7):
     /// such a call builds a task, though no type names the method.
     async_trait_calls: HashSet<Span>,
+    /// Set by `send_problem` when the part that is not `Send` is a type parameter or a `dyn`, so the
+    /// suggestion of `TYPE-147` names a bound or a supertrait (AS7).
+    send_via_bound:   bool,
     /// The `async { }` blocks being inferred, the innermost last.
     capture_frames:   Vec<task_send::CaptureFrame>,
     /// An immutable local bound to a task: the expressions that built it.
@@ -821,6 +824,7 @@ impl<'a> InferCtx<'a> {
             async_fn_types:    HashSet::new(),
             async_methods:     HashSet::new(),
             async_trait_calls: HashSet::new(),
+            send_via_bound:    false,
             capture_frames:    Vec::new(),
             task_origins:      HashMap::new(),
             using_inits:       HashSet::new(),
@@ -3428,6 +3432,7 @@ impl<'a> InferCtx<'a> {
         method:    &str,
         args:      &[Arg<'ast>],
         span:      Span,
+        callee_span: Span,
     ) -> TypeId {
         let Some(info) = self.traits.get(&trait_def).cloned() else { return self.unknown(); };
         let Some(tm) = info.methods.iter().find(|m| m.name == method && m.shape.has_self) else {
@@ -3465,6 +3470,7 @@ impl<'a> InferCtx<'a> {
         }
         let trait_args = self.trait_args_of(recv_ty, trait_def);
         let shape = self.instantiate_trait_shape(&tm.shape.clone(), recv_ty, &trait_args);
+        if shape.is_async { self.async_trait_calls.insert(callee_span); }
         self.check_method_tier(&shape, method, span);
         let inst = self.instantiate_method(&shape, &[]);
         self.check_method_args(&inst.params, &args[1..], span);
@@ -3870,6 +3876,8 @@ impl<'a> InferCtx<'a> {
         let recv_args = self.builtin_head_args(bare);
         // A method an impl for `List<int>` gave is not a method of `List<string>`.
         if !self.apply_impl_guard(&m.guard, &recv_args, callee_span) { return None; }
+        // A method of a built-in type is no `Named` receiver, so the call is marked here (AS7).
+        if m.is_async { self.async_trait_calls.insert(callee_span); }
         self.check_method_tier(&m, field, callee_span);
         let inst = self.instantiate_method(&m, &recv_args);
         self.check_method_args(&inst.params, args, call_span);
@@ -5743,7 +5751,7 @@ impl<'a> InferCtx<'a> {
                     if let ExprKind::Ident(ns) = target.kind {
                         if let Some(def_id) = self.ctx.top_level_def(ns) {
                             if matches!(self.ctx.symbols.lookup(def_id).kind, DefKind::Trait) {
-                                return self.infer_qualified_trait_call(def_id, field, args, expr.span);
+                                return self.infer_qualified_trait_call(def_id, field, args, expr.span, callee.span);
                             }
                         }
                     }

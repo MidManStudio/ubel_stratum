@@ -490,8 +490,8 @@ Acceptance narrows in two ways.
    `with arena` outside their tier, a static read outside `HIGH` (`TIER-015`)
    and a collection constructed in `LOW` (`TIER-009`). The borrow, move and
    outlives passes walk free functions only and still do. An `async` method is
-   legal in every tier (`TIER-003` was retired in AS2); `async` on a trait method
-   stays an error (`PARSE-004`) until async trait methods are built.
+   legal in every tier (`TIER-003` was retired in AS2), and `async` on a trait
+   method is accepted since AS7 (`PARSE-004` was raised for it before).
 
 The prelude is ordinary source, so it is subject to the same rule: its `Hasher`
 had to be given `@tier(low)`.

@@ -20,6 +20,10 @@ fn codes(source: &str) -> (Stage, Vec<&'static str>) {
     (report.stage, codes)
 }
 
+fn suggestions(source: &str) -> Vec<Option<String>> {
+    check_source(source).diagnostics.iter().map(|d| d.suggestion.clone()).collect()
+}
+
 fn is_clean(source: &str) -> bool {
     matches!(check_source(source).stage, Stage::Clean)
 }
@@ -439,6 +443,44 @@ fn a_task_of_a_scope_may_come_from_a_dyn() {
     }
 }
 
+#[test]
+fn a_task_from_a_qualified_call_and_from_a_primitive_impl_can_be_spawned() {
+    // `Job.run(a)` and `5.twice()` are async calls like the others: a qualified call names no receiver
+    // expression and a primitive is no named type, so each is marked where it is resolved.
+    let src = "trait Job: Send {\n\
+               \x20   async fn run(self) Task<int>\n\
+               }\n\
+               struct A {\n\
+               \x20   n: int,\n\
+               }\n\
+               impl Send for A { }\n\
+               impl Job for A {\n\
+               \x20   async fn run(self) Task<int> { return self.n }\n\
+               }\n\
+               trait Twice {\n\
+               \x20   async fn twice(self) Task<int>\n\
+               }\n\
+               impl Twice for int {\n\
+               \x20   async fn twice(self) Task<int> { return self * 2 }\n\
+               }\n\
+               fn main() {\n\
+               \x20   println(Task.spawn(Job.run(A { n = 3 })).join())\n\
+               \x20   println(Task.spawn(5.twice()).join())\n\
+               }\n";
+    for w in [1, 2, 4] {
+        assert_eq!(run(src, w), "3\n10\n", "workers {w}");
+    }
+}
+
+#[test]
+fn a_qualified_call_checks_the_receiver_like_a_method_call() {
+    let src = "trait Job {\n    async fn run(self) Task<int>\n}\nstruct A {\n    n: int,\n}\n\
+               impl Job for A {\n    async fn run(self) Task<int> { return self.n }\n}\n\
+               fn main() {\n    println(Task.spawn(Job.run(A { n = 3 })).join())\n}\n";
+    assert_eq!(codes(src), (Stage::Sema, vec!["TYPE-147"]));
+    assert!(messages(src)[0].contains("argument 1 of `run` has type `A`, which is not `Send`"), "{}", messages(src)[0]);
+}
+
 // ── The impl has to match ────────────────────────────────────────────────────
 
 #[test]
@@ -532,6 +574,39 @@ fn a_scope_takes_a_task_from_a_dyn_only_when_the_dyn_is_send() {
     assert_eq!(codes(src), (Stage::Sema, vec!["TYPE-147"]));
     let text = &messages(src)[0];
     assert!(text.contains("the receiver of `run` has type `dyn Job`, which is not `Send`"), "{text}");
+}
+
+#[test]
+fn the_suggestion_names_a_bound_or_a_supertrait_where_the_part_is_a_parameter_or_a_dyn() {
+    let bound = "trait Job {\n    async fn run(self) Task<int>\n}\n\
+                 fn go<T: Job>(j: T) int {\n    return Task.spawn(j.run()).join()\n}\nfn main() { }\n";
+    assert_eq!(
+        suggestions(bound)[0].as_deref(),
+        Some("give the type parameter a `Send` bound (`T: Send`), give the trait of a `dyn` `Send` as a supertrait \
+              (`trait Job: Send`), or build the task where it is spawned: `Task.spawn(work(x))`")
+    );
+    let dynamic = "trait Job {\n    async fn run(self) Task<int>\n}\n\
+                   fn go(j: dyn Job) int {\n    return Task.spawn(j.run()).join()\n}\nfn main() { }\n";
+    assert_eq!(suggestions(dynamic)[0], suggestions(bound)[0]);
+    let scoped = "trait Job {\n    async fn run(self) Task<int>\n}\n\
+                  fn go(j: dyn Job) int {\n    using let s = Task.scope() {\n        let t = s.spawn(j.run())\n    }\n    return 1\n}\nfn main() { }\n";
+    assert_eq!(
+        suggestions(scoped)[0].as_deref(),
+        Some("give the type parameter a `Send` bound (`T: Send`), give the trait of a `dyn` `Send` as a supertrait \
+              (`trait Job: Send`), borrow only shared data (`&x`) of a `Sync` type, or build the task where it is spawned: \
+              `s.spawn(work(&x))`")
+    );
+}
+
+#[test]
+fn the_suggestion_for_a_concrete_type_that_is_not_send_is_unchanged() {
+    let src = "trait Job {\n    async fn run(self) Task<int>\n}\nstruct A {\n    n: int,\n}\n\
+               impl Job for A {\n    async fn run(self) Task<int> { return self.n }\n}\n\
+               fn main() {\n    let a = A { n = 1 }\n    println(Task.spawn(a.run()).join())\n}\n";
+    assert_eq!(
+        suggestions(src)[0].as_deref(),
+        Some("make everything the task takes `Send` (an `impl Send` for a struct or an enum), or build the task where it is spawned: `Task.spawn(work(x))`")
+    );
 }
 
 // ── The rest of the checks still apply ───────────────────────────────────────

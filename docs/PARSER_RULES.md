@@ -704,10 +704,12 @@ a closure handles the block, and only the passes that care about the difference 
 inference gives it the type `Task<T>`, the interpreter builds a cold task, and the native emitter
 reports it unsupported).
 
-The parser rejects one thing here: `async` on a method declared in a trait, or on a method of a
-trait impl, is `PARSE-004` ("async methods in a trait are not supported yet") until async trait
-methods are built. Whether an `await` sits inside an async function or block (`TYPE-143`) and
-whether an async function declares a `Task<T>` (`TYPE-144`) are type inference's rules.
+The parser rejects nothing here. `async` is accepted on a method signature in a trait
+(`MethodSig.is_async`), on a default method and on a method of a trait impl, as on any method;
+`PARSE-004` was raised for the two trait cases until AS7. Whether an impl repeats the `async` of
+its trait method (`TYPE-125`), whether an `await` sits inside an async function or block
+(`TYPE-143`) and whether an async function declares a `Task<T>` (`TYPE-144`) are type
+inference's rules.
 
 ### 5.7d `Task` before a `.`
 

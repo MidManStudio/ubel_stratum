@@ -116,8 +116,8 @@ Other rules:
 
 - A task is awaited at most once. A second `await` of the same task stops the program with an
   error. There is no compile-time check for it yet.
-- Async methods work in an `impl` block. In a trait, or in an impl of a trait, they are
-  [PARSE-004](../errors/parse.md#parse-004) until a later stage.
+- Async methods work in an `impl` block, in a trait and in an impl of a trait (see [Async methods in
+  traits](#async-methods-in-traits)).
 - `async`, `await` and `Task` are reserved words
   ([Keywords](../reference/keywords-and-operators.md)).
 - The native backend does not build async code yet.
@@ -952,6 +952,134 @@ or a `fail` to. The program goes on and the failure is reported to the error out
 nobody awaited it: boom` or `a task failed and nobody awaited it: negative`. A host can send the reports
 elsewhere (`interpreter::detached::set_reporter`). The tasks of a scope are not reported, because the end of the
 block raises their failures.
+
+## Async methods in traits
+
+A method of a trait may be `async`, with a body (a default) or without one. The signature is written like the one
+of an async function: `async fn run(self) Task<int>`. A call has the type `Task<int>` and is cold like every async
+call, so nothing runs until the task is awaited or spawned. That holds for a call on a concrete type, through a
+type parameter that has the trait as its bound and through a `dyn` value. The method that runs is the one of the
+value's own type.
+
+<!-- ubel-test: run -->
+```ubel
+trait Job {
+    async fn run(self) Task<int>
+
+    async fn twice(self) Task<int> {
+        let a = await self.run()
+        return a * 2
+    }
+}
+
+struct Add {
+    n: int,
+}
+impl Send for Add { }
+impl Job for Add {
+    async fn run(self) Task<int> {
+        return self.n + 1
+    }
+}
+
+async fn through<T: Job>(j: T) Task<int> {
+    return await j.twice()
+}
+
+async fn through_dyn(j: dyn Job) Task<int> {
+    return await j.run()
+}
+
+fn main() {
+    println(Add { n = 4 }.run().join())
+    println(Task.spawn(through(Add { n = 4 })).join())
+    println(Task.spawn(through_dyn(Add { n = 1 })).join())
+}
+```
+
+An impl repeats the `async` of its trait method, and a plain method of the trait is implemented by a plain method.
+A plain method that only returns a task does not implement an async one ([TYPE-125](../errors/type.md#type-125)),
+because the word is part of the signature.
+
+<!-- ubel-test: error TYPE-125 -->
+```ubel
+trait Job {
+    async fn go(self) Task<int>
+}
+
+struct Work {
+    n: int,
+}
+
+async fn one() Task<int> {
+    return 1
+}
+
+impl Job for Work {
+    fn go(self) Task<int> { return Task.spawn(one()) }
+}
+
+fn main() void {
+}
+```
+
+The task of a call through a bound or a `dyn` can be given to `Task.spawn` and `s.spawn` when the receiver, the
+arguments and the result are `Send`, as for a call of an async function (see [What Task.spawn asks
+for](#what-taskspawn-asks-for)). A type parameter is `Send` through a bound (`T: Job + Send`). A `dyn` is `Send`
+when its trait has `Send` as a supertrait, and every type that implements the trait then needs an `impl Send`.
+
+<!-- ubel-test: run -->
+```ubel
+trait Job: Send {
+    async fn run(self) Task<int>
+}
+
+struct Add {
+    n: int,
+}
+impl Send for Add { }
+impl Job for Add {
+    async fn run(self) Task<int> {
+        return self.n + 1
+    }
+}
+
+fn spawn_dyn(j: dyn Job) int {
+    return Task.spawn(j.run()).join()
+}
+
+fn spawn_bound<T: Job + Send>(j: T) int {
+    return Task.spawn(j.run()).join()
+}
+
+fn main() {
+    println(spawn_dyn(Add { n = 4 }))
+    println(spawn_bound(Add { n = 9 }))
+}
+```
+
+Without the bound the spawn is [TYPE-147](../errors/type.md#type-147), and the suggestion names the bound or the
+supertrait.
+
+<!-- ubel-test: error TYPE-147 -->
+```ubel
+trait Job {
+    async fn run(self) Task<int>
+}
+
+fn go<T: Job>(j: T) int {
+    return Task.spawn(j.run()).join()
+}
+
+fn main() {
+}
+```
+
+A trait with an async method can still be used as a `dyn`, because the result `Task<int>` does not mention
+`Self`. A result that does, `Task<Self>`, keeps the trait out of `dyn` like any method that returns `Self`
+([TYPE-138](../errors/type.md#type-138)). A method keeps the tier of its trait. In the interpreter a call through a
+`dyn` allocates nothing extra. The native backend does not build async code yet, and the box that a `dyn` call
+needs there, with the note at the call site in LOW, belongs to that work.
 
 ## The decided design (the async core, real threads, `SyncShared`, `Atomic`, `Mutex`, `RwLock`, `Channel`, `Condvar`, `Semaphore` and `Barrier` are built)
 

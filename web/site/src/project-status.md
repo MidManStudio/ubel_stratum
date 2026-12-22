@@ -216,7 +216,7 @@ verified safe.
   executor (2026-11-30), and `Mutex<T>` and `RwLock<T>` exist, with guards that `using` binds (2026-12-03), and `Channel<T>` exists, bounded or not, ended by `close()`
   (2026-12-08), and `Condvar`, `Semaphore` and `Barrier` exist (2026-12-09), and so do `Duration`, `Instant` and the timed waits (2026-12-10), and so do the try and timed forms of the locks and `AsyncMutex<T>` (2026-12-14), and a task that waits no longer holds the program back, because the pool starts an extra worker (2026-12-15), and a `Task.scope()` block waits for its tasks, which may borrow shared data, a task can be cancelled and
   stops in every wait, a panic can be captured as a failure, and a task that nobody awaited reports its failure
-  (2026-12-18). Next: `async` in traits
+  (2026-12-18), and a method of a trait may be `async`, called on a type, through a bound or through a `dyn` (2026-12-22). Next: the native backend for async code
 - Modules (`summon`) are designed and not built (`docs/MODULE_DESIGN.md`, decided 2026-11-15): a
   module is a file named by its path, cycles between modules are allowed, everything is private
   unless marked `pub`, impls apply program-wide, and a whole module can set a default tier.
@@ -239,8 +239,7 @@ verified safe.
   element as the argument of a method call, the tail expression of a
   function, a tuple variant payload and an argument of a generic function
 - A task is awaited at most once, and a second `await` of the same task stops the program when it
-  runs; there is no compile-time check for it yet. An async function cannot be a trait method, and
-  the native backend does not build async code
+  runs; there is no compile-time check for it yet. The native backend does not build async code
 - `using` runs the `dispose` of a bound value only when its type implements `Dispose`. A binding of any
   other type is accepted and has no cleanup, and a binding moved out inside the block is still
   cleaned up at the end

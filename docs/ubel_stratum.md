@@ -82,6 +82,14 @@ it, `note_local_binding` the task an immutable local holds, and `check_spawn_sen
 `declared`, which `erase_declared` and `fn_join` keep from reaching anything that could hold a
 closure. `crates/rd_parser/tests/task_send.rs` covers it.
 
+`MethodShape.is_async` (AS7) carries the `async` of a trait method into the impl check, where it is compared
+and printed (`TYPE-125`). A call that resolves to an async method is recorded by the span of its callee in
+`async_trait_calls`, at `call_through_bounds`, at `infer_qualified_trait_call` and on a built-in receiver, and
+`is_async_callee` reads that set, so `note_task_creation` treats the call like a call of an async function.
+A call on a named type finds the method through `async_methods`, which the impl check fills for every async
+method of a trait the type implements. `TaskNotSend.bound` words the suggestion for a type parameter or a
+`dyn`. `crates/rd_parser/tests/async_traits.rs` covers it.
+
 `interpreter/sync_cell.rs` (AS4c) is the backing of `SyncShared`. A `SyncCell` holds one value as `Sent`
 behind a `Mutex`, records the thread that holds the lock, and hands out a `SyncGuard` that builds a
 private copy (`load`) and replaces the contents (`put`). `interpreter/eval/sync_ops.rs` is every way

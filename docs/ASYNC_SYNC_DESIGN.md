@@ -57,7 +57,7 @@ those choices cost.
   error until a later slice). Cost: a flag on the lambda node that every pass has to respect,
   closure capture rules applied to tasks, and the sendable rule at AS4 has to cover them.
 - Settled without a question: methods in an `impl` or `extend` block may be async; `async` on a
-  trait method or on a method of a trait impl is `PARSE-004` until AS7; a task that is never
+  trait method or on a method of a trait impl was `PARSE-004` until AS7 (section 2.7); a task that is never
   awaited does nothing and is not reported; `async fn main` is allowed and run to completion,
   because with `await` limited to async code and no spawn before AS3, nothing else could start an
   async function from a synchronous `main`.
@@ -91,6 +91,46 @@ those choices cost.
 - Known gaps, recorded in `docs/PARKED_IDEAS.md`: a binding moved out inside the block is still
   cleaned up at the end, `fail` is accepted in a function that is not fallible (so a `dispose` can
   fail at run time), and the native backend reports `using` as unsupported.
+
+### AS7 decisions: async methods in traits (2026-12-20)
+
+- Decided with the user on 2026-12-20, in one round of questions (each answer is the recommended one):
+  - A task that an async trait method returns may be given to `Task.spawn` and `s.spawn` through a bound or a
+    `dyn` when the receiver, the arguments and the result are `Send`. A type parameter says so with a `Send`
+    bound and a `dyn` with `Send` among its traits (`trait Job: Send`), so no new syntax was needed.
+  - An impl of an async trait method has to be written `async` too, an exact match in both directions.
+  - The note at the call site of a boxed `dyn` task in LOW (section 2.7) is left to the native backend work,
+    because no warning or note severity exists yet and the interpreter boxes nothing.
+- What is built:
+  - The parser accepts `async fn` on a trait method signature (`MethodSig.is_async`), on a default method and
+    on a method of a trait impl. `PARSE-004` is no longer raised for any of these.
+  - The signature of an async trait method is written as for a function, `async fn run(self) Task<int>`. A call
+    has the type `Task<int>` and a bare `async fn run(self)` is `Task<void>`. A declared result that is not a
+    task is `TYPE-144`, reported at the method name.
+  - `MethodShape` carries `is_async`. It is compared when an impl is checked against its trait and it is part of
+    the printed shape (`expected `async fn(self) Task<int>`, found `fn(self) Task<int>``), so a mismatch in
+    either direction is `TYPE-125`.
+  - A call that resolves to an async trait method is marked as an async call where it is resolved: through a
+    bound or a `dyn` (`call_through_bounds`), as a qualified call `Job.run(a)`, and on a built-in receiver
+    (`5.twice()`). A call on a named type finds the method through `async_methods`, which the impl check fills
+    for every async method of a trait that the type implements, default methods included. The provenance rule of
+    `task_send.rs` then reads the call like a call of an async function: the receiver, the arguments and the
+    result are the inputs.
+  - `TYPE-147` names a type parameter as written (`T`) and not by its position. When the part that is not `Send`
+    is a type parameter or a `dyn`, the suggestion names a `Send` bound or a `Send` supertrait instead of
+    `impl Send` for a struct (`TaskNotSend.bound`).
+  - The object-safety rule (S6) needed no amendment: `Task<T>` does not mention `Self`, so an async method does
+    not make a trait un-`dyn`-able, and a result that does (`Task<Self>`) is still `TYPE-138`.
+  - The interpreter needed no change. A method is found from the value's own type and an async method builds a
+    cold task, so a `dyn` call boxes nothing.
+- Settled without a question (each can be changed):
+  - A default method of a trait may be `async`.
+  - An async method keeps the tier its trait gives it, as every method does, and an impl matches it (S4).
+  - There is no `dyn Job + Send`. A `dyn` is `Send` only through the traits of the trait object, so a trait whose
+    `dyn` tasks are spawned names `Send` as a supertrait, and every impl of it needs an `impl Send`.
+  - A task that a plain function returns is still not known to be `Send` (AS4b). Only the call that builds the
+    task in the function that spawns it is followed, which is also the case for an async trait method. AS7 adds
+    no spelling for a `Send` task in a signature.
 
 ### AS6 decisions: scopes, cancellation and failure capture (2026-12-16)
 
@@ -696,7 +736,7 @@ the source named.
 - `async fn` and `await` are legal in every tier. `await` outside an async function or block is
   `TYPE-143`, and a plain lambda inside an async function is not an async context. `TIER-002`,
   `TIER-003` and the `PARSE-004` for `async fn` outside HIGH are retired. `async` on a trait method,
-  or on a method of a trait impl, is `PARSE-004` until AS7.
+  or on a method of a trait impl, was `PARSE-004` until AS7 (section 2.7).
 - The interpreter has a task value (`Value::Task`). `await` runs the task where it is awaited and
   marks it awaited, and a second `await` of the same task is a run-time error. The move checker
   tracks only LOW-tier `Unique` locals, so there is no compile-time error for a second `await` yet.
@@ -874,6 +914,13 @@ other S6 conditions are unchanged. The box comes from the GC in HIGH, from the c
 MID and from the default heap allocator in LOW, freed when the task completes. A note is printed
 at such a call site in LOW code so the allocation is not silent.
 
+As built (AS7), the signature is written like a function's, `async fn run(self) Task<int>`, with a body (a
+default) or without one. An impl repeats `async`, and a mismatch in either direction is `TYPE-125`. A call
+through a bound, through a `dyn`, by the qualified form or on a type builds a cold task, and the task may be
+spawned when the receiver, the arguments and the result are `Send`: a type parameter through a `Send` bound,
+a `dyn` through `Send` among the traits of its trait (`trait Job: Send`). The interpreter boxes nothing and
+the note at the call site belongs to the native backend, which has no note severity to print it with yet.
+
 ### 2.8 The executor and the engine (A12, A13)
 
 - The runtime supplies a work-stealing thread pool. The engine can replace it through an executor
@@ -945,7 +992,8 @@ park hook, so they are built after it. A deadlock-free layer in the style of Ver
 behaviour-oriented concurrency stays parked (section 6).
 
 **A18, automatic boxing.** One allocation for each async call made through `dyn`. In LOW that
-allocation is hidden, hence the note at the call site. Static dispatch is unaffected.
+allocation is hidden, hence the note at the call site. Static dispatch is unaffected. The interpreter
+allocates nothing extra and the note is not built (AS7 decisions).
 
 **AS1, `using` accepts any type.** The recommendation was an error for a binding whose type has no
 `Dispose` impl. As built, such a block compiles and does nothing at its end. A forgotten
@@ -1110,5 +1158,5 @@ for traits.
 | **AS4c** | **Done 2026-11-29.** A real `SyncShared`: an `Arc` of a lock around plain data, a lock for each access, `TIER-014` lifted for it, `TYPE-148` for what cannot go in, and field access through `Unique`, `Shared` and `SyncShared`. | AS4a |
 | **AS5** | Delivered in slices. **AS5a, done 2026-11-30:** parking through the executor and `Atomic` with `MemoryOrder`. **AS5b, done 2026-12-03:** `Mutex`, `RwLock`, the guards and the guard rules. **AS5c, done 2026-12-08:** `Channel` with `bounded`, `close` and `T?` from `recv`. **AS5d, done 2026-12-09:** `Condvar`, `Semaphore`, `Barrier`. **AS5e part 1, done 2026-12-10:** `Duration`, `Instant`, `acquire_timeout`, `wait_timeout`, `recv_timeout`. **AS5e part 2, done 2026-12-14:** `try_lock`, the lock timeouts and `AsyncMutex`. **AS5f, done 2026-12-15:** a replacement worker when a task on a worker has to wait. Next: AS7, async in traits. | AS1, AS3, AS4 |
 | **AS6** | **Done 2026-12-18.** `Task.scope()` with `s.spawn`, borrows of `Sync` data into the tasks of a scope with a lexical check (`TYPE-157`), `t.cancel()`, `s.cancel()` and `Task.cancelled()` with cancellation in every wait, `t.capture()` and the report of a task that nobody awaited. `TYPE-156`, `TYPE-157`. | AS1, AS3, AS5 |
-| **AS7** | `async` methods in traits and boxed `dyn` calls. | AS2 |
+| **AS7** | **Done 2026-12-22.** `async` methods in traits, in default methods and in trait impls (`PARSE-004` lifted for them), `TYPE-125` for an impl that does not repeat the word, and calls through a bound, through a `dyn`, by the qualified form and on a built-in type read as async calls by the `Task.spawn` check, with `TYPE-147` naming a `Send` bound or supertrait. The interpreter boxes nothing; the note at a LOW call site stays with the native backend. | AS2 |
 | **AS8** | Native backend items: thread-aware collector, coroutine lowering. Planned in the backend's own documents. | AS2 and the backend |

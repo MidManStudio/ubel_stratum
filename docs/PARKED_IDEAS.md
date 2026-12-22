@@ -674,8 +674,8 @@ parked because the right behavior is a design choice, not because it is hard.
 - A task cannot be followed through a function return, a parameter, a field or a collection, so a
   function that returns a task for its caller to spawn cannot be written, and neither can a helper
   that takes a `Task<T>` and spawns it. A spelling for a `Send` task in a signature (a bound on the
-  task type) would fix both. It belongs with AS7 (async in traits), where the same question is asked
-  of a trait method that returns a task.
+  task type) would fix both. It was to be settled with AS7 (async in traits), which added no spelling
+  (see "Found while building AS7" below).
 - The `declared` flag is not visible. A function value is shown as `fn(int) int` whether it is a
   function of the program or a closure, so a hover or an error cannot say which one it is.
 - A function put in an array, a dictionary or a tuple loses the flag, which also refuses the common
@@ -920,6 +920,24 @@ types. `crates/rd_parser/tests/lock_try.rs` covers it, and `lock.rs` and `guard.
   where the joiner is inside it.
 - A task cancelled before a worker starts it never runs, so its first `using` is never entered and nothing
   tells the handle apart from a task that ran and was cancelled.
+
+## Found while building AS7 (parked)
+
+- A task that a function returns is still not known to be `Send`, so a helper such as
+  `fn keep(j: dyn Job) Task<int> { return j.run() }` cannot have its result spawned by the caller (`this task
+  is not known to be Send`). An async trait method works because the call that builds the task is the one that
+  is spawned. The question of a spelling for a `Send` task in a signature, which the AS4b entry above placed
+  with AS7, stays open.
+- There is no `dyn Job + Send` (`PARSE-001` at the `+`). A `dyn` is `Send` only through the traits of its
+  trait, so a trait cannot say per use whether its tasks may be spawned: it names `Send` as a supertrait and
+  every impl needs an `impl Send`.
+- A task built by a call through a bound or a `dyn` and handed to a helper through a parameter is not
+  followed, like every task that goes through a parameter.
+- The box of a `dyn` async call (A18) and the note at the call site in LOW are not built. The interpreter has
+  no box and no note severity exists. The native backend work owns both.
+- An impl of an async trait method has to be `async`, so a plain method that returns a task from an async
+  function (`fn run(self) Task<int> { return Task.spawn(go(self.n)) }`) does not implement it, though the
+  types agree. This is the decided exact match, and a later relaxation could accept either form.
 
 ## Built
 

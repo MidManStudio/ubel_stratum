@@ -267,12 +267,14 @@ impl<'a> InferCtx<'a> {
     pub(super) fn check_spawn_send<'ast>(&mut self, arg: &Expr<'ast>, span: Span) {
         // A program that declares its own `Send` took the name over: there is no marker to ask.
         if !self.marker_defs.contains_key("Send") { return; }
+        self.send_via_bound = false;
         let problem = match self.task_origins_of(arg) {
             Err(why)     => Some(why),
             Ok(origins)  => self.first_not_send(&origins),
         };
         if let Some(reason) = problem {
-            self.errors.add_type_error(TypeError::TaskNotSend { reason, scoped: false, span });
+            let bound = self.send_via_bound;
+            self.errors.add_type_error(TypeError::TaskNotSend { reason, scoped: false, bound, span });
         }
     }
 
@@ -284,12 +286,14 @@ impl<'a> InferCtx<'a> {
         // A borrow goes into a task only where the task is built, `s.spawn(work(&x))`: the check that
         // keeps the block from changing `x` reads the arguments of the spawn.
         let direct = matches!(arg.kind, ExprKind::Call { .. });
+        self.send_via_bound = false;
         let problem = match self.task_origins_of(arg) {
             Err(why)     => Some(why),
             Ok(origins)  => self.first_not_send_scoped(&origins, direct),
         };
         if let Some(reason) = problem {
-            self.errors.add_type_error(TypeError::TaskNotSend { reason, scoped: true, span });
+            let bound = self.send_via_bound;
+            self.errors.add_type_error(TypeError::TaskNotSend { reason, scoped: true, bound, span });
         }
     }
 
@@ -360,6 +364,7 @@ impl<'a> InferCtx<'a> {
                 } else {
                     self.display_type(ty)
                 };
+                self.send_via_bound = matches!(self.ctx.types.get(applied), SemaType::Param(_) | SemaType::Dyn { .. });
                 Some(format!("{} has type `{}`, which is not `Send`", label, shown))
             }
             None        => Some(format!("{} has a type that is not known here", label)),
