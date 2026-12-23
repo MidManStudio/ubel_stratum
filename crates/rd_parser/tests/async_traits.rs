@@ -609,6 +609,46 @@ fn the_suggestion_for_a_concrete_type_that_is_not_send_is_unchanged() {
     );
 }
 
+#[test]
+fn an_async_method_added_to_a_built_in_type_can_be_spawned() {
+    // `extend int` and `impl int` give a primitive methods of its own, with no trait in sight.
+    let src = "extend int {\n\
+               \x20   async fn twice(self) Task<int> { return self * 2 }\n\
+               }\n\
+               impl int {\n\
+               \x20   async fn thrice(self) Task<int> { return self * 3 }\n\
+               }\n\
+               fn main() {\n\
+               \x20   println(Task.spawn(5.twice()).join())\n\
+               \x20   println(Task.spawn(5.thrice()).join())\n\
+               }\n";
+    for w in [1, 2, 4] {
+        assert_eq!(run(src, w), "10\n15\n", "workers {w}");
+    }
+}
+
+#[test]
+fn the_suggestion_of_one_spawn_does_not_carry_over_to_the_next() {
+    // The first spawn fails on a type parameter; the second on a task that is not known, whose
+    // suggestion is the ordinary one. Both for `Task.spawn` and for `s.spawn`.
+    let spawned = "trait Job {\n    async fn run(self) Task<int>\n}\n\
+                   fn first<T: Job>(j: T) int {\n    return Task.spawn(j.run()).join()\n}\n\
+                   fn second(t: Task<int>) int {\n    return Task.spawn(t).join()\n}\nfn main() { }\n";
+    assert_eq!(codes(spawned), (Stage::Sema, vec!["TYPE-147", "TYPE-147"]));
+    assert_eq!(
+        suggestions(spawned)[1].as_deref(),
+        Some("make everything the task takes `Send` (an `impl Send` for a struct or an enum), or build the task where it is spawned: `Task.spawn(work(x))`")
+    );
+    let scoped = "trait Job {\n    async fn run(self) Task<int>\n}\n\
+                  fn first<T: Job>(j: T) int {\n    using let s = Task.scope() {\n        let a = s.spawn(j.run())\n    }\n    return 1\n}\n\
+                  fn second(t: Task<int>) int {\n    using let s = Task.scope() {\n        let a = s.spawn(t)\n    }\n    return 1\n}\nfn main() { }\n";
+    assert_eq!(codes(scoped), (Stage::Sema, vec!["TYPE-147", "TYPE-147"]));
+    assert_eq!(
+        suggestions(scoped)[1].as_deref(),
+        Some("make everything the task takes `Send` (an `impl Send` for a struct or an enum), borrow only shared data (`&x`) of a `Sync` type, or build the task where it is spawned: `s.spawn(work(&x))`")
+    );
+}
+
 // ── The rest of the checks still apply ───────────────────────────────────────
 
 #[test]
