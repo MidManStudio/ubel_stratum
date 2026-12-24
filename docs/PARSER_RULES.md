@@ -145,31 +145,22 @@ static TABLE: phf::Map<TokenType, (u8, u8)> = phf_map! { ... };
 ### 3.3 `phf::phf_map!` — Only for String Keys
 
 `phf` is correct for maps where keys are `&'static str` (known at compile
-time). Two approved uses in the parser:
+time). One approved use in the parser:
 
 ```rust
-// 1. Built-in attribute name → kind (in parse_attr.rs)
+// Built-in attribute name → kind (in parse_attr.rs)
 use phf::phf_map;
 
 pub static BUILTIN_ATTRS: phf::Map<&'static str, BuiltinAttr> = phf_map! {
     "tier"   => BuiltinAttr::Tier,
     "cfg"    => BuiltinAttr::Cfg,
+    "cfg_attr" => BuiltinAttr::CfgAttr,
     "core"   => BuiltinAttr::Core,   // ECS archetype component
     "tag"    => BuiltinAttr::Tag,    // ECS bitmask component
     "doc"    => BuiltinAttr::Doc,
     "system" => BuiltinAttr::System, // ECS system marker
     "inline" => BuiltinAttr::Inline,
     "cold"   => BuiltinAttr::Cold,
-};
-
-// 2. cfg key → validator (in parse_attr.rs)
-pub static CFG_KEYS: phf::Map<&'static str, CfgKeyKind> = phf_map! {
-    "target"   => CfgKeyKind::Target,
-    "platform" => CfgKeyKind::Platform,
-    "build"    => CfgKeyKind::Build,
-    "feature"  => CfgKeyKind::Feature,
-    "render"   => CfgKeyKind::Render,
-    "editor"   => CfgKeyKind::Editor,
 };
 ```
 
@@ -1098,11 +1089,15 @@ attribute parser (`parse_attr.rs`) runs first and returns a
 ```
 AttributeList ::= Attribute*
 Attribute      ::= "@" Ident AttrArgs?
-AttrArgs       ::= "(" AttrArg ("," AttrArg)* ")"
-AttrArg        ::= Ident                            (* bare flag: @cfg(debug) *)
-               | Ident "=" StringLit               (* key=value: @cfg(target="wasm") *)
-               | Ident "(" AttrArg ("," AttrArg)* ")" (* nested: @cfg(not(debug)) *)
+AttrArgs       ::= "(" (AttrArg ("," AttrArg)* ","?)? ")"
+AttrArg        ::= Ident                            (* @derive(Eq) *)
+               | Literal
+               | Ident "=" Literal                  (* @x(name = "a") *)
+               | Ident AttrArgs                     (* nested *)
 ```
+
+`@cfg` and `@cfg_attr` do not use this argument grammar; they have their own,
+below.
 
 An attribute list can apply to one following item, or to a whole
 `{ }`-delimited group of them — see §5.7 for the block form and its
@@ -1114,21 +1109,43 @@ Use `BUILTIN_ATTRS: phf::Map<&str, BuiltinAttr>` to identify compiler-known
 attributes. If name is not in the map → custom/user attribute, stored as-is
 for downstream tools (ECS codegen, IDE plugins, etc.).
 
-### `@cfg` Composition
+### `@cfg` and `@cfg_attr`
 
-`@cfg` supports boolean composition through nesting:
+The full grammar is in `ubel.ebnf`; the design record is `CFG_DESIGN.md`.
+**Syntax only:** nothing evaluates a predicate yet, so every item is compiled.
 
 ```ubel
-@cfg(debug)                              // bare flag
-@cfg(target = "wasm")                   // key=value
-@cfg(not(debug))                        // negation
-@cfg(any(target = "wasm", target = "native"))  // OR
-@cfg(all(build = "debug", platform = "windows")) // AND
+@cfg(editor.enabled)                               // bare key
+@cfg(target.os = "linux")                          // dotted key, compared
+@cfg(target.os.version >= "13.2")                  // = < <= > >=
+@cfg(all(build.test, not(any(true, false))))       // any nesting depth up to PARSE-006
+@cfg_attr(build.debug_assertions, inline)          // attributes written without @
 ```
 
-The `AttrArg::Nested` variant handles `not(...)`, `any(...)`, `all(...)`.
-Validation of cfg key names (`target`, `platform`, etc.) happens against
-`CFG_KEYS: phf::Map<&str, CfgKeyKind>`.
+`@cfg` takes exactly one predicate. A value is a string or an integer. `not` is
+a keyword of the language, so the predicate parser reads that token itself;
+`eat_ident` does not accept it.
+
+In the AST a bare key is `AttrArg::Ident`, a comparison is `AttrArg::Named`
+with an `AttrOp`, `true` and `false` are `AttrArg::Bool`, and `not`, `any` and
+`all` are `AttrArg::Nested`. A dotted key is one interned string.
+`@cfg_attr` holds its predicate first, then each added attribute as `Ident` or
+`Nested`. Nothing expands it: a `tier` or `derive` added this way has no effect
+yet.
+
+**Positions.** Any declaration or block of declarations, methods, trait items,
+`impl` and `extend` blocks, imports, struct fields and properties, enum
+variants and the fields of a variant. Imports, fields and variants take `@cfg`
+and `@cfg_attr` only, and so does the head of a `{ }` group inside a body
+(`parse_body_entry`). A group gives its attributes to every entry in it. An
+import group holds only imports, because imports come first in a file
+(`starts_import` looks ahead past the attributes to decide).
+
+**Recovery.** A rejected argument list is skipped up to its own `)`, so the item
+after the attribute is still parsed. With the `)` missing, the skip stops at the
+first token that cannot be an argument (`ends_attr_args`). Each failure path
+emits a diagnostic first: a silent `?` on this path once dropped `@cfg(not(..))`
+and any `const`, `static` or `type` behind a bad predicate.
 
 ### ECS Attributes
 

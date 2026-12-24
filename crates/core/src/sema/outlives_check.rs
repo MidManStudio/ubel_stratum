@@ -572,6 +572,7 @@ mod tests {
 
     fn field_decl<'a>(arena: &'a AstArena, name: &'a str, lifetime: &'a str) -> StructMember<'a> {
         StructMember::Field(crate::ast::declarations::FieldDecl {
+            attributes: &[],
             visibility: Visibility::default(), name: arena.alloc_str(name),
             ty: ref_type(arena, lifetime), span: Z,
         })

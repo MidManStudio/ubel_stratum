@@ -1,0 +1,24 @@
+// tests/fixtures/err_cfg_syntax_isolated.ubl
+// Predicates `@cfg` does not take. Before this each was dropped with no
+// diagnostic, and a `const`, `static` or `type` after it went with it.
+// Expected: parse FAIL (PARSE-004 five times, PARSE-001 once).
+
+@cfg()
+fn no_predicate() void { }
+
+@cfg(unix, windows)
+const TWO: int = 1
+
+@cfg(not(unix, windows))
+static NOT_TWO: int = 2
+
+@cfg(target.os == "linux")
+type DoubleEquals = int
+
+@cfg(target.os != "linux")
+fn not_equals() void { }
+
+@cfg(target.os = linux)
+fn bare_value() void { }
+
+fn main() void { }

@@ -71,16 +71,18 @@ pub enum AttrArg<'ast> {
     /// Boolean: `@inline(true)`
     Bool(bool),
 
-    /// Key=value pair: `@cfg(target = "wasm")`
+    /// A key compared with a value: `@cfg(target.os = "linux")`,
+    /// `@cfg(target.os.version >= "13.2")`. A dotted key is one string.
+    /// Only `@cfg` predicates use an operator other than `=`.
     Named {
         key:   &'ast str,
+        op:    AttrOp,
         value: AttrValue<'ast>,
     },
 
-    /// Nested composition: `@cfg(not(debug))`, `@cfg(any(target="wasm", target="native"))`.
-    ///
-    /// The `name` is the composition operator (`not`, `any`, `all`) and
-    /// `args` are its children — which may themselves be `Named` or `Nested`.
+    /// A name with its own argument list: a `@cfg` operator
+    /// (`not`, `any`, `all`), or an attribute written inside `@cfg_attr`
+    /// (`tier(low)`).
     Nested {
         name: &'ast str,
         args: &'ast [AttrArg<'ast>],
@@ -105,6 +107,21 @@ pub fn derive_trait_names<'ast>(attributes: &[Attribute<'ast>]) -> Vec<&'ast str
             _ => None,
         })
         .collect()
+}
+
+/// The operator between the key and the value of a `Named` argument.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AttrOp {
+    /// `=`
+    Eq,
+    /// `<`
+    Lt,
+    /// `<=`
+    Le,
+    /// `>`
+    Gt,
+    /// `>=`
+    Ge,
 }
 
 /// The right-hand side of a `Named` attribute argument.

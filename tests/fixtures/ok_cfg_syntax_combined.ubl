@@ -1,0 +1,77 @@
+// tests/fixtures/ok_cfg_syntax_combined.ubl
+// `@cfg` in every position: imports and blocks of imports, struct fields,
+// properties and methods, enum variants, trait items, `impl` and `extend`
+// bodies, and tier blocks. See docs/CFG_DESIGN.md.
+// Expected: zero errors, all assertions pass.
+
+@cfg(target.os = "linux")
+summon std.io.println
+
+@cfg(feature.editor) {
+    summon std.math.abs
+    @cfg(not(build.test)) from std.collections summon [List as Items]
+}
+
+trait Area {
+    @cfg(build.debug_assertions) fn area(self) int
+
+    @cfg(editor.enabled) {
+        fn label(self) string { return "area" }
+    }
+}
+
+struct Box {
+    @cfg(mid_engine.render = "vulkan") width: int
+    @cfg_attr(editor.enabled, doc("shown in the inspector")) depth: int
+    @cfg(editor.enabled) {
+        height: int
+        @cfg(build.test) fn perimeter(self) int { return 2 * (self.width + self.height) }
+    }
+}
+
+enum Shape {
+    Empty
+    @cfg(feature = "editor") Square(int)
+    @cfg(build.profile = "shipping") {
+        Circle(int),
+        Triangle
+    }
+    Named { @cfg(true) sides: int, size: int }
+}
+
+impl Area for Box {
+    @cfg(build.panic = "abort") {
+        fn area(self) int { return self.width * self.height }
+    }
+}
+
+extend Box {
+    @cfg(target.object_format = "elf") fn twice(self) int { return 2 * self.width }
+
+    @cfg(target.cpu.pointer_width = 64) {
+        @tier(low) fn thrice(self) int { return 3 * self.width }
+    }
+}
+
+@tier(low) {
+    @cfg(target.cpu.endian = "little")
+    fn low_add(a: int, b: int) int { return a + b }
+}
+
+fn main() void {
+    let items: Items<int> = Items.new()
+    items.push(abs(-3))
+
+    let b = Box { width = 2, height = 5, depth = 1 }
+    assert(b.area() == 10, "a method from a cfg block in an impl")
+    assert(b.label() == "area", "a default method from a cfg block in a trait")
+    assert(b.perimeter() == 14, "a method in a cfg block in a struct body")
+    assert(b.twice() + b.thrice() == 10, "methods of an extend block")
+    assert(low_add(2, 3) == 5, "cfg inside a tier block")
+
+    let s = Shape.Triangle
+    match s {
+        Shape.Triangle => println("triangle"),
+        _ => println("other"),
+    }
+}

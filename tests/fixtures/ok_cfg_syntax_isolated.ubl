@@ -1,0 +1,58 @@
+// tests/fixtures/ok_cfg_syntax_isolated.ubl
+// Every form of `@cfg` and `@cfg_attr` parses. Nothing evaluates a predicate
+// yet, so every item below is compiled, including the ones under
+// `@cfg(false)` and `@cfg(any())`. See docs/CFG_DESIGN.md.
+// Expected: zero errors, all assertions pass.
+
+@cfg(true)
+fn literal_true() int { return 1 }
+
+@cfg(false)
+fn literal_false() int { return 2 }
+
+@cfg(not(build.test))
+fn negated() int { return 3 }
+
+@cfg(any())
+@cfg(all(true, false,),)
+fn empty_and_trailing_commas() int { return 4 }
+
+@cfg(all(target.os.family = "unix", any(target.cpu.arch = "x86_64", target.cpu.atomic = "ptr")))
+fn nested() int { return 5 }
+
+@cfg(target.os.version >= "13.2")
+@cfg(target.os.api_level < 24)
+@cfg(mid_engine.level <= 3)
+@cfg(mid_engine.level > 1)
+fn comparisons() int { return 6 }
+
+@cfg(feature = "editor")
+const FLAG: int = 7
+
+@cfg(editor.enabled) {
+    static COUNT: int = 8
+    type Score = int
+}
+
+@cfg_attr(build.debug_assertions, inline, derive(PartialEq), cfg(not(target.vendor = "pc")))
+fn added() int { return 9 }
+
+@cfg_attr(true, cfg_attr(false, tier(low), doc("nested")),)
+fn added_nested() int { return 10 }
+
+@cfg_attr(false,)
+fn added_nothing() int { return 11 }
+
+fn main() void {
+    assert(literal_true() == 1, "true")
+    assert(literal_false() == 2, "a false predicate removes nothing yet")
+    assert(negated() == 3, "not")
+    assert(empty_and_trailing_commas() == 4, "any() and trailing commas")
+    assert(nested() == 5, "nesting")
+    assert(comparisons() == 6, "ordered comparisons")
+    assert(FLAG == 7, "a const")
+    let score: Score = 1
+    assert(COUNT + score == 9, "a block of items")
+    assert(added() + added_nested() + added_nothing() == 30, "cfg_attr")
+    println("cfg syntax ok")
+}

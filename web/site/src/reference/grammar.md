@@ -55,8 +55,9 @@ PackageDecl   ::= "package" QualifiedIdent
 (* std cannot resolve before files can be loaded (NAME-003).    *)
 ImportList    ::= Import+
 
-Import        ::= "summon" QualifiedIdent ("as" Ident)?
-                | "from" QualifiedIdent "summon" ImportItems
+Import        ::= CfgList? "summon" QualifiedIdent ("as" Ident)?
+                | CfgList? "from" QualifiedIdent "summon" ImportItems
+                | CfgList "{" Import* "}"
 
 ImportItems   ::= "[" ImportItem ("," ImportItem)* "]"
                 | ImportItem
@@ -100,12 +101,38 @@ TierValue     ::= "high" | "mid" | "low"
 
 (* ── Other attributes ── *)
 Attributes    ::= Attribute+
-Attribute     ::= "@" Ident ("(" AttributeArgList ")")?
-AttributeArgList ::= AttributeArg ("," AttributeArg)*
+Attribute     ::= CfgAttribute
+                | CfgAttrAttribute
+                | "@" Ident ("(" AttributeArgList? ")")?
+AttributeArgList ::= AttributeArg ("," AttributeArg)* ","?
 AttributeArg  ::= Ident
                 | Literal
                 | Ident "=" Literal
-                | Ident "(" AttributeArgList ")"   (* nested: @cfg(not(debug)), @cfg(any(...)) *)
+                | Ident "(" AttributeArgList? ")"
+
+(* ── Conditional compilation ── *)
+(* Syntax only: no predicate is evaluated yet, so nothing is removed.   *)
+(* See CFG_DESIGN.md.                                                    *)
+CfgAttribute     ::= "@" "cfg" "(" CfgPredicate ","? ")"
+CfgAttrAttribute ::= "@" "cfg_attr" "(" CfgPredicate "," AddedAttrList? ")"
+AddedAttrList    ::= AddedAttr ("," AddedAttr)* ","?
+(* An added attribute is written without its "@". An added `cfg` or      *)
+(* `cfg_attr` takes the same arguments as the written one.               *)
+AddedAttr        ::= Ident ("(" AttributeArgList? ")")?
+                   | "cfg" "(" CfgPredicate ","? ")"
+                   | "cfg_attr" "(" CfgPredicate "," AddedAttrList? ")"
+CfgPredicate     ::= "true"
+                   | "false"
+                   | "not" "(" CfgPredicate ","? ")"
+                   | ("any" | "all") "(" (CfgPredicate ("," CfgPredicate)* ","?)? ")"
+                   | CfgPath (CfgOperator (StringLit | IntLit))?
+CfgPath          ::= Ident ("." Ident)*
+CfgOperator      ::= "=" | "<" | "<=" | ">" | ">="
+
+(* The only attributes accepted on an import, a struct field or          *)
+(* property, an enum variant or a field of one, and at the head of a     *)
+(* braced group inside a body.                                            *)
+CfgList          ::= (CfgAttribute | CfgAttrAttribute)+
 
 (* An attribute list may apply to one following item, or to a whole
    braced group of them — the block form applies every attribute in
@@ -141,9 +168,10 @@ StructBody    ::= StructMember (Separator? StructMember)* Separator?
 (* A comma, semicolon, or plain newline/whitespace all delimit list items.  *)
 Separator     ::= "," | ";"
 
-StructMember  ::= FieldDecl
-                | MethodDecl
-                | PropertyDecl
+StructMember  ::= CfgList? FieldDecl
+                | Attributes? MethodDecl
+                | CfgList? PropertyDecl
+                | CfgList "{" StructMember* "}"
 
 FieldDecl     ::= "pub"? Ident TypeAnnotation
 MethodDecl    ::= TierAttr? "pub"? "async"? "fn" Ident GenericParams? "(" ParamList? ")" ReturnSpec? Block
@@ -154,19 +182,22 @@ PropertySetter ::= "set" Block
 
 (* ── Enums ── *)
 EnumDecl      ::= "pub"? "enum" Ident GenericParams? "{" EnumVariantList "}"
-EnumVariantList ::= EnumVariant ("," EnumVariant)* ","?
+EnumVariantList ::= EnumEntry ("," EnumEntry)* ","?
+EnumEntry     ::= CfgList? EnumVariant
+                | CfgList "{" EnumVariantList? "}"
 EnumVariant   ::= Ident ("=" Expr)?
                 | Ident "(" TypeList ")"
                 | Ident "{" FieldDeclList "}"
 
-FieldDeclList ::= FieldDecl ("," FieldDecl)*
+FieldDeclList ::= CfgList? FieldDecl ("," CfgList? FieldDecl)*
 
 (* ── Traits ── *)
 TraitDecl     ::= "pub"? "trait" Ident GenericParams? SuperTraits? ("{" TraitItem* "}")?
 SuperTraits   ::= ":" BoundList
 TraitItem     ::= MethodSignature
-                | AssociatedType
+                | Attributes? AssociatedType
                 | DefaultMethod
+                | CfgList "{" TraitItem* "}"
 
 MethodSignature ::= Attributes? "async"? "fn" Ident GenericParams? "(" ParamList? ")" ReturnSpec?
 AssociatedType  ::= "type" Ident
@@ -179,12 +210,14 @@ DefaultMethod   ::= Attributes? "async"? "fn" Ident GenericParams? "(" ParamList
 (* `unsafe` is for the prelude's `Send` and `Sync` only (TYPE-146 otherwise): a trusted impl
    that is not checked against the fields. See docs/ASYNC_SYNC_DESIGN.md, AS4a. *)
 ImplBlock     ::= "unsafe"? "impl" GenericParams? (QualifiedIdent GenericArgs? "for")? TypeExpr "{" ImplItem* "}"
-ImplItem      ::= MethodDecl
+ImplItem      ::= Attributes? MethodDecl
+                | CfgList "{" ImplItem* "}"
 
 (* ── Extend ── *)
 (* Adds methods to existing types without modifying them.      *)
 ExtendDecl    ::= "extend" GenericParams? TypeExpr ("{" ExtendItem* "}")?
-ExtendItem    ::= MethodDecl
+ExtendItem    ::= Attributes? MethodDecl
+                | CfgList "{" ExtendItem* "}"
 
 (* ── Constants, Statics and Type Aliases ── *)
 (* `pub` in front of a `const` or a `type` is recorded with the item,

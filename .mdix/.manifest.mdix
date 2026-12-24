@@ -1,25 +1,31 @@
 @CONFIG(
   version    -> "1.0.0"
-  generated  -> "2026-12-23T04:02:57Z"
+  generated  -> "2026-12-24T02:18:56Z"
   debug_mode -> "off"
 )
 
 @DATA(
   template      = ".mdix/patches/patch.mdix"
-  template_hash = "ba508c7196a7"
-  last_run      = "2026-12-23T04:02:57Z"
+  template_hash = "2069ba8bbb41"
+  last_run      = "2026-12-24T02:18:56Z"
   new_this_run  = 0
   overridden    = 0
   skipped       = 0
   deleted       = 0
   renamed       = 0
   moved         = 0
-  updated       = 0
+  updated       = 6
 
   created_files::
     ".mdix/replacements/replacements.mdix"
     "Cargo.toml"
     "crates/cli/Cargo.toml"
     "crates/lsp/Cargo.toml"
+    "crates/rd_parser/src/parsers/parse_attr.rs"
+    "crates/rd_parser/tests/cfg_syntax.rs"
     "crates/ubel_llvm"
+    "tests/fixtures/err_cfg_syntax_combined.ubl"
+    "tests/fixtures/err_cfg_syntax_isolated.ubl"
+    "tests/fixtures/ok_cfg_syntax_combined.ubl"
+    "tests/fixtures/ok_cfg_syntax_isolated.ubl"
 )

@@ -15,10 +15,10 @@ use phf::phf_map;
 use ubel_stratum::{
     ast::{
         arena::BumpVec,
-        common::{AttrArg, AttrValue, Attribute, TierAnnotation},
+        common::{AttrArg, AttrOp, AttrValue, Attribute, TierAnnotation},
     },
     error_management::errors::ParseContext,
-    lexer::TokenType,
+    lexer::{Span, TokenType},
 };
 
 use crate::parser::{cap, Parser};
@@ -31,8 +31,10 @@ use crate::parser::{cap, Parser};
 pub enum BuiltinAttr {
     /// `@tier(high | mid | low)` — memory tier annotation.
     Tier,
-    /// `@cfg(...)` — conditional compilation.
+    /// `@cfg(predicate)` — conditional compilation.
     Cfg,
+    /// `@cfg_attr(predicate, attr, ...)` — attributes added when the predicate holds.
+    CfgAttr,
     /// `@core` — ECS: pack this component into a dense Archetype table.
     Core,
     /// `@tag` — ECS: store in a bitset/sparse-set (zero-size marker).
@@ -58,6 +60,7 @@ pub enum BuiltinAttr {
 static BUILTIN_ATTRS: phf::Map<&'static str, BuiltinAttr> = phf_map! {
     "tier"   => BuiltinAttr::Tier,
     "cfg"    => BuiltinAttr::Cfg,
+    "cfg_attr" => BuiltinAttr::CfgAttr,
     "core"   => BuiltinAttr::Core,
     "tag"    => BuiltinAttr::Tag,
     "system" => BuiltinAttr::System,
@@ -65,34 +68,6 @@ static BUILTIN_ATTRS: phf::Map<&'static str, BuiltinAttr> = phf_map! {
     "inline" => BuiltinAttr::Inline,
     "cold"   => BuiltinAttr::Cold,
     "derive" => BuiltinAttr::Derive,
-};
-
-/// Valid keys inside `@cfg(key = "value")` or `@cfg(key)`.
-#[derive(Debug, Clone, Copy)]
-pub enum CfgKey {
-    Target,    // "wasm" | "native" | "server"
-    Platform,  // "windows" | "linux" | "macos" | "android" | "ios" | "switch" | "ps5" | "xbox"
-    Build,     // "debug" | "release" | "profile"
-    Feature,   // any named feature string
-    Render,    // "vulkan" | "dx12" | "metal" | "wgpu"
-    Editor,    // bare boolean flag
-}
-
-static CFG_KEYS: phf::Map<&'static str, CfgKey> = phf_map! {
-    "target"   => CfgKey::Target,
-    "platform" => CfgKey::Platform,
-    "build"    => CfgKey::Build,
-    "feature"  => CfgKey::Feature,
-    "render"   => CfgKey::Render,
-    "editor"   => CfgKey::Editor,
-};
-
-/// Composition operators inside `@cfg(...)`.
-/// Only these three names are valid as nested `Ident(args)` forms.
-static CFG_COMPOSE: phf::Map<&'static str, ()> = phf_map! {
-    "not" => (),
-    "any" => (),
-    "all" => (),
 };
 
 // ── Public entry point ────────────────────────────────────────────────────────
@@ -115,27 +90,14 @@ impl<'ast, 'tok> Parser<'ast, 'tok> {
         while self.cursor.is_at(&TokenType::At) {
             let prev_ctx = self.enter(ParseContext::AttributeDecl);
 
+            // A failed attribute has reported its error and skipped what was
+            // left of itself, so the item after it parses as written.
             if let Some(attr) = self.parse_single_attr() {
                 // If this is @tier(...), extract and record the tier.
                 if let Some(tier) = try_extract_tier(&attr) {
                     resolved_tier = Some(tier);
                 }
                 attrs.push(attr);
-            } else {
-                // Failed to parse the attribute — recover to the next `@` or
-                // declaration keyword so we don't spiral.
-                self.cursor.skip_until_any(&[
-                    TokenType::At,
-                    TokenType::Fn,
-                    TokenType::Struct,
-                    TokenType::Enum,
-                    TokenType::Trait,
-                    TokenType::Impl,
-                    TokenType::Extend,
-                    TokenType::Extern,
-                    TokenType::Pub,
-                    TokenType::Eof,
-                ]);
             }
 
             self.leave(prev_ctx);
@@ -152,30 +114,92 @@ impl<'ast, 'tok> Parser<'ast, 'tok> {
         let at_span = self.advance_span(); // consume `@`
 
         // Attribute name must be an identifier immediately after `@` — no space.
-        let (name, name_span) = self.expect_ident()?;
+        let Some((name, name_span)) = self.expect_ident() else {
+            self.skip_to_attr_or_decl();
+            return None;
+        };
 
         // Validate against built-in list (or pass through as custom).
         let builtin = BUILTIN_ATTRS.get(name).copied();
 
         // Args are optional: `@cold` has no parens, `@tier(low)` does.
         let args: &'ast [AttrArg<'ast>] = if self.cursor.is_at(&TokenType::LeftParen) {
-            self.parse_attr_arg_list(name, builtin)?
+            let open = self.cursor.position();
+            match self.parse_attr_arg_list(name, builtin) {
+                Some(args) => args,
+                None => {
+                    self.skip_attr_args(open);
+                    return None;
+                }
+            }
         } else {
             // No argument list — check built-ins that REQUIRE args.
-            if matches!(builtin, Some(BuiltinAttr::Tier)) {
-                self.emit(crate::error::illegal_here(
-                    "@tier",
-                    "@tier requires an argument: @tier(high), @tier(mid), or @tier(low)",
-                    name_span,
-                    Some("add (high), (mid), or (low) after @tier"),
-                ));
-                return None;
+            if let Some(b) = builtin {
+                if requires_args(b) {
+                    self.report_missing_args(b, name_span);
+                    return None;
+                }
             }
             &[]
         };
 
         let span = at_span.merge(&self.span());
         Some(Attribute { name, args, span })
+    }
+
+    #[cold]
+    fn report_missing_args(&mut self, builtin: BuiltinAttr, at: Span) {
+        let (what, reason, hint) = match builtin {
+            BuiltinAttr::Tier => (
+                "@tier",
+                "@tier requires an argument: @tier(high), @tier(mid), or @tier(low)",
+                "add (high), (mid), or (low) after @tier",
+            ),
+            BuiltinAttr::CfgAttr => (
+                "@cfg_attr",
+                "`@cfg_attr` needs a predicate and the attributes to add",
+                "write `@cfg_attr(predicate, attribute)`",
+            ),
+            _ => ("@cfg", "`@cfg` needs a predicate", "write `@cfg(predicate)`"),
+        };
+        self.emit(crate::error::illegal_here(what, reason, at, Some(hint)));
+    }
+
+    // ── Recovery ──────────────────────────────────────────────────────────────
+
+    /// After a bad argument list: skip to the `)` that closes the `(` at token
+    /// `open`. If that `)` is missing, stop at the first token that cannot be
+    /// inside an argument list, so the item after the attribute survives.
+    #[cold]
+    fn skip_attr_args(&mut self, open: usize) {
+        self.cursor.restore(open);
+        let mut depth = 0usize;
+        while !self.cursor.is_eof() {
+            match self.cursor.peek() {
+                TokenType::LeftParen => depth += 1,
+                TokenType::RightParen => {
+                    depth -= 1;
+                    if depth == 0 {
+                        self.cursor.advance();
+                        return;
+                    }
+                }
+                tt if ends_attr_args(tt) => return,
+                _ => {}
+            }
+            self.cursor.advance();
+        }
+    }
+
+    /// `@` with no name after it: skip to the next `@` or declaration keyword.
+    #[cold]
+    fn skip_to_attr_or_decl(&mut self) {
+        while !self.cursor.is_eof()
+            && !self.cursor.is_at(&TokenType::At)
+            && !ends_attr_args(self.cursor.peek())
+        {
+            self.cursor.advance();
+        }
     }
 
     // ── Argument list ─────────────────────────────────────────────────────────
@@ -187,6 +211,12 @@ impl<'ast, 'tok> Parser<'ast, 'tok> {
         _attr_name: &str,
         builtin:   Option<BuiltinAttr>,
     ) -> Option<&'ast [AttrArg<'ast>]> {
+        match builtin {
+            Some(BuiltinAttr::Cfg) => return self.parse_cfg_args(),
+            Some(BuiltinAttr::CfgAttr) => return self.parse_cfg_attr_args(),
+            _ => {}
+        }
+
         let open_span = self.span();
         // consume `(`
         self.cursor.advance();
@@ -199,14 +229,7 @@ impl<'ast, 'tok> Parser<'ast, 'tok> {
         let mut args: BumpVec<AttrArg<'ast>> = self.bump_vec_cap(cap::ATTR_ARGS);
 
         loop {
-            // For @cfg we apply extra validation on each arg.
-            let arg = if matches!(builtin, Some(BuiltinAttr::Cfg)) {
-                self.parse_cfg_arg()?
-            } else {
-                self.parse_generic_attr_arg()?
-            };
-
-            args.push(arg);
+            args.push(self.parse_generic_attr_arg()?);
 
             if self.cursor.eat(&TokenType::Comma) {
                 // Trailing comma before `)` is allowed.
@@ -218,15 +241,307 @@ impl<'ast, 'tok> Parser<'ast, 'tok> {
             }
         }
 
-        // Expect closing `)`.
-        if !self.cursor.eat(&TokenType::RightParen) {
-            let at = self.span();
-            self.emit(crate::error::unclosed('(', open_span, None, at));
-            // Don't return None here — we have valid args, just a missing close.
-            // The declaration parser will re-sync at the next keyword.
-        }
+        self.close_attr_paren(open_span)?;
 
         Some(args.into_bump_slice())
+    }
+
+    /// The `)` of an argument list. A list cut off by a declaration or the end
+    /// of the file keeps what it has; any other token in the way drops the
+    /// attribute, and `skip_attr_args` finds the real `)`.
+    fn close_attr_paren(&mut self, open_span: Span) -> Option<()> {
+        if self.cursor.eat(&TokenType::RightParen) {
+            return Some(());
+        }
+        if self.cursor.is_eof() {
+            let at = self.span();
+            self.emit(crate::error::unclosed('(', open_span, None, at));
+            return Some(());
+        }
+        if ends_attr_args(self.cursor.peek()) {
+            // The `)` is missing and the next item starts here.
+            self.expected(&["')'"]);
+            return Some(());
+        }
+        self.expected(&["','", "')'"]);
+        None
+    }
+
+    // ── @cfg and @cfg_attr ────────────────────────────────────────────────────
+    //
+    //   cfg       ::= "cfg" "(" predicate ")"
+    //   cfg_attr  ::= "cfg_attr" "(" predicate "," (attr ("," attr)*)? ","? ")"
+    //   predicate ::= "true" | "false"
+    //               | "not" "(" predicate ")"
+    //               | ("any" | "all") "(" (predicate ("," predicate)*)? ","? ")"
+    //               | path (("=" | "<" | "<=" | ">" | ">=") (string | integer))?
+    //   path      ::= Ident ("." Ident)*
+    //
+    // Syntax only: nothing evaluates a predicate yet (docs/CFG_DESIGN.md).
+
+    /// `@cfg(predicate)`: exactly one predicate. The `(` is the current token.
+    fn parse_cfg_args(&mut self) -> Option<&'ast [AttrArg<'ast>]> {
+        let prev_ctx = self.enter(ParseContext::CfgAttribute);
+        let result = self.parse_cfg_args_inner();
+        self.leave(prev_ctx);
+        result
+    }
+
+    fn parse_cfg_args_inner(&mut self) -> Option<&'ast [AttrArg<'ast>]> {
+        let open_span = self.span();
+        self.cursor.advance(); // consume `(`
+
+        if self.cursor.is_at(&TokenType::RightParen) {
+            self.report_missing_args(BuiltinAttr::Cfg, open_span);
+            return None;
+        }
+        let predicate = self.parse_cfg_predicate()?;
+        if self.cursor.eat(&TokenType::Comma) && !self.cursor.is_at(&TokenType::RightParen) {
+            let at = self.span();
+            self.emit(crate::error::illegal_here(
+                "a second predicate",
+                "`@cfg` takes one predicate",
+                at,
+                Some("combine them: `@cfg(all(first, second))` or `@cfg(any(first, second))`"),
+            ));
+            return None;
+        }
+        self.close_attr_paren(open_span)?;
+        Some(self.arena.alloc_slice_clone(&[predicate]))
+    }
+
+    /// One predicate. `not`, `any` and `all` nest, so the depth is bounded.
+    fn parse_cfg_predicate(&mut self) -> Option<AttrArg<'ast>> {
+        let result = if self.enter_nesting() { self.parse_cfg_predicate_inner() } else { None };
+        self.leave_nesting();
+        result
+    }
+
+    fn parse_cfg_predicate_inner(&mut self) -> Option<AttrArg<'ast>> {
+        if self.cursor.eat(&TokenType::True) {
+            return Some(AttrArg::Bool(true));
+        }
+        if self.cursor.eat(&TokenType::False) {
+            return Some(AttrArg::Bool(false));
+        }
+
+        let name_span = self.span();
+        let name = self.parse_cfg_path()?;
+        let is_operator = matches!(name, "not" | "any" | "all");
+
+        if self.cursor.is_at(&TokenType::LeftParen) {
+            return match name {
+                "not" => self.parse_cfg_not(name),
+                "any" | "all" => self.parse_cfg_list(name),
+                _ => {
+                    self.emit(crate::error::illegal_here(
+                        &format!("{}(..)", name),
+                        "only `not`, `any` and `all` take predicates",
+                        name_span,
+                        Some("compare a key with `=`, or use `not`, `any` or `all`"),
+                    ));
+                    None
+                }
+            };
+        }
+        if is_operator {
+            self.emit(crate::error::illegal_here(
+                name,
+                "a cfg operator is followed by its predicates in parentheses",
+                name_span,
+                Some(&format!("write `{}(..)`", name)),
+            ));
+            return None;
+        }
+
+        let op = match self.cursor.peek() {
+            TokenType::Equal => AttrOp::Eq,
+            TokenType::Less => AttrOp::Lt,
+            TokenType::LessEqual => AttrOp::Le,
+            TokenType::Greater => AttrOp::Gt,
+            TokenType::GreaterEqual => AttrOp::Ge,
+            TokenType::EqualEqual => {
+                let at = self.span();
+                self.emit(crate::error::illegal_here(
+                    "==",
+                    "`@cfg` compares with a single `=`",
+                    at,
+                    Some("replace `==` with `=`"),
+                ));
+                return None;
+            }
+            TokenType::BangEqual => {
+                let at = self.span();
+                self.emit(crate::error::illegal_here(
+                    "!=",
+                    "`@cfg` has no `!=` operator",
+                    at,
+                    Some(&format!("write `not({} = ..)`", name)),
+                ));
+                return None;
+            }
+            // A bare key: `@cfg(editor.enabled)`
+            _ => return Some(AttrArg::Ident(name)),
+        };
+        self.cursor.advance();
+        let value = self.parse_cfg_value()?;
+        Some(AttrArg::Named { key: name, op, value })
+    }
+
+    /// `editor`, `target.os.version`: a dotted path, kept as one string.
+    fn parse_cfg_path(&mut self) -> Option<&'ast str> {
+        // `not` is a keyword of the language, so `eat_ident` does not take it.
+        if self.cursor.eat(&TokenType::Not) {
+            return Some("not");
+        }
+        let Some((first, _)) = self.eat_ident() else {
+            self.expected(&["a cfg predicate"]);
+            return None;
+        };
+        if !self.cursor.is_at(&TokenType::Dot) {
+            return Some(first);
+        }
+        let mut path = String::from(first);
+        while self.cursor.eat(&TokenType::Dot) {
+            let (segment, _) = self.expect_ident()?;
+            path.push('.');
+            path.push_str(segment);
+        }
+        Some(self.intern(&path))
+    }
+
+    /// The right-hand side of a cfg comparison: a string or an integer.
+    fn parse_cfg_value(&mut self) -> Option<AttrValue<'ast>> {
+        match self.cursor.peek().clone() {
+            TokenType::StringLit(s) => {
+                let s = self.intern(&s);
+                self.cursor.advance();
+                Some(AttrValue::Str(s))
+            }
+            TokenType::IntLit(n) => {
+                self.cursor.advance();
+                Some(AttrValue::Int(n))
+            }
+            _ => {
+                self.expected(&["a string", "an integer"]);
+                None
+            }
+        }
+    }
+
+    /// `not(predicate)`: exactly one.
+    fn parse_cfg_not(&mut self, name: &'ast str) -> Option<AttrArg<'ast>> {
+        let open_span = self.span();
+        self.cursor.advance(); // consume `(`
+        if self.cursor.is_at(&TokenType::RightParen) {
+            return self.report_not_arity(open_span);
+        }
+        let predicate = self.parse_cfg_predicate()?;
+        if self.cursor.eat(&TokenType::Comma) && !self.cursor.is_at(&TokenType::RightParen) {
+            let at = self.span();
+            return self.report_not_arity(at);
+        }
+        self.close_attr_paren(open_span)?;
+        let args = self.arena.alloc_slice_clone(&[predicate]);
+        Some(AttrArg::Nested { name, args })
+    }
+
+    #[cold]
+    fn report_not_arity(&mut self, at: Span) -> Option<AttrArg<'ast>> {
+        self.emit(crate::error::illegal_here(
+            "not(..)",
+            "`not` takes exactly one predicate",
+            at,
+            Some("negate a group with `not(any(..))` or `not(all(..))`"),
+        ));
+        None
+    }
+
+    /// `any(..)` and `all(..)`: any number of predicates, `all()` included.
+    fn parse_cfg_list(&mut self, name: &'ast str) -> Option<AttrArg<'ast>> {
+        let open_span = self.span();
+        self.cursor.advance(); // consume `(`
+        let mut inner: BumpVec<AttrArg<'ast>> = self.bump_vec_cap(cap::ATTR_ARGS);
+        while !self.cursor.is_at(&TokenType::RightParen) {
+            inner.push(self.parse_cfg_predicate()?);
+            if !self.cursor.eat(&TokenType::Comma) {
+                break;
+            }
+        }
+        self.close_attr_paren(open_span)?;
+        let args = inner.into_bump_slice();
+        Some(AttrArg::Nested { name, args })
+    }
+
+    /// `@cfg_attr(predicate, attr, ...)`. The result holds the predicate
+    /// first, then each attribute: `Ident` when it has no arguments, `Nested`
+    /// when it has them. The `(` is the current token.
+    fn parse_cfg_attr_args(&mut self) -> Option<&'ast [AttrArg<'ast>]> {
+        let prev_ctx = self.enter(ParseContext::CfgAttribute);
+        let result = if self.enter_nesting() { self.parse_cfg_attr_inner() } else { None };
+        self.leave_nesting();
+        self.leave(prev_ctx);
+        result
+    }
+
+    fn parse_cfg_attr_inner(&mut self) -> Option<&'ast [AttrArg<'ast>]> {
+        let open_span = self.span();
+        self.cursor.advance(); // consume `(`
+
+        if self.cursor.is_at(&TokenType::RightParen) {
+            self.report_missing_args(BuiltinAttr::CfgAttr, open_span);
+            return None;
+        }
+        let mut args: BumpVec<AttrArg<'ast>> = self.bump_vec_cap(cap::ATTR_ARGS);
+        args.push(self.parse_cfg_predicate()?);
+        if !self.cursor.eat(&TokenType::Comma) {
+            let at = self.span();
+            self.emit(crate::error::illegal_here(
+                "@cfg_attr",
+                "`@cfg_attr` needs a `,` after its predicate, then the attributes to add",
+                at,
+                Some("write `@cfg_attr(predicate, attribute)`, or `@cfg(predicate)` to remove an item"),
+            ));
+            return None;
+        }
+        while !self.cursor.is_at(&TokenType::RightParen) {
+            args.push(self.parse_added_attr()?);
+            if !self.cursor.eat(&TokenType::Comma) {
+                break;
+            }
+        }
+        self.close_attr_paren(open_span)?;
+        Some(args.into_bump_slice())
+    }
+
+    /// One attribute inside `@cfg_attr`, written without its `@`.
+    fn parse_added_attr(&mut self) -> Option<AttrArg<'ast>> {
+        if self.cursor.is_at(&TokenType::At) {
+            let at = self.span();
+            self.emit(crate::error::illegal_here(
+                "@",
+                "attributes inside `@cfg_attr` are written without `@`",
+                at,
+                Some("remove the `@`"),
+            ));
+            return None;
+        }
+        let Some((name, name_span)) = self.eat_ident() else {
+            self.expected(&["an attribute name"]);
+            return None;
+        };
+        let builtin = BUILTIN_ATTRS.get(name).copied();
+        if self.cursor.is_at(&TokenType::LeftParen) {
+            let args = self.parse_attr_arg_list(name, builtin)?;
+            return Some(AttrArg::Nested { name, args });
+        }
+        if let Some(b) = builtin {
+            if requires_args(b) {
+                self.report_missing_args(b, name_span);
+                return None;
+            }
+        }
+        Some(AttrArg::Ident(name))
     }
 
     // ── Generic attribute argument (non-cfg) ──────────────────────────────────
@@ -268,11 +583,16 @@ impl<'ast, 'tok> Parser<'ast, 'tok> {
                     if self.cursor.eat(&TokenType::Equal) {
                         // key = value
                         let value = self.parse_attr_value()?;
-                        Some(AttrArg::Named { key: name, value })
+                        Some(AttrArg::Named { key: name, op: AttrOp::Eq, value })
                     } else if self.cursor.is_at(&TokenType::LeftParen) {
                         // nested(args)
-                        let inner = self.parse_attr_arg_list(name, None)?;
-                        Some(AttrArg::Nested { name, args: inner })
+                        let inner = if self.enter_nesting() {
+                            self.parse_attr_arg_list(name, None)
+                        } else {
+                            None
+                        };
+                        self.leave_nesting();
+                        Some(AttrArg::Nested { name, args: inner? })
                     } else {
                         Some(AttrArg::Ident(name))
                     }
@@ -281,79 +601,6 @@ impl<'ast, 'tok> Parser<'ast, 'tok> {
                     None
                 }
             }
-        }
-    }
-
-    // ── @cfg argument (with cfg-specific validation) ──────────────────────────
-
-    /// Parse one argument specifically inside `@cfg(...)`.
-    ///
-    /// ```text
-    /// cfg_arg ::= "not"  "(" cfg_arg ")"          // negation
-    ///           | "any"  "(" cfg_arg ("," cfg_arg)* ")"  // OR
-    ///           | "all"  "(" cfg_arg ("," cfg_arg)* ")"  // AND
-    ///           | CfgKey "=" StringLit             // e.g. target = "wasm"
-    ///           | CfgKey                           // bare flag: editor, debug
-    /// ```
-    fn parse_cfg_arg(&mut self) -> Option<AttrArg<'ast>> {
-        let prev_ctx = self.enter(ParseContext::CfgAttribute);
-        let result = self.parse_cfg_arg_inner();
-        self.leave(prev_ctx);
-        result
-    }
-
-    fn parse_cfg_arg_inner(&mut self) -> Option<AttrArg<'ast>> {
-        let _name_tok = self.cursor.peek_token().clone();
-        let (name, name_span) = self.eat_ident()?;
-
-        // Composition operators: not / any / all
-        if CFG_COMPOSE.contains_key(name) {
-            // Must be followed by `(`.
-            if !self.cursor.is_at(&TokenType::LeftParen) {
-                self.emit(crate::error::illegal_here(
-                    name,
-                    "composition operator in @cfg must be followed by (args)",
-                    name_span,
-                    Some(&format!("use {}(...)", name)),
-                ));
-                return None;
-            }
-            let open_span = self.span();
-            self.cursor.advance(); // consume `(`
-
-            let mut inner: BumpVec<AttrArg<'ast>> = self.bump_vec_cap(4);
-            loop {
-                inner.push(self.parse_cfg_arg_inner()?);
-                if self.cursor.eat(&TokenType::Comma) {
-                    if self.cursor.is_at(&TokenType::RightParen) { break; }
-                } else {
-                    break;
-                }
-            }
-
-            if !self.cursor.eat(&TokenType::RightParen) {
-                let at = self.span();
-                self.emit(crate::error::unclosed('(', open_span, None, at));
-            }
-
-            let args = inner.into_bump_slice();
-            return Some(AttrArg::Nested { name, args });
-        }
-
-        // Validate cfg key names — warn on unknown keys but don't hard-fail
-        // so custom feature flags still work: `@cfg(feature = "my_feature")`.
-        if !CFG_KEYS.contains_key(name) {
-            // Unknown key — accepted as a custom bare flag.
-            // No error; just store it.
-        }
-
-        if self.cursor.eat(&TokenType::Equal) {
-            // key = "value"
-            let value = self.parse_attr_value()?;
-            Some(AttrArg::Named { key: name, value })
-        } else {
-            // Bare flag: `@cfg(editor)`, `@cfg(debug)`
-            Some(AttrArg::Ident(name))
         }
     }
 
@@ -384,6 +631,32 @@ impl<'ast, 'tok> Parser<'ast, 'tok> {
             }
         }
     }
+}
+
+// ── Small predicates ──────────────────────────────────────────────────────────
+
+/// Built-ins that mean nothing without an argument list.
+fn requires_args(builtin: BuiltinAttr) -> bool {
+    matches!(builtin, BuiltinAttr::Tier | BuiltinAttr::Cfg | BuiltinAttr::CfgAttr)
+}
+
+/// Tokens that never appear inside an attribute's arguments. Recovery stops
+/// at one of these when the closing `)` is missing.
+fn ends_attr_args(tt: &TokenType) -> bool {
+    matches!(tt,
+        TokenType::LeftBrace | TokenType::RightBrace
+        | TokenType::Fn | TokenType::Async | TokenType::Struct | TokenType::Edge
+        | TokenType::Enum | TokenType::Trait | TokenType::Impl | TokenType::Extend
+        | TokenType::Extern | TokenType::Unsafe | TokenType::Const | TokenType::Static
+        | TokenType::TypeKw | TokenType::Pub | TokenType::Summon | TokenType::From
+        | TokenType::Eof
+    )
+}
+
+/// `@cfg` and `@cfg_attr`: the only attributes accepted on imports, fields and
+/// variants, and at the head of a block inside a body.
+pub(crate) fn is_cfg_attribute(attr: &Attribute<'_>) -> bool {
+    matches!(attr.name, "cfg" | "cfg_attr")
 }
 
 // ── Tier extraction helper ────────────────────────────────────────────────────

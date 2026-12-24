@@ -120,3 +120,42 @@ type ([TYPE-120](../errors/type.md#type-120)). See
 | `T?` `T!` | an optional type, a fallible type |
 | `=>` | separates a `match` pattern from its arm |
 | `_` | a wildcard pattern in `match` |
+
+## Conditional compilation attributes
+
+`@cfg(..)` marks a declaration, member, field, variant or import with a
+condition. `@cfg_attr(condition, ..)` marks attributes to add under a
+condition. **Only the syntax exists today:** no condition is evaluated, so every
+marked item is compiled.
+
+<!-- ubel-test: run -->
+```ubel
+@cfg(target.os = "linux")
+summon std.math.abs
+
+struct Player {
+    health: int
+    @cfg(editor.enabled) debug_name: string
+}
+
+@cfg(all(build.debug_assertions, not(build.test)))
+fn report(p: Player) {
+    println("health {abs(p.health)}")
+}
+
+@cfg_attr(target.os.version >= "13.2", inline)
+fn main() {
+    report(Player { health = 10, debug_name = "p1" })
+}
+```
+
+A condition is `true`, `false`, a key such as `editor.enabled`, a key compared
+with a string or an integer (`=`, `<`, `<=`, `>`, `>=`), or `not(..)`,
+`any(..)`, `all(..)` of conditions. `@cfg` takes one condition:
+
+<!-- ubel-test: error PARSE-004 -->
+```ubel
+@cfg(target.os == "linux")
+fn main() {
+}
+```

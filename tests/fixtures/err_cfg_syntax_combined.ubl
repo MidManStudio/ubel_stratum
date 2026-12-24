@@ -1,0 +1,33 @@
+// tests/fixtures/err_cfg_syntax_combined.ubl
+// Bad `@cfg` and `@cfg_attr` in positions inside a program that is otherwise
+// fine: on an import, a field, a variant, a method and a block. One
+// diagnostic each, with no cascade into the item that follows.
+// Expected: parse FAIL (PARSE-004 six times, PARSE-001 once).
+
+@cfg(nope(unix))
+summon std.io.println
+
+struct Box {
+    @inline width: int
+    @cfg_attr(unix) height: int
+}
+
+enum Shape {
+    @cfg(not) Empty,
+    Full
+}
+
+impl Box {
+    @tier(low) {
+        fn area(self) int { return self.width * self.height }
+    }
+}
+
+@cfg_attr(unix, @inline)
+fn main() void {
+    let b = Box { width = 1, height = 2 }
+    println(to_string(b.area()))
+}
+
+@cfg(unix windows)
+fn last() void { }

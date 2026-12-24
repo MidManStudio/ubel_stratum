@@ -25,24 +25,9 @@ pub(crate) fn parse_program<'ast, 'tok>(p: &mut Parser<'ast, 'tok>) -> Program<'
 
     // ── Import list ───────────────────────────────────────────────────────────
     let mut imports: Vec<Import<'ast>> = Vec::with_capacity(cap::IMPORT_LIST);
-    while matches!(p.cursor.peek(), TokenType::Summon | TokenType::From)
-        && !p.cursor.is_eof()
-    {
-        // A `from` could be a LINQ expression at statement level later, but at
-        // the top level before any items it's always an import.
-        if let Some(imp) = p.parse_import() {
-            imports.push(imp);
-        } else {
-            // Skip to next line-start heuristic
-            p.cursor.skip_until_any(&[
-                TokenType::Summon, TokenType::From,
-                TokenType::Fn, TokenType::Struct, TokenType::Enum,
-                TokenType::Trait, TokenType::Impl, TokenType::Extend, TokenType::Extern,
-                TokenType::Const, TokenType::Static, TokenType::TypeKw, TokenType::Pub,
-                TokenType::At, TokenType::Edge, TokenType::Package,
-                TokenType::Eof,
-            ]);
-        }
+    // `starts_import` also sees `@cfg(..)` in front of an import or a block of them.
+    while p.starts_import() {
+        p.parse_import_entry(&mut imports, &[]);
     }
     let imports = p.arena.alloc_slice_clone(&imports);
 

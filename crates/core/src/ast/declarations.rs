@@ -105,6 +105,8 @@ pub enum StructMember<'ast> {
 
 #[derive(Debug, Clone, Copy)]
 pub struct FieldDecl<'ast> {
+    /// `@cfg` and `@cfg_attr` written before the field.
+    pub attributes: &'ast [Attribute<'ast>],
     pub visibility: Visibility,
     pub name:       &'ast str,
     pub ty:         &'ast Type<'ast>,
@@ -129,6 +131,8 @@ pub struct MethodDecl<'ast> {
 
 #[derive(Debug, Clone, Copy)]
 pub struct PropertyDecl<'ast> {
+    /// `@cfg` and `@cfg_attr` written before the property.
+    pub attributes: &'ast [Attribute<'ast>],
     pub visibility: Visibility,
     pub name:       &'ast str,
     pub ty:         &'ast Type<'ast>,
@@ -152,6 +156,8 @@ pub struct EnumDecl<'ast> {
 
 #[derive(Debug, Clone, Copy)]
 pub struct EnumVariant<'ast> {
+    /// `@cfg` and `@cfg_attr` written before the variant.
+    pub attributes: &'ast [Attribute<'ast>],
     pub name:    &'ast str,
     pub payload: EnumVariantPayload<'ast>,
     pub span:    Span,
@@ -185,7 +191,7 @@ pub struct TraitDecl<'ast> {
 pub enum TraitItem<'ast> {
     MethodSig(MethodSig<'ast>),
     DefaultMethod(MethodDecl<'ast>),
-    AssociatedType { name: &'ast str, span: Span },
+    AssociatedType { name: &'ast str, attributes: &'ast [Attribute<'ast>], span: Span },
 }
 
 #[derive(Debug, Clone, Copy)]

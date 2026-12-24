@@ -19,19 +19,37 @@ conditional-compilation behavior is not implemented.
 
 ## Status in the current repository
 
-- The parser recognizes `@cfg`, parses identifiers, key/value arguments, and
-  nested `not`, `any`, and `all` expressions.
-- The AST stores attributes on declarations and members.
+- The parser accepts the whole `@cfg` and `@cfg_attr` syntax below, in every
+  position listed under "Predicate model and filtering" except the `package`
+  line, and reports each malformed form.
+- The AST stores the attributes on declarations, members, fields, variants and
+  imports.
 - Unknown attributes are preserved as metadata for downstream tools.
 - There is no cfg evaluator, declaration-filtering pass, cfg CLI context, or
-  package-level cfg implementation yet.
-- The live parser's attribute grammar currently has no dotted cfg paths or
-  comparison operators. Those require language/parser design and implementation.
+  package-level cfg implementation yet. **Every annotated item is compiled**, so
+  two definitions of one name under opposite predicates are still a duplicate
+  (NAME-002), and `@cfg_attr` adds nothing.
 - `MODULE_DESIGN.md` mentions package-line `@cfg` as a possible later module
   feature. Whole-file/package gating remains deferred until that module phase.
 
-See `PARSER_RULES.md` §8, `MODULE_DESIGN.md` §2.7 and §7, and
-`crates/rd_parser/src/parsers/parse_attr.rs`.
+See `PARSER_RULES.md` section 8, `ubel.ebnf`, `MODULE_DESIGN.md` sections 2.7
+and 7, and `crates/rd_parser/src/parsers/parse_attr.rs`.
+
+## Syntax
+
+The grammar is in `ubel.ebnf` under "Conditional compilation". These points were
+chosen while implementing the parser and have not been confirmed as design
+decisions:
+
+- A comparison value is a string or an integer. A bare word (`os = linux`) and a
+  boolean (`x = true`) are rejected: a boolean key is written bare.
+- `==` and `!=` are rejected with a suggestion (`=`, `not(..)`).
+- A trailing comma is accepted in every predicate list.
+- Imports, fields, variants and `{ }` groups inside a body take `@cfg` and
+  `@cfg_attr` only.
+- Statements, parameters and match arms take no cfg.
+- `@target_feature(cpu = [..])` and dotted attribute names are not part of this
+  syntax and still do not parse.
 
 ## Decisions recorded so far
 
@@ -362,8 +380,7 @@ struct Player {}
 2. Runtime CPU detection API and proof-token types. Heterogeneous systems use
    the process-wide safe intersection rule above; detection must fail
    conservatively if that guarantee cannot be established.
-3. Exact dotted cfg grammar, including comparisons, bare predicates,
-   `cfg_attr`, and cfg blocks for fields/variants.
+3. Confirmation of the choices listed under "Syntax".
 4. Exact target catalog/value validation and target-triple/CPU-model
    configuration CLI.
 5. Formal `--check-cfg=cfg(...)` grammar and custom cfg declaration scoping,

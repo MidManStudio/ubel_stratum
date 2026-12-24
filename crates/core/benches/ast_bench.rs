@@ -432,6 +432,7 @@ fn bench_struct_decl(c: &mut Criterion) {
                         // build the string on the stack first.
                         let name_buf = format!("field_{}", i);
                         members.push(StructMember::Field(FieldDecl {
+                            attributes: &[],
                             visibility: Visibility::Public,
                             name: arena.alloc_str(&name_buf),
                             ty: int_ty,
@@ -577,6 +578,7 @@ fn bench_full_small_program(c: &mut Criterion) {
             // summon std.io
             let mut imports = arena.vec::<Import>();
             imports.push(Import {
+                attributes: &[],
                 kind: ImportKind::Summon {
                     path: arena.alloc_slice_clone(&["std", "io"]),
                     alias: None,
@@ -601,6 +603,7 @@ fn bench_full_small_program(c: &mut Criterion) {
             let mut fields = arena.vec::<StructMember>();
             for name in &["x", "y"] {
                 fields.push(StructMember::Field(FieldDecl {
+                    attributes: &[],
                     visibility: Visibility::Public,
                     name: arena.alloc_str(name),
                     ty: int_ty,

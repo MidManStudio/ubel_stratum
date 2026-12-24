@@ -32,7 +32,7 @@ use ubel_stratum::{
 };
 
 use crate::parser::{cap, Parser};
-use crate::parsers::parse_attr::{extract_tier_from_attrs, has_own_tier};
+use crate::parsers::parse_attr::{extract_tier_from_attrs, has_own_tier, is_cfg_attribute};
 
 impl<'ast, 'tok> Parser<'ast, 'tok> {
 
@@ -56,7 +56,8 @@ impl<'ast, 'tok> Parser<'ast, 'tok> {
     /// tier. The block's generic attrs are always appended regardless. See
     /// docs/PARSER_RULES.md §5.7.
     pub(crate) fn parse_item_or_block(&mut self, out: &mut Vec<Item<'ast>>) {
-        let (attrs, tier_opt) = if self.cursor.is_at(&TokenType::At) {
+        let wrote_attrs = self.cursor.is_at(&TokenType::At);
+        let (attrs, tier_opt) = if wrote_attrs {
             self.parse_attribute_list()
         } else {
             (&[][..], None)
@@ -65,7 +66,9 @@ impl<'ast, 'tok> Parser<'ast, 'tok> {
 
         // Block form — recurse so nested blocks work for free, then apply
         // this block's attrs/tier to whatever each recursive call produced.
-        if !attrs.is_empty() && self.cursor.is_at(&TokenType::LeftBrace) {
+        // `wrote_attrs`, not "has attributes": after a rejected one the braces
+        // still group items, and must not be reported a second time.
+        if wrote_attrs && self.cursor.is_at(&TokenType::LeftBrace) {
             self.cursor.advance(); // consume `{`
             loop {
                 while self.eat_sep() {}
@@ -260,6 +263,87 @@ impl<'ast, 'tok> Parser<'ast, 'tok> {
             // legal. See `parse_item_or_block` for the direct-annotation check.
             Item::Static(mut s)    => { s.attributes = merge_attrs(s.attributes); Item::Static(s) }
             Item::TypeAlias(mut t) => { t.attributes = merge_attrs(t.attributes); Item::TypeAlias(t) }
+        }
+    }
+
+    // ── Entries of a body ─────────────────────────────────────────────────────
+
+    /// One entry of a struct, enum, trait, `impl` or `extend` body: a member
+    /// with its attributes, or `@cfg(..) { member member }`, which gives the
+    /// attributes to every member inside. `member` parses one member, given
+    /// all the attributes that apply to it; `recover` resynchronises after one
+    /// that failed inside a block. Returns `false` when the caller has to.
+    fn parse_body_entry<T>(
+        &mut self,
+        out:     &mut Vec<T>,
+        outer:   &'ast [Attribute<'ast>],
+        member:  &mut dyn FnMut(&mut Self, &'ast [Attribute<'ast>]) -> Option<T>,
+        recover: fn(&mut Self),
+    ) -> bool {
+        let wrote_attrs = self.cursor.is_at(&TokenType::At);
+        let own: &'ast [Attribute<'ast>] = if wrote_attrs {
+            self.parse_attribute_list().0
+        } else {
+            &[]
+        };
+        let attrs = self.join_attrs(own, outer);
+
+        if wrote_attrs && self.cursor.is_at(&TokenType::LeftBrace) {
+            self.require_cfg_only(own, "a block inside a body");
+            if !self.enter_nesting() {
+                self.leave_nesting();
+                return false;
+            }
+            let open_span = self.span();
+            self.cursor.advance(); // consume `{`
+            loop {
+                while self.eat_sep() {}
+                if self.cursor.is_at(&TokenType::RightBrace) || self.cursor.is_eof() { break; }
+                let pos_before = self.cursor.position();
+                if !self.parse_body_entry(out, attrs, member, recover) {
+                    recover(self);
+                }
+                self.guard_progress(pos_before);
+            }
+            if !self.cursor.eat(&TokenType::RightBrace) {
+                let at = self.span();
+                self.emit(crate::error::unclosed('{', open_span, None, at));
+            }
+            self.leave_nesting();
+            return true;
+        }
+
+        match member(self, attrs) {
+            Some(m) => { out.push(m); true }
+            None => false,
+        }
+    }
+
+    /// `own` followed by `outer`, allocating only when both have entries.
+    fn join_attrs(
+        &self,
+        own:   &'ast [Attribute<'ast>],
+        outer: &'ast [Attribute<'ast>],
+    ) -> &'ast [Attribute<'ast>] {
+        if outer.is_empty() { return own; }
+        if own.is_empty() { return outer; }
+        let mut all: Vec<Attribute<'ast>> = Vec::with_capacity(own.len() + outer.len());
+        all.extend_from_slice(own);
+        all.extend_from_slice(outer);
+        self.arena.alloc_slice_clone(&all)
+    }
+
+    /// Reports the first attribute other than `@cfg` / `@cfg_attr` in a place
+    /// that only takes those two.
+    fn require_cfg_only(&mut self, attrs: &'ast [Attribute<'ast>], place: &str) {
+        if let Some(other) = attrs.iter().find(|a| !is_cfg_attribute(a)) {
+            let reason = format!("only `@cfg` and `@cfg_attr` can be written on {}", place);
+            self.emit(crate::error::illegal_here(
+                &format!("@{}", other.name),
+                &reason,
+                other.span,
+                Some("move the attribute to a declaration or a method"),
+            ));
         }
     }
 
@@ -772,9 +856,13 @@ impl<'ast, 'tok> Parser<'ast, 'tok> {
 
         while !self.cursor.is_at(&TokenType::RightBrace) && !self.cursor.is_eof() {
             let pos_before = self.cursor.position();
-            if let Some(m) = self.parse_struct_member(default_tier) {
-                members.push(m);
-            } else {
+            let ok = self.parse_body_entry(
+                &mut members,
+                &[],
+                &mut |p, attrs| p.parse_struct_member(default_tier, attrs),
+                Self::recover_to_struct_member,
+            );
+            if !ok {
                 self.recover_to_struct_member();
             }
             self.eat_sep(); // optional separator between members
@@ -784,14 +872,11 @@ impl<'ast, 'tok> Parser<'ast, 'tok> {
         self.arena.alloc_slice_clone(&members)
     }
 
-    fn parse_struct_member(&mut self, default_tier: TierAnnotation) -> Option<StructMember<'ast>> {
-        // Attributes (only valid on methods)
-        let (attrs, _) = if self.cursor.is_at(&TokenType::At) {
-            self.parse_attribute_list()
-        } else {
-            (&[][..], None)
-        };
-
+    fn parse_struct_member(
+        &mut self,
+        default_tier: TierAnnotation,
+        attrs:        &'ast [Attribute<'ast>],
+    ) -> Option<StructMember<'ast>> {
         let tier = if has_own_tier(attrs) { extract_tier_from_attrs(attrs) } else { default_tier };
         let vis  = self.parse_visibility();
 
@@ -801,15 +886,8 @@ impl<'ast, 'tok> Parser<'ast, 'tok> {
                     .map(StructMember::Method)
             }
             TokenType::Ident(_) => {
-                if !attrs.is_empty() {
-                    self.emit(crate::error::illegal_here(
-                        "attribute",
-                        "attributes are not valid on struct fields; only on methods",
-                        attrs[0].span,
-                        Some("move the attribute to a method declaration"),
-                    ));
-                }
-                self.parse_field_or_property(vis)
+                self.require_cfg_only(attrs, "a struct field");
+                self.parse_field_or_property(attrs, vis)
             }
             _ => {
                 self.expected(&["field name", "'fn'", "'async fn'"]);
@@ -818,7 +896,11 @@ impl<'ast, 'tok> Parser<'ast, 'tok> {
         }
     }
 
-    fn parse_field_or_property(&mut self, vis: Visibility) -> Option<StructMember<'ast>> {
+    fn parse_field_or_property(
+        &mut self,
+        attributes: &'ast [Attribute<'ast>],
+        vis:        Visibility,
+    ) -> Option<StructMember<'ast>> {
         let lo = self.span();
         let (name, _) = self.expect_ident()?;
 
@@ -827,16 +909,17 @@ impl<'ast, 'tok> Parser<'ast, 'tok> {
 
         // Is this a property? `name: Type { get { } set { } }`
         if self.cursor.is_at(&TokenType::LeftBrace) {
-            let prop = self.parse_property_body(vis, name, ty, lo)?;
+            let prop = self.parse_property_body(attributes, vis, name, ty, lo)?;
             return Some(StructMember::Property(prop));
         }
 
         let span = lo.merge(&ty.span);
-        Some(StructMember::Field(FieldDecl { visibility: vis, name, ty, span }))
+        Some(StructMember::Field(FieldDecl { attributes, visibility: vis, name, ty, span }))
     }
 
     fn parse_property_body(
         &mut self,
+        attributes: &'ast [Attribute<'ast>],
         vis:  Visibility,
         name: &'ast str,
         ty:   &'ast ubel_stratum::ast::types::Type<'ast>,
@@ -867,6 +950,7 @@ impl<'ast, 'tok> Parser<'ast, 'tok> {
         }
 
         Some(PropertyDecl {
+            attributes,
             visibility: vis,
             name,
             ty,
@@ -947,9 +1031,13 @@ impl<'ast, 'tok> Parser<'ast, 'tok> {
         let mut variants: Vec<EnumVariant<'ast>> = Vec::with_capacity(cap::ENUM_VARIANTS);
         while !self.cursor.is_at(&TokenType::RightBrace) && !self.cursor.is_eof() {
             let pos_before = self.cursor.position();
-            if let Some(v) = self.parse_enum_variant() {
-                variants.push(v);
-            } else {
+            let ok = self.parse_body_entry(
+                &mut variants,
+                &[],
+                &mut |p, attrs| p.parse_enum_variant(attrs),
+                Self::recover_to_struct_member,
+            );
+            if !ok {
                 self.recover_to_struct_member();
             }
             self.eat_sep();
@@ -974,7 +1062,8 @@ impl<'ast, 'tok> Parser<'ast, 'tok> {
         })
     }
 
-    fn parse_enum_variant(&mut self) -> Option<EnumVariant<'ast>> {
+    fn parse_enum_variant(&mut self, attributes: &'ast [Attribute<'ast>]) -> Option<EnumVariant<'ast>> {
+        self.require_cfg_only(attributes, "an enum variant");
         let lo = self.span();
         let (name, _) = self.expect_ident()?;
 
@@ -1000,7 +1089,13 @@ impl<'ast, 'tok> Parser<'ast, 'tok> {
                 let mut fields: Vec<FieldDecl<'ast>> = Vec::with_capacity(4);
                 while !self.cursor.is_at(&TokenType::RightBrace) && !self.cursor.is_eof() {
                     let pos_before = self.cursor.position();
-                    if let Some(f) = self.parse_enum_field() { fields.push(f); }
+                    // A field that failed has reported it; `guard_progress` moves on.
+                    self.parse_body_entry(
+                        &mut fields,
+                        &[],
+                        &mut |p, attrs| p.parse_enum_field(attrs),
+                        Self::recover_to_struct_member,
+                    );
                     self.eat_sep();
                     self.guard_progress(pos_before);
                 }
@@ -1019,15 +1114,16 @@ impl<'ast, 'tok> Parser<'ast, 'tok> {
             _ => EnumVariantPayload::None,
         };
 
-        Some(EnumVariant { name, payload, span: lo.merge(&self.span()) })
+        Some(EnumVariant { attributes, name, payload, span: lo.merge(&self.span()) })
     }
 
-    fn parse_enum_field(&mut self) -> Option<FieldDecl<'ast>> {
+    fn parse_enum_field(&mut self, attributes: &'ast [Attribute<'ast>]) -> Option<FieldDecl<'ast>> {
+        self.require_cfg_only(attributes, "a field of a variant");
         let lo  = self.span();
         let vis = self.parse_visibility();
         let (name, _) = self.expect_ident()?;
         let ty = self.parse_type_annotation()?;
-        Some(FieldDecl { visibility: vis, name, ty, span: lo.merge(&ty.span) })
+        Some(FieldDecl { attributes, visibility: vis, name, ty, span: lo.merge(&ty.span) })
     }
 
     // ── Trait declaration ─────────────────────────────────────────────────────
@@ -1057,7 +1153,13 @@ impl<'ast, 'tok> Parser<'ast, 'tok> {
 
             while !self.cursor.is_at(&TokenType::RightBrace) && !self.cursor.is_eof() {
                 let pos_before = self.cursor.position();
-                if let Some(item) = self.parse_trait_item(default_tier) { items.push(item); } else { self.recover_to_decl(); }
+                let ok = self.parse_body_entry(
+                    &mut items,
+                    &[],
+                    &mut |p, attrs| p.parse_trait_item(default_tier, attrs),
+                    Self::recover_to_decl,
+                );
+                if !ok { self.recover_to_decl(); }
                 self.eat_sep();
                 self.guard_progress(pos_before);
             }
@@ -1083,17 +1185,15 @@ impl<'ast, 'tok> Parser<'ast, 'tok> {
         self.parse_trait_bound_list("supertrait name")
     }
 
-    fn parse_trait_item(&mut self, default_tier: TierAnnotation) -> Option<TraitItem<'ast>> {
-        let (attrs, _) = if self.cursor.is_at(&TokenType::At) {
-            self.parse_attribute_list()
-        } else {
-            (&[][..], None)
-        };
-
+    fn parse_trait_item(
+        &mut self,
+        default_tier: TierAnnotation,
+        attrs:        &'ast [Attribute<'ast>],
+    ) -> Option<TraitItem<'ast>> {
         // Associated type: `type Output`
         if self.cursor.eat(&TokenType::TypeKw) {
             let (name, span) = self.expect_ident()?;
-            return Some(TraitItem::AssociatedType { name, span });
+            return Some(TraitItem::AssociatedType { name, attributes: attrs, span });
         }
 
         // Method signature or default method
@@ -1200,19 +1300,13 @@ impl<'ast, 'tok> Parser<'ast, 'tok> {
         let mut methods: Vec<MethodDecl<'ast>> = Vec::with_capacity(cap::IMPL_ITEMS);
         while !self.cursor.is_at(&TokenType::RightBrace) && !self.cursor.is_eof() {
             let pos_before = self.cursor.position();
-            let (m_attrs, _) = if self.cursor.is_at(&TokenType::At) {
-                self.parse_attribute_list()
-            } else {
-                (&[][..], None)
-            };
-            let m_tier = if has_own_tier(m_attrs) { extract_tier_from_attrs(m_attrs) }
-                         else { tier };
-            let m_vis = self.parse_visibility();
-            if let Some(m) = self.parse_method_decl_inner(m_attrs, m_tier, m_vis) {
-                methods.push(m);
-            } else {
-                self.recover_to_decl();
-            }
+            let ok = self.parse_body_entry(
+                &mut methods,
+                &[],
+                &mut |p, attrs| p.parse_body_method(attrs, tier),
+                Self::recover_to_decl,
+            );
+            if !ok { self.recover_to_decl(); }
             self.eat_sep();
             self.guard_progress(pos_before);
         }
@@ -1257,6 +1351,18 @@ impl<'ast, 'tok> Parser<'ast, 'tok> {
         Some(block)
     }
 
+    /// A method of an `impl` or `extend` block: its own `@tier`, otherwise
+    /// the block's.
+    fn parse_body_method(
+        &mut self,
+        attrs:      &'ast [Attribute<'ast>],
+        block_tier: TierAnnotation,
+    ) -> Option<MethodDecl<'ast>> {
+        let tier = if has_own_tier(attrs) { extract_tier_from_attrs(attrs) } else { block_tier };
+        let vis = self.parse_visibility();
+        self.parse_method_decl_inner(attrs, tier, vis)
+    }
+
     // ── Extend declaration ────────────────────────────────────────────────────
 
     pub(crate) fn parse_extend_decl(
@@ -1283,19 +1389,13 @@ impl<'ast, 'tok> Parser<'ast, 'tok> {
 
             while !self.cursor.is_at(&TokenType::RightBrace) && !self.cursor.is_eof() {
                 let pos_before = self.cursor.position();
-                let (m_attrs, _) = if self.cursor.is_at(&TokenType::At) {
-                    self.parse_attribute_list()
-                } else {
-                    (&[][..], None)
-                };
-                let m_tier = if has_own_tier(m_attrs) { extract_tier_from_attrs(m_attrs) }
-                             else { block_tier };
-                let m_vis  = self.parse_visibility();
-                if let Some(m) = self.parse_method_decl_inner(m_attrs, m_tier, m_vis) {
-                    ms.push(m);
-                } else {
-                    self.recover_to_decl();
-                }
+                let ok = self.parse_body_entry(
+                    &mut ms,
+                    &[],
+                    &mut |p, attrs| p.parse_body_method(attrs, block_tier),
+                    Self::recover_to_decl,
+                );
+                if !ok { self.recover_to_decl(); }
                 self.eat_sep();
                 self.guard_progress(pos_before);
             }
@@ -1474,6 +1574,98 @@ impl<'ast, 'tok> Parser<'ast, 'tok> {
         Some(PackageDecl { path, span: lo.merge(&span) })
     }
 
+    /// Whether an import starts here: `summon`, `from`, or attributes (with or
+    /// without a block) in front of one. Looks ahead only.
+    pub(crate) fn starts_import(&self) -> bool {
+        let mut i = 0;
+        loop {
+            match self.cursor.peek_nth(i) {
+                TokenType::Summon | TokenType::From => return true,
+                TokenType::At => {
+                    i += 2; // `@` and the name
+                    if matches!(self.cursor.peek_nth(i), TokenType::LeftParen) {
+                        let mut depth = 0usize;
+                        loop {
+                            match self.cursor.peek_nth(i) {
+                                TokenType::LeftParen => depth += 1,
+                                TokenType::RightParen => depth -= 1,
+                                TokenType::Eof => return false,
+                                _ => {}
+                            }
+                            i += 1;
+                            if depth == 0 { break; }
+                        }
+                    }
+                }
+                TokenType::LeftBrace if i > 0 => i += 1,
+                _ => return false,
+            }
+        }
+    }
+
+    /// One import with its attributes, or `@cfg(..) { imports }`. Call only
+    /// when `starts_import` is true.
+    pub(crate) fn parse_import_entry(
+        &mut self,
+        out:   &mut Vec<Import<'ast>>,
+        outer: &'ast [Attribute<'ast>],
+    ) {
+        let wrote_attrs = self.cursor.is_at(&TokenType::At);
+        let own: &'ast [Attribute<'ast>] = if wrote_attrs {
+            self.parse_attribute_list().0
+        } else {
+            &[]
+        };
+        self.require_cfg_only(own, "an import");
+        let attrs = self.join_attrs(own, outer);
+
+        if wrote_attrs && self.cursor.is_at(&TokenType::LeftBrace) {
+            if !self.enter_nesting() {
+                self.leave_nesting();
+                return;
+            }
+            let open_span = self.span();
+            self.cursor.advance(); // consume `{`
+            loop {
+                while self.eat_sep() {}
+                if self.cursor.is_at(&TokenType::RightBrace) || self.cursor.is_eof() { break; }
+                if !self.starts_import() {
+                    // Imports come first in a file, so a block holds imports
+                    // or items, not both.
+                    self.expected(&["'summon'", "'from'", "'}'"]);
+                    self.cursor.skip_balanced(&TokenType::LeftBrace, &TokenType::RightBrace);
+                    self.leave_nesting();
+                    return;
+                }
+                let pos_before = self.cursor.position();
+                self.parse_import_entry(out, attrs);
+                self.guard_progress(pos_before);
+            }
+            if !self.cursor.eat(&TokenType::RightBrace) {
+                let at = self.span();
+                self.emit(crate::error::unclosed('{', open_span, None, at));
+            }
+            self.leave_nesting();
+            return;
+        }
+
+        match self.parse_import() {
+            Some(mut import) => {
+                import.attributes = attrs;
+                out.push(import);
+            }
+            // Skip to the next thing that can start an import or an item.
+            None => self.cursor.skip_until_any(&[
+                TokenType::Summon, TokenType::From,
+                TokenType::Fn, TokenType::Struct, TokenType::Enum,
+                TokenType::Trait, TokenType::Impl, TokenType::Extend, TokenType::Extern,
+                TokenType::Const, TokenType::Static, TokenType::TypeKw, TokenType::Pub,
+                TokenType::At, TokenType::Edge, TokenType::Package, TokenType::RightBrace,
+                TokenType::Eof,
+            ]),
+        }
+    }
+
     pub(crate) fn parse_import(&mut self) -> Option<Import<'ast>> {
         let prev = self.enter(ParseContext::ImportDecl);
         let lo   = self.span();
@@ -1525,7 +1717,7 @@ impl<'ast, 'tok> Parser<'ast, 'tok> {
         let span = lo.merge(&self.span());
         self.eat_sep();
         self.leave(prev);
-        Some(Import { kind, span })
+        Some(Import { attributes: &[], kind, span })
     }
 
     /// The rest of an import entry after its name: the optional `as Local`.

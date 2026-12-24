@@ -34,6 +34,8 @@ pub struct PackageDecl<'ast> {
 /// Any form of import statement.
 #[derive(Debug, Clone, Copy)]
 pub struct Import<'ast> {
+    /// `@cfg` and `@cfg_attr` written before the import or around it.
+    pub attributes: &'ast [crate::ast::common::Attribute<'ast>],
     pub kind: ImportKind<'ast>,
     pub span: Span,
 }
