@@ -1,0 +1,277 @@
+// D32, S3b2: `Unique<T>` natively. A block owned by a LOW variable, freed at every exit of its scope: the end of a
+// block, `return`, `break`, `continue`, the `or` fallbacks, a `match` arm, a move to a function and a reassignment.
+// `run_equiv.sh` sets UBEL_CHECK_LEAKS, so a block left behind or freed twice fails the run.
+
+struct P {
+    x: int
+    y: int
+}
+
+@copy
+struct Q {
+    a: int
+    b: double
+    c: bool
+}
+
+@tier(low)
+fn eat(p: Unique<int>) int {
+    return *p
+}
+
+@tier(low)
+fn pass(p: Unique<int>) Unique<int> {
+    return p
+}
+
+@tier(low)
+fn make(v: int) Unique<int> {
+    return Unique.new(v)
+}
+
+@tier(low)
+fn sum(p: Unique<P>) int {
+    return p.x + p.y
+}
+
+@tier(low)
+fn basics() void {
+    let p = Unique.new(5)
+    let a = *p
+    p.set(7)
+    deref p += 3
+    println(a)
+    println(p.get())
+    let small: Unique<u8> = Unique.new(200)
+    println(*small)
+    let flag = Unique.new(true)
+    flag.set(false)
+    println(*flag)
+    let d = Unique.new(1.5)
+    deref d *= 3.0
+    println(*d)
+}
+
+@tier(low)
+fn structs() void {
+    let s = Unique.new(P { x = 1, y = 2 })
+    s.x = 10
+    s.y += 5
+    println(s.x + s.y)
+    s.set(P { x = 30, y = 40 })
+    println(s.x + s.y)
+    deref s = P { x = 5, y = 6 }
+    println(sum(s))
+    let t = Unique.new(P { x = 7, y = 8 })
+    let out = t.take()
+    // The freed block is handed out again: `out` must be its own copy, not a pointer into it.
+    let other = Unique.new(P { x = 100, y = 200 })
+    println(out.x * 10 + out.y)
+    println(other.x)
+    let again = Unique.new(out)
+    println(again.x * 10 + again.y)
+    let q = Unique.new(Q { a = 3, b = 2.5, c = true })
+    let copy = *q
+    let second = q.get()
+    println(copy.a + second.a)
+    println(copy.b)
+    println(second.c)
+}
+
+@tier(low)
+fn moves() void {
+    let n = pass(Unique.new(41))
+    deref n += 1
+    println(n.get())
+    let mut w = Unique.new(1)
+    w = Unique.new(2)
+    let old = w
+    w = Unique.new(3)
+    println(*w * 10 + *old)
+    println(eat(make(100)))
+    make(1)
+    println(eat(Unique.new(2)) + eat(Unique.new(3)))
+}
+
+@tier(low)
+fn early(n: int) int {
+    let a = Unique.new(1)
+    if n == 0 {
+        let b = Unique.new(2)
+        return *a + *b
+    }
+    let mut i = 0
+    while i < n {
+        let c = Unique.new(i)
+        if *c == 2 {
+            break
+        }
+        if *c == 0 {
+            i += 1
+            continue
+        }
+        i += 1
+    }
+    let d = Unique.new(3)
+    return *d + i
+}
+
+@tier(low)
+fn maybe_eat(c: bool) int {
+    let p = Unique.new(9)
+    if c {
+        let r = eat(p)
+        return r + 100
+    }
+    return *p
+}
+
+@tier(low)
+fn maybe_name(i: int) string? {
+    if i == 2 {
+        return null
+    }
+    if i > 4 {
+        return null
+    }
+    return "v"
+}
+
+@tier(low)
+fn fallbacks() int {
+    let mut i = 0
+    let mut total = 0
+    while i < 4 {
+        let p = Unique.new(i)
+        i += 1
+        let v = maybe_name(i) or continue
+        total += *p + v.len()
+    }
+    let mut j = 0
+    while j < 9 {
+        let q = Unique.new(j)
+        j += 1
+        let w = maybe_name(j + 2) or break
+        total += *q + w.len()
+    }
+    return total
+}
+
+@tier(low)
+fn early_or(i: int) int {
+    let p = Unique.new(50)
+    let v = maybe_name(i) or return 7
+    return *p + v.len()
+}
+
+enum E {
+    Num(int)
+    Stop
+}
+
+@tier(low)
+fn arms(e: E) int {
+    let p = Unique.new(10)
+    match e {
+        E.Num(n) => {
+            let q = Unique.new(n)
+            return *p + *q
+        }
+        E.Stop => {
+            return eat(p)
+        }
+    }
+    return 0
+}
+
+@tier(low)
+fn counting() int {
+    let p = Unique.new(0)
+    while *p < 5 {
+        let inner = Unique.new(*p)
+        p.set(*inner + 1)
+    }
+    if *p == 5 {
+        let q = Unique.new(100)
+        deref p += *q
+    }
+    deref p
+}
+
+@tier(low)
+fn for_loop() int {
+    let mut total = 0
+    for i in 0 .. 5 {
+        let p = Unique.new(i)
+        if i == 3 {
+            continue
+        }
+        if i == 4 {
+            break
+        }
+        total += *p
+    }
+    return total
+}
+
+enum B {
+    Yes
+    No
+}
+
+// A `Unique` declared inside a branch that gives a value is freed where the branch ends.
+@tier(low)
+fn value_branches(c: bool) int {
+    let x = if c {
+        let t = Unique.new(2)
+        deref t
+    } else {
+        7
+    }
+    let which = if c { B.Yes } else { B.No }
+    let y = match which {
+        B.Yes => {
+            let u = Unique.new(30)
+            deref u
+        }
+        B.No => {
+            40
+        }
+    }
+    let z = unsafe {
+        let w = Unique.new(500)
+        deref w
+    }
+    return x + y + z
+}
+
+// A `return` inside a closure leaves the closure only: the owners around it stay live.
+@tier(low)
+fn closure_returns() int {
+    let p = Unique.new(1)
+    let f = fn(k: int) {
+        return k + 1
+    }
+    return f(10) + *p
+}
+
+fn main() void {
+    basics()
+    structs()
+    moves()
+    println(early(0))
+    println(early(1))
+    println(early(5))
+    println(maybe_eat(true))
+    println(maybe_eat(false))
+    println(fallbacks())
+    println(early_or(1))
+    println(early_or(2))
+    println(arms(E.Num(5)))
+    println(arms(E.Stop))
+    println(counting())
+    println(for_loop())
+    println(value_branches(true))
+    println(value_branches(false))
+    println(closure_returns())
+}

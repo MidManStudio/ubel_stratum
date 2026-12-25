@@ -77,6 +77,13 @@ void ubel_trap_no_return(void);
 uint64_t ubel_arena_live(void);
 uint64_t ubel_arena_big_reuses(void); /* how many big arena chunks were served from the cache of kept chunks (a test and statistics hook) */
 
+/* ---------------------------------------------------------------- LOW --- */
+/* The block a `Unique<T>` owns (D32). The emitter frees it at every exit of the owner's scope. */
+void *ubel_unique_new(uint64_t size);
+void ubel_unique_free(void *block); /* NULL is allowed: a drop whose flag is clear passes it */
+uint64_t ubel_unique_live(void);    /* blocks not yet freed; a correct program ends with 0 */
+void ubel_trap_unique_moved(void);
+
 /* ---------------------------------------------------------------- HIGH --- */
 
 /* Pointer-width note: the collector works in pointer-sized words (4 bytes on

@@ -429,6 +429,29 @@ void ubel_trap_div_zero(void) {
     fprintf(stderr, "runtime error: division by zero\n");
     exit(1);
 }
+static uint64_t unique_live;
+void *ubel_unique_new(uint64_t size) {
+    void *block = malloc(size ? (size_t)size : 1);
+    if (!block) {
+        fflush(stdout);
+        fprintf(stderr, "ubel_rt: out of memory for a Unique\n");
+        exit(1);
+    }
+    unique_live++;
+    return block;
+}
+void ubel_unique_free(void *block) {
+    if (block) {
+        unique_live--;
+        free(block);
+    }
+}
+uint64_t ubel_unique_live(void) { return unique_live; }
+void ubel_trap_unique_moved(void) {
+    fflush(stdout);
+    fprintf(stderr, "runtime error: a Unique was used after it was moved\n");
+    exit(1);
+}
 /* A failed `assert` or a `panic`: the message goes to stderr, and the program exits with status 1 like the interpreter. */
 void ubel_panic(const char *s, int64_t len) {
     fflush(stdout);

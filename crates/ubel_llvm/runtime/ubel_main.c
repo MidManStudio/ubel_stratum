@@ -35,5 +35,10 @@ int main(void) {
                 (unsigned long long)ubel_arena_live());
         return 3;
     }
+    if (getenv("UBEL_CHECK_LEAKS") && ubel_unique_live() != 0) {
+        fprintf(stderr, "unique leak: %llu block(s) still live at exit\n",
+                (unsigned long long)ubel_unique_live());
+        return 3;
+    }
     return 0;
 }
