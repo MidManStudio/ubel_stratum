@@ -1,6 +1,6 @@
 # The LOW ownership model (D32)
 
-Status: **DECIDED by the owner on 2026-12-15 (chat 16), all of it provisional.** Slices S1, S2, S3a and S3b1 are built; S3b2 to S6 are not.
+Status: **DECIDED by the owner on 2026-12-15 (chat 16), all of it provisional.** Slices S1, S2, S3a, S3b1 and S3b2 are built; S4 to S6 are not.
 This page is the design of roadmap item B3 (docs/LLVM_ROADMAP.md): how LOW makes, holds and frees values. It follows
 the owner's choices, one question at a time, and lists the small decisions made along the way so they can be
 overruled. Where this page and an older note disagree, this page is newer.
@@ -20,8 +20,9 @@ The build order the owner chose: **S1 with these docs in one delivery** (this pa
 ### Small decisions made while designing (for the owner to overrule)
 
 * A GC object (a HIGH or MID struct field, a list element) may not hold a `Unique`: the collector has no finalizers, so
-  nothing could free the block. Not yet enforced (nothing builds a `Unique` natively yet).
-* HIGH and MID may borrow a `Unique` but not take one by value, so every drop runs in LOW code. Not yet enforced.
+  nothing could free the block. The native build enforces it: a `Unique` struct field or enum payload is refused.
+* HIGH and MID may borrow a `Unique` but not take one by value, so every drop runs in LOW code. The native build refuses a
+  `Unique` held outside a `@tier(low)` function.
 * A value moved on only some paths gets a one-byte drop flag. An explicit `drop(p)` frees early.
 * Nothing is freed on a panic: `ubel_panic` exits the process, there is no unwinding.
 * The attribute is spelled `@copy`. It already parses: sema and the interpreter accept it as an ignored attribute.
@@ -104,7 +105,7 @@ would need to be looked at again (the same assumption D31 makes; slice 5 of the 
 | S2 | `@copy` read by sema; move checking for plain LOW struct locals, parameters and results (closing the `let b = a` gap); the interpreter copies `@copy` structs in LOW code; lifts the first two refusals where the rules allow | **shared core** (sema `move_check`, interpreter): ask the owner first |
 | S3a | The move checker finds every `Unique<T>` by its inferred type (a by-value parameter, a call result), and a field read or an index is not a move | **shared core** (sema `move_struct`, `move_facts`). **Built.** |
 | S3b1 | `*p`, `deref p = v`, `p.get()`, `p.take()` and `p.set(v)` on a `Unique<T>`: typed by sema, run by the interpreter, known to the move checker | **shared core** (sema `type_infer` and `move_facts`, interpreter). **Built.** |
-| S3b2 | `Unique.new`, malloc and automatic drop at scope end (a one-byte drop flag per owner) for a pure-data `T`, and the five operations above, natively | emitter |
+| S3b2 | `Unique.new`, malloc and automatic drop at scope end (a one-byte drop flag per owner) for a pure-data `T`, and the five operations above, natively | emitter. **Built.** |
 | S4 | Drop code for a struct that holds a `Unique` (recursive drop; a long chain can overflow the stack as in Rust) | emitter |
 | S5 | Scanned blocks for a `T` that holds GC references: an intrusive registry (the global-root array is append-only and has no remove) | runtime, emitter |
 | S6 | The LOW binary-trees benchmark (manual track). Needs optionals as struct fields in the emitter, a known limit | emitter |
@@ -165,6 +166,18 @@ S3b is split in two to keep each delivery small. S3b1 is the shared core and the
 What changed. Sema (`type_infer.rs`): `*p` and `deref p` of a `Unique<T>` is the `T`, and `unique_builtin_method` types the three methods: `get` and `take` give the `T`, `set` takes a `T` and gives nothing (a wrong argument count is TYPE-102, a wrong type TYPE-101). A method the owned struct declares itself with one of these names wins, and a `Unique<List<T>>` keeps the list's own `get` and `set`. Move checker (`move_facts.rs`): `*p`, `p.get()` and `p.set(v)` read the owner and do not move it (a read after a move is MOVE-001), and `p.take()` consumes it, as any method name that is not a builtin one did already. Interpreter (`eval/expr.rs`): `*p`, `p.get()` and `p.take()` give the owned value; `deref p = v`, `deref p += v` and `p.set(v)` put a new value in the variable that holds the `Unique`.
 
 Small decisions, for the owner to overrule: S3b is split in two; as a statement `*p = v` is written `deref p = v`, because a line that starts with `*` continues the line above as a product (a fact of the grammar, not changed here); `set` and `deref p = v` work only on a `Unique` held in a plain local variable or parameter (through a struct field the run stops with a message; a `Unique` in a field is S4); `get`, `take` and `set` are not typed through a `&Unique<T>` parameter, a reference is not an owner; an explicit `drop(p)` is not part of S3b (a block end frees early) and can be added if wanted. For S3b2, pending the owner: `*p` and `p.get()` of a struct that is not `@copy` are refused natively (use `p.take()`), because in Rust that would move out of the box, and a failed `malloc` stops the program with a message.
+
+### S3b2 (built, chat 18): the native build
+
+A `Unique<T>` is one block from `ubel_unique_new` (`malloc`; running out of memory stops the program), holding a number, a `bool` or a struct whose fields are numbers and `bool` (a `Unique<u8>` is one byte). Its owner is a local (`let`, `:=`) or a parameter of a LOW function, and has a one-byte drop flag. The block is freed, newest owner first, at the end of the block that declared the owner, at `return`, at `break` and `continue` (also through `or return`, `or break` and `or continue`) and at the end of the function. A move (`let q = p`, an argument, `return p`, `p.take()`) clears the flag, `p = q` frees the old block first, and a `Unique` that nothing binds is freed at once. `*p` and `p.get()` give a number, or a copy of a `@copy` struct; for any other struct use `p.take()`, which copies it into a slot of the frame and frees the block. `p.x`, `p.x = v`, `deref p = v` and `p.set(v)` reach into the block.
+
+A safety net that sema cannot give: every use of a `Unique` (a read of the block or a move) tests its flag and stops with "a Unique was used after it was moved" when sema missed a move. Examples: `p.set(eat(p))`, and `s.x = take_it(s)`, where the right side gives the block away after the place to write was taken (without the test that is a silent write into freed memory). The move checker does not visit an assignment target at all, so a move there (`xs[eat(p)] = 1`) passes sema and a later move would free the block twice: the test stops that too. That gap belongs to the shared move checker and is still open there. The interpreter keeps the value and carries on, so the two differ only on programs that are wrong. LLVM removes the test where the flag is provably set.
+
+Refused natively, each with a message: a `Unique` in a struct field or an enum payload; in a closure (captured, a parameter, or given back); in a function type; moved inside an `if`, `match` or `unsafe` that gives a value (a statement `if` is fine); borrowed as `&Unique<T>`; printed; held outside LOW; and a `T` that holds a reference, a string, a list or another `Unique` (S4 and S5).
+
+`UBEL_CHECK_LEAKS` now also fails a program that exits with a block still live (exit status 3), which is how `run_equiv.sh` checks every exit path of `examples/65_low_unique.ubl`. Tests: `crates/ubel_llvm/tests/low_unique.rs`.
+
+Small decisions, for the owner to overrule: the run-time test above comes on top of the refusals the owner chose; a failed `malloc` stops the program; there is still no `drop(p)`; `p.take()` of a struct copies it out and frees the block (it does not hand the block over).
 
 ## 5. Open questions
 
