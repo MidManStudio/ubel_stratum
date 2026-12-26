@@ -1,0 +1,46 @@
+// tests/modules/ok_combined/main.ubl
+// Traits, `dyn`, generics, derives, async, re-exports, a module cycle, the
+// same names in two modules and a module's own `println`, together.
+// Expected: clean, all assertions pass.
+
+summon facade
+from facade summon [Rect, Area, Kind]
+summon mine
+summon twin
+
+pub const BASE: int = 100
+
+struct Circle { r: int }
+
+impl Area for Circle {
+    fn area(self) int { return 3 * self.r * self.r }
+}
+
+fn helper() int { return 1 }
+
+fn show(x: dyn Area) string { return x.describe() }
+
+fn main() void {
+    let r = facade.shapes.Rect { w = 2, h = 3 }
+    assert(show(r) == "area 6", "a trait and its impl from another module")
+    assert(show(Circle { r = 1 }) == "area 3", "a local impl of an imported trait")
+    assert(r == Rect { w = 2, h = 3 }, "a derived comparison")
+    match r {
+        facade.Rect { w, h } => assert(w * h == 6, "a qualified struct pattern"),
+    }
+    match Kind.Solid(4) {
+        Kind.Flat => assert(false, "not flat"),
+        Kind.Solid(n) => assert(n == 4, "a re-exported enum"),
+    }
+    let k: facade.Kind = facade.Kind.Flat
+    assert(to_string(k) == "Kind.Flat", "a type prints by its own name")
+    assert(mine.use_own() == 107, "shadowing and a cycle back to the entry module")
+    let task = Task.spawn(facade.shapes.slow(21))
+    assert(task.join() == 42, "an async function of another module")
+    let id: facade.shapes.Id = 5
+    assert(facade.shapes.biggest(r, Rect { w = 1, h = 1 }) + id == 11, "a bound and an alias")
+    assert(helper() + twin.helper_total() == 21, "one name in two modules")
+    let l: List<int> = List.new()
+    l.push(1)
+    assert(l.len() == 1, "a module that declares `List` does not take it from others")
+}

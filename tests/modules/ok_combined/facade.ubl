@@ -1,0 +1,6 @@
+// tests/modules/ok_combined/facade.ubl
+@tier(mid) package facade
+
+pub summon shapes.Rect
+pub from shapes summon [Area, Kind]
+pub summon shapes

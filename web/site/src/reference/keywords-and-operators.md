@@ -140,7 +140,7 @@ struct Player {
 
 @cfg(all(build.debug_assertions, not(build.test)))
 fn report(p: Player) {
-    println("health {abs(p.health)}")
+    println($"health {abs(p.health)}")
 }
 
 @cfg_attr(target.os.version >= "13.2", inline)

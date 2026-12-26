@@ -70,6 +70,13 @@ pub fn run(args: BuildArgs, global: &GlobalOpts) -> i32 {
     if !outcome.report.is_clean() {
         return check::report(&file, &outcome, global);
     }
+    // The backend reads one file; it has no linker for modules yet.
+    if outcome.report.linked {
+        return fail(
+            global, &file, started, "build", EXIT_USAGE,
+            "native builds do not support programs of several files yet; use `ubel run`".to_string(),
+        );
+    }
 
     let output = args.output.clone().unwrap_or_else(|| driver::default_output(&args.file));
     // An executable written over the source would destroy the program that is being built.

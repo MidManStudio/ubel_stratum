@@ -543,6 +543,7 @@ fn bench_arena_reuse(c: &mut Criterion) {
 
             let prog = Program {
                 package: Some(PackageDecl {
+                    attributes: &[],
                     path: arena.alloc_slice_clone(&["my_package"]),
                     span: DUMMY,
                 }),
@@ -571,6 +572,7 @@ fn bench_full_small_program(c: &mut Criterion) {
 
             // package demo
             let package = PackageDecl {
+                    attributes: &[],
                 path: arena.alloc_slice_clone(&["demo"]),
                 span: DUMMY,
             };
@@ -578,6 +580,7 @@ fn bench_full_small_program(c: &mut Criterion) {
             // summon std.io
             let mut imports = arena.vec::<Import>();
             imports.push(Import {
+                visibility: Default::default(),
                 attributes: &[],
                 kind: ImportKind::Summon {
                     path: arena.alloc_slice_clone(&["std", "io"]),

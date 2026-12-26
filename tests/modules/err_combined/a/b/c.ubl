@@ -1,0 +1,2 @@
+// tests/modules/err_combined/a/b/c.ubl
+pub fn inner() void { }

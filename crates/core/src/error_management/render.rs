@@ -127,7 +127,15 @@ pub trait Diagnosable {
 /// this exact output, and the module doc above for what `~>` and `<<<`
 /// are for.
 pub fn render(diag: &Diagnostic, source: &str) -> String {
-    let lines: Vec<&str> = source.lines().collect();
+    render_located(diag, &|_| (None, source))
+}
+
+/// Like [`render`], for a program of several files: `locate` gives the source
+/// a span is in and, when it should be shown, the name of that file.
+pub fn render_located<'a>(
+    diag:   &Diagnostic,
+    locate: &dyn Fn(Span) -> (Option<&'a str>, &'a str),
+) -> String {
     let mut out = String::new();
 
     out.push_str(&format!(
@@ -136,7 +144,7 @@ pub fn render(diag: &Diagnostic, source: &str) -> String {
     ));
     render_span_block(
         &mut out,
-        &lines,
+        locate(diag.primary_span),
         diag.primary_span,
         diag.primary_label.as_deref(),
         2,
@@ -146,7 +154,7 @@ pub fn render(diag: &Diagnostic, source: &str) -> String {
         out.push_str("  ~> note: ");
         out.push_str(label);
         out.push('\n');
-        render_span_block(&mut out, &lines, *span, None, 4);
+        render_span_block(&mut out, locate(*span), *span, None, 4);
         out.push_str("  <~\n");
     }
 
@@ -183,7 +191,7 @@ pub fn render_all(diags: &[Diagnostic], source: &str) -> String {
 /// bug impossible.
 fn render_span_block(
     out:          &mut String,
-    lines:        &[&str],
+    (file, source): (Option<&str>, &str),
     span:         Span,
     label:        Option<&str>,
     extra_indent: usize,
@@ -191,7 +199,11 @@ fn render_span_block(
     let lead = " ".repeat(extra_indent);
 
     out.push_str(&lead);
-    out.push_str(&format!("--> {}:{}\n", span.line, span.column));
+    match file {
+        Some(file) => out.push_str(&format!("--> {}:{}:{}\n", file, span.line, span.column)),
+        None => out.push_str(&format!("--> {}:{}\n", span.line, span.column)),
+    }
+    let lines: Vec<&str> = source.lines().collect();
 
     let line_text = if span.line > 0 && span.line <= lines.len() {
         lines[span.line - 1]

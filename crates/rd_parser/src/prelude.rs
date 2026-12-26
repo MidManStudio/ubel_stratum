@@ -203,7 +203,7 @@ trait Hash: Eq {
 /// The prelude's names, in declaration order. A name comes after everything
 /// it depends on, so one pass over this list in `kept_names` reaches a
 /// fixpoint.
-const NAMES: &[&str] = &[
+pub(crate) const NAMES: &[&str] = &[
     "Ordering", "MemoryOrder", "PartialEq", "Eq", "PartialOrd", "Ord", "Clone", "Display", "Dispose", "Send", "Sync", "Iterator",
     "Add", "Sub", "Mul", "Div", "Rem", "BitAnd", "BitOr", "BitXor", "Shl", "Shr", "Neg", "BitNot",
     "Index", "IndexSet",

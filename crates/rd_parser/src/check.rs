@@ -86,7 +86,7 @@ fn push_all<E: Diagnosable>(out: &mut Vec<Diagnostic>, errs: Vec<E>) {
 }
 
 /// Drain every per-phase error list into one flat, phase-ordered list.
-fn drain(errs: &mut ErrorManager) -> Vec<Diagnostic> {
+pub(crate) fn drain(errs: &mut ErrorManager) -> Vec<Diagnostic> {
     let mut out = Vec::new();
     push_all(&mut out, errs.take_lexical_errors());
     push_all(&mut out, errs.take_parse_errors());

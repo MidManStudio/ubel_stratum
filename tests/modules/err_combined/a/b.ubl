@@ -1,0 +1,6 @@
+// tests/modules/err_combined/a/b.ubl
+package a.wrong
+
+fn one() void { }
+pub fn two() void { }
+pub fn c() void { }

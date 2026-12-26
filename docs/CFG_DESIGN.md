@@ -20,8 +20,8 @@ conditional-compilation behavior is not implemented.
 ## Status in the current repository
 
 - The parser accepts the whole `@cfg` and `@cfg_attr` syntax below, in every
-  position listed under "Predicate model and filtering" except the `package`
-  line, and reports each malformed form.
+  position listed under "Predicate model and filtering", the `package` line
+  included, and reports each malformed form.
 - The AST stores the attributes on declarations, members, fields, variants and
   imports.
 - Unknown attributes are preserved as metadata for downstream tools.
@@ -29,8 +29,7 @@ conditional-compilation behavior is not implemented.
   package-level cfg implementation yet. **Every annotated item is compiled**, so
   two definitions of one name under opposite predicates are still a duplicate
   (NAME-002), and `@cfg_attr` adds nothing.
-- `MODULE_DESIGN.md` mentions package-line `@cfg` as a possible later module
-  feature. Whole-file/package gating remains deferred until that module phase.
+- `@cfg` on the `package` line is stored with the rest; it gates nothing yet.
 
 See `PARSER_RULES.md` section 8, `ubel.ebnf`, `MODULE_DESIGN.md` sections 2.7
 and 7, and `crates/rd_parser/src/parsers/parse_attr.rs`.

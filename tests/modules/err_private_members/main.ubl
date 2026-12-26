@@ -1,0 +1,30 @@
+// tests/modules/err_private_members/main.ubl
+// Private fields and methods of another module, reached in every way.
+// expect: NAME-010 main.ubl 17
+// expect: NAME-010 main.ubl 18
+// expect: NAME-010 main.ubl 20
+// expect: NAME-010 main.ubl 21
+// expect: NAME-010 main.ubl 22
+// expect: NAME-010 main.ubl 23
+// expect: NAME-010 main.ubl 28
+
+summon lib.Account
+
+struct Holder { pub account: Account }
+
+fn main() void {
+    let a = Account.make()
+    let direct = a.secret
+    println($"{a.id} {a.secret}")
+    let h = Holder { account = a }
+    println(to_string(h.account.secret))
+    println(to_string(h.account.peek()))
+    println(to_string(Account.make().secret))
+    let built = Account { id = 2, secret = 3 }
+    match built {
+        _ => println("built"),
+    }
+    match Account.make() {
+        Account { secret } => println($"{secret}"),
+    }
+}

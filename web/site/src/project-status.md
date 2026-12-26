@@ -217,11 +217,11 @@ verified safe.
   (2026-12-08), and `Condvar`, `Semaphore` and `Barrier` exist (2026-12-09), and so do `Duration`, `Instant` and the timed waits (2026-12-10), and so do the try and timed forms of the locks and `AsyncMutex<T>` (2026-12-14), and a task that waits no longer holds the program back, because the pool starts an extra worker (2026-12-15), and a `Task.scope()` block waits for its tasks, which may borrow shared data, a task can be cancelled and
   stops in every wait, a panic can be captured as a failure, and a task that nobody awaited reports its failure
   (2026-12-18), and a method of a trait may be `async`, called on a type, through a bound or through a `dyn` (2026-12-22). Next: the native backend for async code
-- Modules (`summon`) are designed and not built (`docs/MODULE_DESIGN.md`, decided 2026-11-15): a
-  module is a file named by its path, cycles between modules are allowed, everything is private
-  unless marked `pub`, impls apply program-wide, and a whole module can set a default tier.
-  Single-file groundwork has landed: `summon std...` paths are checked, `as` renames a builtin,
-  and a constant or static that depends on itself is an error. Next: multi-file checking
+- Modules (`summon`) load from several files under `ubel check` and `ubel run` (2026-12-25): a
+  module is a file named by its path, everything is private unless marked `pub`, modules may summon
+  each other in a cycle, and `@tier` on the `package` line sets a file's default tier. Not built:
+  native builds of several files, the language server and playground over several files, needing a
+  trait summoned to call its methods, and packages. See [Modules and imports](./guide/modules.md)
 - Still to decide: whether struct fields get default values. The literal
   typing it depended on has landed, so it can be taken up next
 - The language server publishes diagnostics only; hover, go to

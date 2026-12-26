@@ -4,6 +4,7 @@ pub mod check;
 pub mod cursor;
 pub mod error;
 pub mod keywords;
+pub mod modules;
 pub mod prelude;
 pub mod estimates;
 
@@ -11,6 +12,7 @@ pub(crate) mod parser;
 pub(crate) mod parsers;
 
 pub use check::{check_source, CheckReport, Stage};
+pub use modules::{check_project, compile_project, ProjectReport};
 pub use parser::{Parser, MAX_NESTING};
 
 use ubel_stratum::{

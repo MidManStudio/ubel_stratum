@@ -66,7 +66,7 @@ fn main() int {
 
 **UnresolvedImport** — `` cannot resolve import path `x` ``
 
-A `summon` path names nothing the compiler provides. Under `std` that is a member the module does not have, a module that does not exist, or a module path with no member. A path outside `std` cannot resolve yet, because modules are not loaded from other files. A `from` with a bad module path is one report however many names follow it, and the names are still declared, so their uses add no `undefined name`.
+A `summon` path names nothing. Under `std` that is a member the module does not have, a module that does not exist, or a module path with no member. Elsewhere it is a path with no file for it under the entry file's directory (`a.b` is `a/b.ubl`; the case of each letter must match). A `from` with a bad module path is one report however many names follow it, and the names are still declared, so their uses add no `undefined name`.
 
 <!-- ubel-test: error NAME-003 -->
 ```ubel
@@ -92,7 +92,7 @@ fn main() void {
 
 **UnresolvedPathSegment** — `` no member `seg` in `resolved-so-far` (while resolving `full-path`) ``
 
-A dotted path resolved up to a point, and the next segment is not a member of what it resolved to.
+A dotted path resolved up to a point, and the next segment is not a member of what it resolved to. For example, `from a.b summon C` or `b.C` when module `a.b` declares no `C`.
 
 *No verified example yet.*
 
@@ -226,3 +226,54 @@ fn main() void {
 ```
 
 **Fix:** Break the cycle: initialise one of the items from a literal, or compute it inside a function that runs after startup.
+
+### NAME-010
+
+**PrivateItem** — `` `x` is private to module `m` ``
+
+An item, field or method without `pub` was used from another module. Building a struct that has a private field counts, because a struct literal sets every field.
+
+*Needs two files.*
+
+```text
+>>> error[NAME-010]: `Account.secret` is private to module `lib`
+  --> main.ubl:6:23
+```
+
+**Fix:** Mark the item `pub` in the module that declares it, or ask that module for the value through a public function.
+
+### NAME-011
+
+**PackageMismatch** — `` `package a.b` does not match this file, which is module `c` ``
+
+A `package` line names a different module than the file's path.
+
+<!-- ubel-test: error NAME-011 -->
+```ubel
+package some.other.module
+
+fn main() {
+}
+```
+
+**Fix:** Write the module the file is, or remove the line.
+
+### NAME-012
+
+**AmbiguousImport** — `` `a.b.c` names both the module `a.b.c` and the item `c` of module `a.b` ``
+
+A dotted `summon` path could mean either of two things.
+
+*Needs three files.*
+
+**Fix:** Rename the file or the item.
+
+### NAME-013
+
+**ModuleNotAnItem** — `` `m` is a module, not a value or a type ``
+
+A summoned module was used on its own.
+
+*Needs two files.*
+
+**Fix:** Name one of its items, as in `m.item`.

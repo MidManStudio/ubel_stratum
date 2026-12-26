@@ -55,6 +55,9 @@ pub struct Parser<'ast, 'tok> {
     pub(crate) errors:     ErrorManager,
     pub(crate) context:    ParseContext,
     pub(crate) tier:       TierAnnotation,
+    /// The tier of a function that writes none: HIGH, unless `@tier` on the
+    /// `package` line says otherwise.
+    pub(crate) default_tier: TierAnnotation,
     /// When true, a bare `Ident { ... }` / `Ident.field { ... }` postfix is
     /// never read as a struct literal — see `enter_no_struct_lit` for why
     /// this exists and where it's set.
@@ -81,6 +84,7 @@ impl<'ast, 'tok> Parser<'ast, 'tok> {
             errors:    ErrorManager::new(source),
             context:   ParseContext::TopLevel,
             tier:      TierAnnotation::High,
+            default_tier: TierAnnotation::High,
             no_struct_lit: false,
             memo:      FxHashMap::default(),
             nest:      0,

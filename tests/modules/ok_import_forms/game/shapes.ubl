@@ -1,0 +1,6 @@
+// tests/modules/ok_import_forms/game/shapes.ubl
+pub struct Point { pub x: int, pub y: int }
+
+pub enum Color { Red, Green }
+
+pub fn origin() Point { return Point { x = 0, y = 0 } }

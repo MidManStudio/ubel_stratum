@@ -1,31 +1,50 @@
 @CONFIG(
   version    -> "1.0.0"
-  generated  -> "2026-12-25T01:51:30Z"
+  generated  -> "2026-12-26T02:42:54Z"
   debug_mode -> "off"
 )
 
 @DATA(
   template      = ".mdix/patches/patch.mdix"
-  template_hash = "6f71f8ed6d04"
-  last_run      = "2026-12-25T01:51:30Z"
+  template_hash = "6c56eb71e035"
+  last_run      = "2026-12-26T02:42:54Z"
   new_this_run  = 0
   overridden    = 0
   skipped       = 0
   deleted       = 0
   renamed       = 0
   moved         = 0
-  updated       = 0
+  updated       = 19
 
   created_files::
     ".mdix/replacements/replacements.mdix"
     "Cargo.toml"
     "crates/cli/Cargo.toml"
     "crates/lsp/Cargo.toml"
+    "crates/rd_parser/src/modules/link.rs"
+    "crates/rd_parser/src/modules/mod.rs"
+    "crates/rd_parser/src/modules/source.rs"
+    "crates/rd_parser/src/modules/visibility.rs"
     "crates/rd_parser/src/parsers/parse_attr.rs"
     "crates/rd_parser/tests/cfg_syntax.rs"
+    "crates/rd_parser/tests/modules.rs"
     "crates/ubel_llvm"
     "tests/fixtures/err_cfg_syntax_combined.ubl"
     "tests/fixtures/err_cfg_syntax_isolated.ubl"
     "tests/fixtures/ok_cfg_syntax_combined.ubl"
     "tests/fixtures/ok_cfg_syntax_isolated.ubl"
+    "tests/modules/err_combined/a/b.ubl"
+    "tests/modules/err_combined/a/b/c.ubl"
+    "tests/modules/err_combined/main.ubl"
+    "tests/modules/err_private_members/lib.ubl"
+    "tests/modules/err_private_members/main.ubl"
+    "tests/modules/ok_combined/facade.ubl"
+    "tests/modules/ok_combined/main.ubl"
+    "tests/modules/ok_combined/mine.ubl"
+    "tests/modules/ok_combined/shapes.ubl"
+    "tests/modules/ok_combined/twin.ubl"
+    "tests/modules/ok_import_forms/game/physics.ubl"
+    "tests/modules/ok_import_forms/game/shapes.ubl"
+    "tests/modules/ok_import_forms/main.ubl"
+    "web/site/src/guide/modules.md"
 )

@@ -42,7 +42,7 @@ source of truth.
 
 Program       ::= PackageDecl? ImportList? ItemList?
 
-PackageDecl   ::= "package" QualifiedIdent
+PackageDecl   ::= Attributes? "package" QualifiedIdent
 
 (* ── Imports ── *)
 (* All imports use summon. Forms:                               *)
@@ -55,8 +55,8 @@ PackageDecl   ::= "package" QualifiedIdent
 (* std cannot resolve before files can be loaded (NAME-003).    *)
 ImportList    ::= Import+
 
-Import        ::= CfgList? "summon" QualifiedIdent ("as" Ident)?
-                | CfgList? "from" QualifiedIdent "summon" ImportItems
+Import        ::= CfgList? "pub"? "summon" QualifiedIdent ("as" Ident)?
+                | CfgList? "pub"? "from" QualifiedIdent "summon" ImportItems
                 | CfgList "{" Import* "}"
 
 ImportItems   ::= "[" ImportItem ("," ImportItem)* "]"

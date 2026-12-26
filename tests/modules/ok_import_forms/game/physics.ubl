@@ -1,0 +1,18 @@
+// tests/modules/ok_import_forms/game/physics.ubl
+package game.physics
+
+summon game.shapes.Point
+
+pub const STEP: int = 10
+pub const FIRST: int = SECOND + 1
+const SECOND: int = 4
+static COUNT: int = 0
+
+pub fn step(p: Point, by: int) Point {
+    COUNT += 1
+    return Point { x = p.x + by + STEP, y = p.y }
+}
+
+pub fn total() int { return COUNT + FIRST + helper() }
+
+fn helper() int { return 100 }

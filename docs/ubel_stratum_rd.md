@@ -985,3 +985,19 @@ expression parser; `parse_stmt.rs` is statement parsing (`if`/`while`/
   version only recognized identifier-led types and missed `List<int>`,
   because collection types are dedicated keyword tokens, not identifiers;
   found by running the probe rather than by reading the code.
+
+## `modules/` (summon across files)
+
+`check_project(entry, sources)` and `compile_project(arena, entry, sources)` are the entry points
+for a program of one or more files; `check_source` stays the entry for a single buffer.
+
+- `source.rs`: `SourceProvider` (`DiskSources`, `MemorySources`) and `SourceMap`, which gives each
+  file its own span offsets.
+- `mod.rs`: the loader. It reads what the entry file summons, checks `package` lines, links, runs
+  sema, then the visibility pass.
+- `link.rs`: per-module scopes and the AST rewrite to qualified names. Its matches over expression,
+  statement, type and pattern kinds are exhaustive: a new node kind fails to compile until it is
+  handled.
+- `visibility.rs`: `pub` on fields and methods, after sema. The parser gives every step of a dotted
+  name the same span, so a receiver's type comes from its definition and the declared field types,
+  not from the expression type table.

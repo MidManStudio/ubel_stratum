@@ -1228,7 +1228,7 @@ would couple parsing and semantics, which we specifically avoid.
 | Is this attribute recognised? | **Parser**: known vs unknown via phf; **ECS codegen**: ECS-specific validation |
 | Are these lifetime constraints satisfiable? | **TierChecker / Borrow pass**: not the parser |
 | Is this `edge struct` used in the right tier? | **TierChecker**: not the parser |
-| Does this `summon` path name anything? | **Name resolution** (`NAME-003`); the parser accepts any path |
+| Does this `summon` path name anything? | **Module linker** for a path outside `std` (`rd_parser/src/modules`), **name resolution** for one file; `NAME-003` either way. The parser accepts any path |
 | Do these constants and statics depend on each other in a loop? | **Name resolution** (`NAME-009`), not the parser and not the interpreter |
 | Does a `using` binding have a cleanup? | **Interpreter**: the `dispose` of the `Dispose` impl of the value runs at the end of the block. The parser reads `using` as one statement, and no pass checks the type of a binding |
 

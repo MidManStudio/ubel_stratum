@@ -24,6 +24,9 @@ pub struct Program<'ast> {
 /// `package std.collections`
 #[derive(Debug, Clone, Copy)]
 pub struct PackageDecl<'ast> {
+    /// `@tier`, `@cfg` and `@cfg_attr` written before `package`; they apply
+    /// to the whole file.
+    pub attributes: &'ast [crate::ast::common::Attribute<'ast>],
     /// Path segments split on `.`: `["std", "collections"]`
     pub path: &'ast [&'ast str],
     pub span: Span,
@@ -34,6 +37,8 @@ pub struct PackageDecl<'ast> {
 /// Any form of import statement.
 #[derive(Debug, Clone, Copy)]
 pub struct Import<'ast> {
+    /// `pub summon`: the names are re-exported to the importers of this module.
+    pub visibility: crate::ast::common::Visibility,
     /// `@cfg` and `@cfg_attr` written before the import or around it.
     pub attributes: &'ast [crate::ast::common::Attribute<'ast>],
     pub kind: ImportKind<'ast>,

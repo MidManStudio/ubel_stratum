@@ -1,0 +1,8 @@
+// tests/modules/err_private_members/lib.ubl
+pub struct Account {
+    pub id: int
+    secret: int
+
+    pub fn make() Account { return Account { id = 1, secret = 2 } }
+    fn peek(self) int { return self.secret }
+}

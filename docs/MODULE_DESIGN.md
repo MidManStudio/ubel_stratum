@@ -1,6 +1,7 @@
 # Modules (`summon`): Design Record
 
-> **Status: decisions made 2026-11-15 in a design session; nothing is built.**
+> **Status: MS1, MS2, MS3 and MS5 are built; see section 7.** Decisions of 2026-11-15 and
+> 2026-12-23. Section 1 describes the compiler as it was before MS2.
 > This document records what the compiler and interpreter do with `summon`, `package` and `pub`
 > today (read from source and confirmed by running programs), the decisions taken, a verdict on
 > each proposal in `docs/MODULE_SYSTEM_IDEAS.md`, the defaults that were set without a separate
@@ -23,6 +24,16 @@ recommended ones.
 | **M3** | Cycles between modules | Allowed between the modules of one package. A cycle among constants and statics through their initializers is an error. Cycles between packages are to be forbidden when packages exist. |
 | **M4** | Fields and methods across modules | Private by default, with a per-item `pub`, as the grammar is written. |
 | **M5** | A default tier for a whole module | An attribute on the package line, for example `@tier(low) package game.physics`. An explicit tier on a function still wins. |
+
+---
+
+### Decisions (2026-12-23)
+
+| Question | Chosen | Recommended |
+|---|---|---|
+| Shape of the first multi-file checkpoint | Full per-module names from the start; nothing runs across files until then. | No: the recommendation was program-wide unique names first. |
+| May a module's own item take a builtin's name | Own items may hide a builtin; imports may not. | Yes |
+| `@tier` and `@cfg` on the `package` line | With this checkpoint. | Yes |
 
 ---
 
@@ -199,20 +210,26 @@ first: an attribute on the function or method, a tier block, a struct's `@tier` 
 (S4), the module default, then HIGH. `@cfg(...)` on the package line could later gate a whole
 file. This needs a small parser change.
 
-### 2.8 Implementation approach (a plan, not a decision)
+### 2.8 Implementation (as built)
+
+In `crates/rd_parser/src/modules`.
 
 - **A source map.** Each file gets its own range of offsets, so every `Span`-keyed table stays
-  valid with no change to `Span`. The prelude is the precedent. The total size of user sources
-  must stay below 2^31 bytes, the start of the prelude range.
-- **A loader with a source provider.** The provider reads from disk, or from memory for the wasm
-  playground, the LSP buffers and tests. It builds the module graph from the entry file.
-- **Per-module scopes in name resolution,** with `top_level` becoming per module.
-- **Canonical names.** Sema assigns each item a unique canonical name (for example
-  `game.physics::Body`) and the interpreter and the LLVM emitter look types, methods, statics and
-  trait tables up by it, through facts that sema records by `Span`, the same way
-  `trait_call_sites` works today. The alternatives, a flattening rewrite of the AST or an
-  interpreter keyed by `DefId`, are larger. This is the main cost of the whole feature.
-- **Diagnostics** name the file and show module-qualified item names.
+  valid with no change to `Span`. The tokens inside `$"{..}"` holes are moved too. The entry
+  file's offsets start at 0.
+- **A loader with a source provider** (disk, or memory for tests and tools). It follows every
+  `summon` outside `std` from the entry file. File names match by case on every file system.
+- **A linker.** It rewrites each module's AST so that every item has a module qualified name
+  (`game.physics::Body`), leaving locals, generic parameters and builtins as written, and joins
+  the modules into one `Program`. Sema, the interpreter and the LLVM emitter need no notion of
+  modules. This replaces the earlier plan of keeping names and having each of them look canonical
+  names up in facts sema records: that would have changed type inference, the interpreter and the
+  emitter, while the rewrite is one walk of the AST. Each new AST node kind must be handled there,
+  and its matches are exhaustive.
+- **A visibility pass after sema** for fields and methods, which need the receiver's type.
+- **A program of one module is not rewritten at all.**
+- **Diagnostics** name the file when there are several. The entry module's names read as
+  written; another module's as `module::Name`. Values print their type's own name.
 
 ---
 
@@ -289,9 +306,9 @@ for traits.
 |---|---|---|
 | **MS0** | This document and the public status page. | none |
 | **MS1** | **Done 2026-11-16.** Single-file groundwork that fixed bugs which existed: `as` inside an import list, `summon std.*` validated (`NAME-003`) and a builtin rename that works, a compile-time initialization-cycle error for constants and statics (`NAME-009`), `pub const` and `pub type` recorded. Attributes on the package line moved to MS5, because parsing `@tier(low) package a.b` without applying it would add a new accept-and-ignore gap. | MS0 |
-| **MS2** | The source map, the loader with a source provider, the module graph, per-module name resolution, visibility checks, import conflicts. `ubel check` on several files. | MS1 |
-| **MS3** | Canonical names in sema, the interpreter and the diagnostics, so a multi-module program runs. | MS2 |
-| **MS4** | Impls and trait scope across modules (M2), initialization order across modules. | MS3 |
-| **MS5** | The module default tier (M5) and attributes on the package line (`@tier`, `@cfg`). | MS1 |
-| **MS6** | CLI, LSP and playground with several files, and the self-hosted compiler split into modules as the first user. | MS3 |
+| **MS2** | **Done 2026-12-25.** The source map, the loader with a source provider, the module graph, per-module name resolution, visibility checks, import conflicts. `ubel check` on several files. | MS1 |
+| **MS3** | **Done 2026-12-25**, by linking (2.8). Canonical names, so a multi-module program runs. | MS2 |
+| **MS4** | Impls and trait scope across modules (M2), initialization order across modules. **Impls and initialization order work; requiring a trait to be summoned before its methods are called is not built.** | MS3 |
+| **MS5** | **Done 2026-12-25.** The module default tier (M5) and attributes on the package line (`@tier`, `@cfg`). | MS1 |
+| **MS6** | CLI, LSP and playground with several files, and the self-hosted compiler split into modules as the first user. **`ubel check` and `ubel run` take several files; `ubel build` refuses them.** | MS3 |
 | **MS7** | Packages: the manifest, dependencies, the orphan rule between packages. A separate design. | MS6 |

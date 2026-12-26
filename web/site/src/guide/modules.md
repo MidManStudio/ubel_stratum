@@ -1,70 +1,61 @@
 # Modules and imports
 
-> **Status: single-file imports.** A `summon std...` path is checked against the
-> names the compiler provides, and `as` renames a built-in. Nothing is loaded
-> from another file: there is no module resolution beyond `std` and no
-> multi-file builds. The design was decided on 2026-11-15 and is summarised at
-> the end; the multi-file part is not built. This page describes what you can
-> write today and what that actually does.
+A program can be split over several files. Each file is a **module**, named by
+its path from the directory of the entry file: `game/physics.ubl` is the module
+`game.physics`. `ubel check` and `ubel run` read the entry file and every module
+it summons.
 
-## The forms
+## A program of two files
 
-A file may start with a `package` declaration, followed by imports. Imports use
-the keyword `summon`, with dots between the parts of a path:
-
-<!-- ubel-test: run -->
+<!-- ubel-test: skip -->
 ```ubel
-package app.main
+// geometry.ubl
+pub struct Point { pub x: int, pub y: int }
 
-summon std.collections.List                // one name
-summon std.io.println as say               // under another name
-from std.collections summon [List, Dictionary]   // several names from one place
-from std.math summon sqrt                  // or a single one
+pub fn origin() Point {
+    return Point { x = 0, y = 0 }
+}
+```
+
+<!-- ubel-test: skip -->
+```ubel
+// main.ubl
+summon geometry
+from geometry summon Point
 
 fn main() {
-    println("imports resolve")
+    let p: Point = geometry.origin()
+    println($"{p.x}, {p.y}")
 }
 ```
 
 ```text
-imports resolve
+0, 0
 ```
+
+## The forms
 
 | Form | Means |
 |------|-------|
-| `package a.b` | names this file's package |
-| `summon a.b.C` | bring `C` from `a.b` into scope |
+| `summon a.b` | names the module `a.b`; its items are used as `b.item` |
+| `summon a.b as m` | the same, under the name `m` |
+| `summon a.b.C` | brings the item `C` of module `a.b` into scope |
 | `summon a.b.C as D` | the same, under the name `D` |
-| `from a.b summon C` | the same, written the other way round |
-| `from a.b summon [C, D as E]` | several names from one place, each optionally renamed |
+| `from a.b summon C` | the same as `summon a.b.C` |
+| `from a.b summon [C, D as E]` | several items, each optionally renamed |
+| `pub summon ...` | also passes the name on to modules that summon this one |
 
-All imports use `summon`; there is no `import` or `use`.
+Imports go at the top of a file. All of them use `summon`; there is no `import`
+or `use`.
 
-## What happens today
+Nothing of another module is in scope without a `summon`. A module's own item
+may take the name of a builtin, such as `List` or `println`, and hides it in
+that module only. An import may not: a name that is already an item, another
+import or a builtin is [NAME-002](../errors/name.md#name-002).
 
-The names the language provides, such as `println`, `List`, `Dictionary` and
-`range`, are available **without** any import (see
-[Built-in functions](../reference/builtins.md)), so an import is optional. This
-is what an import does today:
-
-- **A path under `std` is checked.** `summon std.collections.List` and
-  `from std.io summon [print, println]` name something the compiler provides. A
-  member the module does not have, a module that does not exist, a module path
-  with no member, and any path outside `std` are
-  [NAME-003](../errors/name.md#name-003). A path outside `std` cannot resolve
-  yet, because nothing is loaded from another file:
-
-<!-- ubel-test: error NAME-003 -->
-```ubel
-summon nothing.here.Thing
-
-fn main() {
-}
-```
-
-- **`as` renames a built-in.** The new name works wherever the built-in does: in
-  a type, in a constructor call and as a function. The original name keeps
-  working beside it:
+The names the language provides are available without any import (see
+[Built-in functions](../reference/builtins.md)). A `summon std...` path is
+checked and can rename one:
 
 <!-- ubel-test: run -->
 ```ubel
@@ -82,49 +73,66 @@ fn main() {
 1
 ```
 
-  A new name may not be the name of another built-in, of another import or of an
-  item in the file ([NAME-002](../errors/name.md#name-002)).
+A path that names no module and no item is
+[NAME-003](../errors/name.md#name-003):
 
-- **`as` works inside a `from` list.**
-  `from std.collections summon [List as L, Dictionary]` renames `List` and
-  leaves `Dictionary` alone. A missing name after `as` is a parse error
-  ([PARSE-001](../errors/parse.md#parse-001)).
-- **Imports go at the top of the file.** A `summon` inside a function, or between
-  items, is a parse error:
-
-<!-- ubel-test: error PARSE-001 -->
+<!-- ubel-test: error NAME-003 -->
 ```ubel
+summon nothing.here.Thing
+
 fn main() {
-    summon std.io.println
 }
 ```
 
-- **`package` is parsed and ignored.** A tier attribute in front of it is a
-  parse error ([PARSE-001](../errors/parse.md#parse-001)).
-
-Do not rely on an import to keep a name out of scope or to check a path.
-
 ## Visibility
 
-`pub` marks an item public. It is recorded on functions, structs, enums, traits,
-statics, constants and type aliases, but nothing reads it yet: today everything
-in a file is visible to everything else in it.
+Everything is private to its module unless marked `pub`: functions, types,
+traits, constants, statics, struct fields and methods. Reaching a private one
+from another module is [NAME-010](../errors/name.md#name-010). A struct with a
+private field can only be built in its own module. Enum variants are as visible
+as their enum, and the methods of a trait implementation as visible as the
+trait.
 
-## The decided design (not built)
+## Across modules
 
-The module system was designed in a session on 2026-11-15, and the record is
-`docs/MODULE_DESIGN.md` in the repository. The decisions, in brief:
+- Implementations apply to the whole program: one implementation of a trait for
+  a type.
+- Modules may summon each other in a cycle. A cycle among constants and statics
+  through their initializers is
+  [NAME-009](../errors/name.md#name-009).
+- Two modules may declare the same name. Diagnostics then write it as
+  `module::Name`.
 
-| Question | Decision |
-|----------|----------|
-| How a module is named | From its file path: `a.b` is the file `a/b.ubl` under the entry file's directory. The `package` line becomes optional, and when present must match the path. |
-| Impls across modules | Program-wide: one impl of a trait for a type holds for the whole program. |
-| Cycles between modules | Allowed within one package. A cycle among constants and statics through their initialisers is an error. |
-| Visibility | Private by default, with a per-item `pub`. |
-| A default tier for a module | An attribute on the package line, for example `@tier(low) package game.physics`. A tier written on a function still wins. |
+## The `package` line
 
-Also decided: `summon a.b` names the module itself (its items are used as
-`b.item`), `as` inside a `from` list gets a real meaning, and `pub summon`
-re-exports. The single-file fixes (imports that are checked, a rename of a
-built-in, initialisation cycles) have landed. Multi-file checking is next. Until
-it lands, everything above under "What happens today" is the behaviour.
+The line is optional. When present it must name the module the file is
+([NAME-011](../errors/name.md#name-011)):
+
+<!-- ubel-test: error NAME-011 -->
+```ubel
+package some.other.module
+
+fn main() {
+}
+```
+
+`@tier`, `@cfg` and `@cfg_attr` may be written before it, and apply to the whole
+file. A `@tier` there is the default for every function and method of the file;
+a tier written on a function, a block or a struct still wins:
+
+<!-- ubel-test: skip -->
+```ubel
+@tier(mid) package game.physics
+
+fn step() { }                 // MID
+
+@tier(high) fn report() { }   // HIGH
+```
+
+## Not yet
+
+- `ubel build` compiles one file. A program of several files is refused.
+- The language server and the playground check one buffer at a time, so they
+  report a module summoned from another file as unresolved.
+- A method of a trait can be called without summoning the trait.
+- There are no packages: every module lives under the entry file's directory.

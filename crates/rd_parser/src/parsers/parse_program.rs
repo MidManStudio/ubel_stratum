@@ -4,7 +4,7 @@
 //
 // Grammar:
 //   Program    ::= PackageDecl? ImportList? ItemList?
-//   PackageDecl::= "package" QualifiedIdent
+//   PackageDecl::= Attributes? "package" QualifiedIdent
 //   Import     ::= "summon" ... | "from" ... "summon" ...
 //   Item       ::= FunctionDecl | StructDecl | ...
 
@@ -19,7 +19,7 @@ pub(crate) fn parse_program<'ast, 'tok>(p: &mut Parser<'ast, 'tok>) -> Program<'
     let lo = p.span();
 
     // ── Package declaration ───────────────────────────────────────────────────
-    let package = if p.cursor.is_at(&TokenType::Package) {
+    let package = if p.starts_package() {
         p.parse_package()
     } else { None };
 

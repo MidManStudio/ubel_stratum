@@ -76,6 +76,36 @@ pub enum NameError {
         /// The other constants and statics on the cycle, with their names.
         others: Vec<(Span, String)>,
     },
+
+    /// An item, field or method without `pub` was used from another module.
+    PrivateItem {
+        name:        String,
+        /// The module that declares it.
+        module:      String,
+        span:        Span,
+        declared_at: Span,
+    },
+
+    /// A `package` line that names a different module than the file's path.
+    PackageMismatch {
+        declared: String,
+        expected: String,
+        span:     Span,
+    },
+
+    /// A dotted import path that names both a module and an item.
+    AmbiguousImport {
+        path:   String,
+        parent: String,
+        item:   String,
+        span:   Span,
+    },
+
+    /// A summoned module used where a value or a type is needed.
+    ModuleNotAnItem {
+        name: String,
+        span: Span,
+    },
 }
 
 impl NameError {
@@ -90,6 +120,10 @@ impl NameError {
             NameError::AssignToConst          { span, .. } => *span,
             NameError::StaticInConst          { span, .. } => *span,
             NameError::InitializationCycle    { span, .. } => *span,
+            NameError::PrivateItem            { span, .. } => *span,
+            NameError::PackageMismatch        { span, .. } => *span,
+            NameError::AmbiguousImport        { span, .. } => *span,
+            NameError::ModuleNotAnItem        { span, .. } => *span,
         }
     }
 
@@ -129,6 +163,18 @@ impl NameError {
                 let names: Vec<String> = items.iter().map(|n| format!("`{}`", n)).collect();
                 format!("initialization cycle among {}", names.join(", "))
             }
+
+            NameError::PrivateItem { name, module, .. } =>
+                format!("`{}` is private to module `{}`", name, module),
+
+            NameError::PackageMismatch { declared, expected, .. } =>
+                format!("`package {}` does not match this file, which is module `{}`", declared, expected),
+
+            NameError::AmbiguousImport { path, parent, item, .. } =>
+                format!("`{}` names both the module `{}` and the item `{}` of module `{}`", path, path, item, parent),
+
+            NameError::ModuleNotAnItem { name, .. } =>
+                format!("`{}` is a module, not a value or a type", name),
         }
     }
 
@@ -148,6 +194,18 @@ impl NameError {
 
             NameError::InitializationCycle { .. } =>
                 Some("break the cycle: initialize one of the items from a literal, or compute it inside a function that runs after startup".to_string()),
+
+            NameError::PrivateItem { module, .. } =>
+                Some(format!("mark it `pub` in module `{}`", module)),
+
+            NameError::PackageMismatch { expected, .. } =>
+                Some(format!("write `package {}`, or remove the line", expected)),
+
+            NameError::AmbiguousImport { .. } =>
+                Some("rename the module file or the item".to_string()),
+
+            NameError::ModuleNotAnItem { name, .. } =>
+                Some(format!("name one of its items: `{}.item`", name)),
 
             _ => None,
         }
@@ -175,6 +233,10 @@ impl crate::error_management::render::Diagnosable for NameError {
             NameError::AssignToConst { .. }          => "NAME-007",
             NameError::StaticInConst { .. }          => "NAME-008",
             NameError::InitializationCycle { .. }    => "NAME-009",
+            NameError::PrivateItem { .. }            => "NAME-010",
+            NameError::PackageMismatch { .. }        => "NAME-011",
+            NameError::AmbiguousImport { .. }        => "NAME-012",
+            NameError::ModuleNotAnItem { .. }        => "NAME-013",
         }
     }
     fn span(&self) -> Span { self.span() }
@@ -188,6 +250,8 @@ impl crate::error_management::render::Diagnosable for NameError {
                 Vec::new(),
             NameError::DuplicateDefinition { first_defined, .. } =>
                 vec![(*first_defined, "first defined here".to_string())],
+            NameError::PrivateItem { declared_at, .. } if declared_at.line != 0 =>
+                vec![(*declared_at, "declared here".to_string())],
             NameError::InitializationCycle { others, .. } =>
                 others.iter().map(|(s, n)| (*s, format!("`{}` is on the cycle", n))).collect(),
             _ => Vec::new(),

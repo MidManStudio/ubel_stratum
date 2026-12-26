@@ -953,7 +953,7 @@ impl Value {
             ),
             Value::Struct { type_name, fields, field_order, .. } => {
                 let fields = fields.borrow();
-                let mut out = format!("{} {{", type_name);
+                let mut out = format!("{} {{", short_name(type_name));
                 for (i, (k, v)) in ordered_fields(&fields, field_order).into_iter().enumerate() {
                     if i > 0 { out.push_str(", "); }
                     out.push_str(k);
@@ -964,9 +964,9 @@ impl Value {
                 out
             }
             Value::Enum { type_name, variant, payload } => match payload.as_ref() {
-                EnumPayload::None => format!("{}.{}", type_name, variant),
+                EnumPayload::None => format!("{}.{}", short_name(type_name), variant),
                 EnumPayload::Tuple(items) => {
-                    let mut out = format!("{}.{}(", type_name, variant);
+                    let mut out = format!("{}.{}(", short_name(type_name), variant);
                     for (i, v) in items.iter().enumerate() {
                         if i > 0 { out.push_str(", "); }
                         out.push_str(&v.debug_string());
@@ -975,7 +975,7 @@ impl Value {
                     out
                 }
                 EnumPayload::Struct(fields) => {
-                    let mut out = format!("{}.{} {{", type_name, variant);
+                    let mut out = format!("{}.{} {{", short_name(type_name), variant);
                     for (i, (k, v)) in ordered_fields(fields, &[]).into_iter().enumerate() {
                         if i > 0 { out.push_str(", "); }
                         out.push_str(k);
@@ -1052,6 +1052,12 @@ fn ordered_fields<'a>(map: &'a HashMap<String, Value>, order: &[String]) -> Vec<
         out.extend(rest);
     }
     out
+}
+
+/// A type's own name. A type declared in a module is `module::Name`; values
+/// print as they would in that module.
+fn short_name(type_name: &str) -> &str {
+    type_name.rsplit("::").next().unwrap_or(type_name)
 }
 
 impl fmt::Display for Value {
@@ -1151,7 +1157,7 @@ impl fmt::Display for Value {
             },
             Value::Struct { type_name, fields, field_order, .. } => {
                 let fields = fields.borrow();
-                write!(f, "{} {{", type_name)?;
+                write!(f, "{} {{", short_name(type_name))?;
                 for (i, (k, v)) in ordered_fields(&fields, field_order).into_iter().enumerate() {
                     if i > 0 { write!(f, ", ")?; }
                     write!(f, "{}: {}", k, v)?;
@@ -1165,9 +1171,9 @@ impl fmt::Display for Value {
             Value::Handle { index, generation } => write!(f, "Handle(#{}/{})", index, generation),
             Value::Enum { type_name, variant, payload } => {
                 match payload.as_ref() {
-                    EnumPayload::None => write!(f, "{}.{}", type_name, variant),
+                    EnumPayload::None => write!(f, "{}.{}", short_name(type_name), variant),
                     EnumPayload::Tuple(items) => {
-                        write!(f, "{}.{}(", type_name, variant)?;
+                        write!(f, "{}.{}(", short_name(type_name), variant)?;
                         for (i, v) in items.iter().enumerate() {
                             if i > 0 { write!(f, ", ")?; }
                             write!(f, "{}", v)?;
@@ -1175,7 +1181,7 @@ impl fmt::Display for Value {
                         write!(f, ")")
                     }
                     EnumPayload::Struct(fields) => {
-                        write!(f, "{}.{} {{", type_name, variant)?;
+                        write!(f, "{}.{} {{", short_name(type_name), variant)?;
                         for (i, (k, v)) in ordered_fields(fields, &[]).into_iter().enumerate() {
                             if i > 0 { write!(f, ", ")?; }
                             write!(f, "{}: {}", k, v)?;

@@ -193,6 +193,10 @@ family in `TierError`.
 | NAME-007 | AssignToConst |
 | NAME-008 | StaticInConst |
 | NAME-009 | InitializationCycle |
+| NAME-010 | PrivateItem |
+| NAME-011 | PackageMismatch |
+| NAME-012 | AmbiguousImport |
+| NAME-013 | ModuleNotAnItem |
 
 ### TYPE-1xx — ordinary type checking, `errors/types/mod.rs`
 
@@ -412,6 +416,10 @@ larger effort, not started.
 - `NAME-007` `AssignToConst` — *Error*. "cannot assign to constant `x`". Suggestion: constants are initialized once, use a `let` binding if the value needs to change. Fires for plain and compound assignment; a local `let` that shadows the constant's name stays assignable.
 - `NAME-008` `StaticInConst` — *Error*. "a constant cannot read the static `x`". Suggestion: make the other item a `const` too, or initialize this value from a `static`. Fires from name resolution when an identifier inside a `const` initializer resolves to a `static`: a const is evaluated once at startup (and again if it had to wait for a later constant), so it cannot depend on a mutable global's current value. A `static` initializer reading a const or another static is fine.
 - `NAME-009` `InitializationCycle` — *Error*. "`x` depends on itself while it is being initialized" for one item, "initialization cycle among `a`, `b`" for several (the constants, statics and functions on the cycle, in source order). Suggestion: break the cycle, initialize one of the items from a literal or compute it inside a function that runs after startup. A secondary span marks each other constant or static on the cycle. Fires from name resolution after every body has been walked: one node per constant, static and top-level function, an edge to every constant, static or function a body or initializer names, and a constant or static that can reach itself is on a cycle. Each separate cycle is one report. Recursion among functions alone is not a cycle. Limits: conservative, because a function that names the item on a branch that never runs during initialization is still an edge; a method called with dot syntax, a call through a function value held in a variable and a call through a trait object are not followed, and a cycle through one of those still stops the program when it starts.
+- `NAME-010` `PrivateItem` — *Error*. "`x` is private to module `m`". Suggestion: mark it `pub`. A secondary span marks the declaration. An item is reported by the module linker where it is summoned or written as `module.item`; a field or method (`Type.name`) by a pass that runs after sema over a linked program, because it needs the receiver's type. A struct literal of a struct with a private field counts.
+- `NAME-011` `PackageMismatch` — *Error*. A `package` line that differs from the module named by the file's path. Checked by `ubel check`, `run` and `build`; a single buffer with no path (language server, playground) is not checked.
+- `NAME-012` `AmbiguousImport` — *Error*. A dotted `summon a.b.c` where `a.b.c` is a module and `a.b` declares an item `c`.
+- `NAME-013` `ModuleNotAnItem` — *Error*. A summoned module used where a value or type is needed.
 
 **TYPE-1xx**
 - `TYPE-101` `TypeMismatch` — *Error*. "type mismatch: expected `x`, found `y`". No suggestion; carries a secondary span at where the expected type was established, when known.

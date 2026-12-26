@@ -1,0 +1,21 @@
+// tests/modules/err_combined/main.ubl
+// What linking rejects, one of each, in two files.
+// expect: NAME-012 main.ubl 15
+// expect: NAME-003 main.ubl 16
+// expect: NAME-004 main.ubl 17
+// expect: NAME-002 main.ubl 18
+// expect: NAME-002 main.ubl 19
+// expect: NAME-010 main.ubl 21
+// expect: NAME-004 main.ubl 21
+// expect: NAME-013 main.ubl 21
+// expect: NAME-011 a/b.ubl 2
+package main
+
+summon a.b
+summon a.b.c
+summon nothing.here
+from a.b summon Missing
+summon a.b.two as helper
+from a.b summon two as println
+fn helper() void { }
+fn main() void { b.one() b.none() let x = b }

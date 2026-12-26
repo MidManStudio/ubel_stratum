@@ -1,0 +1,27 @@
+// tests/modules/ok_import_forms/main.ubl
+// Every form of `summon` across files: a module, an item, a list, renames.
+// Expected: clean, all assertions pass.
+
+summon game.physics
+summon game.shapes.Point
+from game.shapes summon [Color, origin as start]
+summon game.shapes as geometry
+
+const SCALE: int = 3
+
+fn main() void {
+    let p = Point { x = 1, y = 2 }
+    let q = physics.step(p, SCALE)
+    assert(q.x == 14, "a call into a module")
+    assert(physics.STEP == 10, "a constant of a module")
+    assert(start().x == 0, "a renamed item")
+    assert(geometry.origin().y == 0, "a renamed module")
+    let r: geometry.Point = geometry.Point { x = 5, y = 6 }
+    assert(r.x + r.y == 11, "a qualified type and literal")
+    let c = Color.Green
+    match c {
+        Color.Red => assert(false, "not red"),
+        Color.Green => println("green"),
+    }
+    assert(physics.total() == 106, "a static, an initializer order and a private helper")
+}

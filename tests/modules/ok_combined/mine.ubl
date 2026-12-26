@@ -1,0 +1,17 @@
+// tests/modules/ok_combined/mine.ubl
+summon main
+from std.collections summon [List as Items]
+summon std.io.println as say
+
+pub fn println(s: string) {
+    say(s)
+}
+
+pub struct List { pub n: int }
+
+pub fn use_own() int {
+    println("shadowed")
+    let renamed: Items<int> = Items.new()
+    renamed.push(0)
+    return List { n = 6 + renamed.len() }.n + main.BASE
+}

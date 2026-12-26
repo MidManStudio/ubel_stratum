@@ -9,7 +9,6 @@ use std::path::PathBuf;
 
 use clap::Args;
 use serde::Serialize;
-use ubel_stratum::error_management::render_all;
 
 use crate::commands::{handle_error, GlobalOpts, EXIT_DIAGNOSTICS, EXIT_OK};
 use crate::output::{json_output, printer};
@@ -24,6 +23,9 @@ pub struct CheckArgs {
 /// One diagnostic in `--json` output.
 #[derive(Serialize)]
 pub struct DiagnosticJson {
+    /// Which file of a program of several; absent for a single file.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub file:       Option<String>,
     pub code:       &'static str,
     pub message:    String,
     pub line:       usize,
@@ -58,7 +60,7 @@ pub fn report(file: &str, outcome: &pipeline::CheckOutcome, global: &GlobalOpts)
             file:        file.to_string(),
             ok,
             stage:       outcome.report.stage.as_str(),
-            diagnostics: pipeline::to_json(&outcome.report.diagnostics),
+            diagnostics: pipeline::to_json(&outcome.report),
             elapsed_ms:  outcome.elapsed.as_secs_f64() * 1000.0,
         });
         return if ok { EXIT_OK } else { EXIT_DIAGNOSTICS };
@@ -75,7 +77,7 @@ pub fn report(file: &str, outcome: &pipeline::CheckOutcome, global: &GlobalOpts)
         return EXIT_OK;
     }
 
-    eprint!("{}", render_all(&outcome.report.diagnostics, &outcome.source));
+    eprint!("{}", outcome.report.render());
     printer::error(&format!(
         "{} diagnostic(s) in {file} (stopped at {})",
         outcome.report.diagnostics.len(),

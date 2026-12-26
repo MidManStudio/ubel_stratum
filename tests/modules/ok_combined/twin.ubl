@@ -1,0 +1,6 @@
+// tests/modules/ok_combined/twin.ubl
+struct Rect { side: int }
+
+fn helper() int { return Rect { side = 20 }.side }
+
+pub fn helper_total() int { return helper() }

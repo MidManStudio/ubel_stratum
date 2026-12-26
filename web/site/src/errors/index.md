@@ -69,6 +69,10 @@ written. `TIER-002`, `TIER-003` and `TIER-007` are retired and their numbers are
 | [NAME-007](./name.md#name-007) | AssignToConst |
 | [NAME-008](./name.md#name-008) | StaticInConst |
 | [NAME-009](./name.md#name-009) | InitializationCycle |
+| [NAME-010](./name.md#name-010) | PrivateItem |
+| [NAME-011](./name.md#name-011) | PackageMismatch |
+| [NAME-012](./name.md#name-012) | AmbiguousImport \* |
+| [NAME-013](./name.md#name-013) | ModuleNotAnItem \* |
 | [PARSE-001](./parse.md#parse-001) | UnexpectedToken |
 | [PARSE-002](./parse.md#parse-002) | UnexpectedEof |
 | [PARSE-003](./parse.md#parse-003) | UnclosedDelimiter |

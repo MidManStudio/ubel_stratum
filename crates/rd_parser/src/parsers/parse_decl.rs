@@ -62,7 +62,7 @@ impl<'ast, 'tok> Parser<'ast, 'tok> {
         } else {
             (&[][..], None)
         };
-        let tier = tier_opt.unwrap_or(TierAnnotation::High);
+        let tier = tier_opt.unwrap_or(self.default_tier);
 
         // Block form — recurse so nested blocks work for free, then apply
         // this block's attrs/tier to whatever each recursive call produced.
@@ -828,7 +828,7 @@ impl<'ast, 'tok> Parser<'ast, 'tok> {
 
         // `@tier(low) struct S { .. }`: the default tier of its methods.
         let default_tier = if has_own_tier(attrs) { extract_tier_from_attrs(attrs) }
-                           else { TierAnnotation::High };
+                           else { self.default_tier };
         let members = self.parse_struct_body(default_tier);
 
         let close_span = self.span();
@@ -1143,7 +1143,7 @@ impl<'ast, 'tok> Parser<'ast, 'tok> {
 
         // `@tier(mid) trait Tick { .. }`: the default tier of its methods.
         let default_tier = if has_own_tier(attrs) { extract_tier_from_attrs(attrs) }
-                           else { TierAnnotation::High };
+                           else { self.default_tier };
 
         // Body is optional per EBNF: `("{ TraitItem* "}")?`
         let items: &'ast [TraitItem<'ast>] = if self.cursor.is_at(&TokenType::LeftBrace) {
@@ -1566,37 +1566,77 @@ impl<'ast, 'tok> Parser<'ast, 'tok> {
 
     // ── Package + import (used by parse_program.rs) ───────────────────────────
 
-    pub(crate) fn parse_package(&mut self) -> Option<PackageDecl<'ast>> {
-        let lo = self.span();
-        self.cursor.advance(); // consume `package`
-        let (path, span) = self.parse_qualified_path()?;
-        self.eat_sep();
-        Some(PackageDecl { path, span: lo.merge(&span) })
+    /// Whether the file starts with a `package` line, attributes included.
+    /// Looks ahead only.
+    pub(crate) fn starts_package(&self) -> bool {
+        let at = self.skip_attribute_lookahead(0);
+        matches!(self.cursor.peek_nth(at), TokenType::Package)
     }
 
-    /// Whether an import starts here: `summon`, `from`, or attributes (with or
-    /// without a block) in front of one. Looks ahead only.
+    /// `@tier(low) package a.b`. The attributes apply to the whole file:
+    /// `@tier` sets the tier of every function and method without one of its
+    /// own. Call only when `starts_package` is true.
+    pub(crate) fn parse_package(&mut self) -> Option<PackageDecl<'ast>> {
+        let lo = self.span();
+        let (attributes, tier) = if self.cursor.is_at(&TokenType::At) {
+            self.parse_attribute_list()
+        } else {
+            (&[][..], None)
+        };
+        if let Some(other) = attributes.iter().find(|a| !is_cfg_attribute(a) && a.name != "tier") {
+            self.emit(crate::error::illegal_here(
+                &format!("@{}", other.name),
+                "only `@tier`, `@cfg` and `@cfg_attr` can be written on the `package` line",
+                other.span,
+                Some("move the attribute to a declaration"),
+            ));
+        }
+        if let Some(tier) = tier {
+            self.default_tier = tier;
+            self.tier = tier;
+        }
+        if !self.cursor.eat(&TokenType::Package) {
+            self.expected(&["'package'"]);
+            return None;
+        }
+        let (path, span) = self.parse_qualified_path()?;
+        self.eat_sep();
+        Some(PackageDecl { attributes, path, span: lo.merge(&span) })
+    }
+
+    /// The index of the first token at or after `i` that is not part of an
+    /// attribute written there.
+    fn skip_attribute_lookahead(&self, mut i: usize) -> usize {
+        while matches!(self.cursor.peek_nth(i), TokenType::At) {
+            i += 2; // `@` and the name
+            if matches!(self.cursor.peek_nth(i), TokenType::LeftParen) {
+                let mut depth = 0usize;
+                loop {
+                    match self.cursor.peek_nth(i) {
+                        TokenType::LeftParen => depth += 1,
+                        TokenType::RightParen => depth -= 1,
+                        TokenType::Eof => return i,
+                        _ => {}
+                    }
+                    i += 1;
+                    if depth == 0 { break; }
+                }
+            }
+        }
+        i
+    }
+
+    /// Whether an import starts here: `summon`, `from` or `pub` before one, or
+    /// attributes (with or without a block) in front of those. Looks ahead only.
     pub(crate) fn starts_import(&self) -> bool {
         let mut i = 0;
         loop {
             match self.cursor.peek_nth(i) {
                 TokenType::Summon | TokenType::From => return true,
-                TokenType::At => {
-                    i += 2; // `@` and the name
-                    if matches!(self.cursor.peek_nth(i), TokenType::LeftParen) {
-                        let mut depth = 0usize;
-                        loop {
-                            match self.cursor.peek_nth(i) {
-                                TokenType::LeftParen => depth += 1,
-                                TokenType::RightParen => depth -= 1,
-                                TokenType::Eof => return false,
-                                _ => {}
-                            }
-                            i += 1;
-                            if depth == 0 { break; }
-                        }
-                    }
+                TokenType::Pub => {
+                    return matches!(self.cursor.peek_nth(i + 1), TokenType::Summon | TokenType::From);
                 }
+                TokenType::At => i = self.skip_attribute_lookahead(i),
                 TokenType::LeftBrace if i > 0 => i += 1,
                 _ => return false,
             }
@@ -1649,9 +1689,11 @@ impl<'ast, 'tok> Parser<'ast, 'tok> {
             return;
         }
 
+        let visibility = self.parse_visibility();
         match self.parse_import() {
             Some(mut import) => {
                 import.attributes = attrs;
+                import.visibility = visibility;
                 out.push(import);
             }
             // Skip to the next thing that can start an import or an item.
@@ -1717,7 +1759,7 @@ impl<'ast, 'tok> Parser<'ast, 'tok> {
         let span = lo.merge(&self.span());
         self.eat_sep();
         self.leave(prev);
-        Some(Import { attributes: &[], kind, span })
+        Some(Import { visibility: Visibility::Private, attributes: &[], kind, span })
     }
 
     /// The rest of an import entry after its name: the optional `as Local`.
