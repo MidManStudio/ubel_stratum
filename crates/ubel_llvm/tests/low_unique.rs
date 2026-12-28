@@ -153,32 +153,39 @@ fn the_example_runs_natively_and_leaves_no_block_behind() {
     }
 }
 
-/// A move that sema does not see (it happens while the value being stored is computed) stops the program.
+/// A move that sema does not see stops the program, so a block is never used after it was given away.
 #[test]
-fn a_block_that_was_given_away_is_never_written() {
+fn a_block_that_was_given_away_is_never_read() {
     if !have_cc() {
         return;
     }
     let scratch = Scratch::new("moved");
+    // Sema follows Rust's order, the value before the index of the place it goes to, and accepts this. The native build
+    // evaluates the index first, so `*p` is read after `eat` took the block, and only the test on the flag stops it.
+    // Once the native order is fixed this is a valid program, and this test has to change with it.
+    let late = format!("{EAT}\n@tier(low)\nfn run(xs: List<int>) int {{\n    let p = Unique.new(0)\n    xs[eat(p)] = *p\n    return 0\n}}\nfn main() void {{\n    let xs: List<int> = List.new()\n    xs.push(1)\n    println(run(xs))\n}}\n");
+    let exe = build(&scratch, "late", &late, OptLevel::O0, &[]);
+    let out = run(&exe);
+    assert_eq!(out.status.code(), Some(1), "{out:?}");
+    assert!(String::from_utf8_lossy(&out.stderr).contains("after it was moved"), "{out:?}");
+}
+
+/// Writing to, or through, a name that gave its block away does not build (S4a).
+#[test]
+fn writing_to_a_block_that_was_given_away_does_not_build() {
     let cases = [
         ("set", "    let p = Unique.new(1)\n    p.set(eat(p))\n    return 0"),
         ("deref", "    let p = Unique.new(1)\n    deref p = eat(p)\n    return 0"),
         ("compound", "    let p = Unique.new(1)\n    deref p += eat(p)\n    return 0"),
         ("field", "    let s = Unique.new(P { x = 1, y = 2 })\n    s.x = take_it(s)\n    return 0"),
     ];
-    // The move checker does not visit an assignment target, so this second move gets past sema: without the test on the
-    // flag it would free the block twice.
-    let twice = format!("{EAT}\n@tier(low)\nfn run(xs: List<int>) int {{\n    let p = Unique.new(0)\n    xs[eat(p)] = 5\n    return eat(p)\n}}\nfn main() void {{\n    let xs: List<int> = List.new()\n    xs.push(1)\n    println(run(xs))\n}}\n");
-    let exe = build(&scratch, "twice", &twice, OptLevel::O0, &[]);
-    let out = run(&exe);
-    assert_eq!(out.status.code(), Some(1), "{out:?}");
-    assert!(String::from_utf8_lossy(&out.stderr).contains("after it was moved"), "{out:?}");
     for (name, body) in cases {
         let source = format!("{POINT}\n{EAT}\n@tier(low)\nfn take_it(p: Unique<P>) int {{\n    return p.y\n}}\n@tier(low)\nfn run() int {{\n{body}\n}}\n{MAIN}");
-        let exe = build(&scratch, name, &source, OptLevel::O0, &[]);
-        let out = run(&exe);
-        assert_eq!(out.status.code(), Some(1), "{name}: {out:?}");
-        assert!(String::from_utf8_lossy(&out.stderr).contains("after it was moved"), "{name}: {out:?}");
+        let msg = match ubel_llvm::compile(&source) {
+            Ok(_) => panic!("{name}: this should not build"),
+            Err(e) => e.to_string(),
+        };
+        assert!(msg.contains("after it was already moved"), "{name}: {msg}");
     }
 }
 
