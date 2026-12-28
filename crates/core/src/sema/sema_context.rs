@@ -109,6 +109,12 @@ pub struct SemaContext {
     /// Valid top-level `@test` functions discovered by `sema::test_check`, in
     /// source declaration order.
     pub test_fns: Vec<TestFnMeta>,
+
+    /// The type of each expression node, by its address. `expr_types` is keyed by span, and the segments of a dotted
+    /// path (`h`, `h.data`) share one, so there the outer type overwrites the inner (S4a).
+    pub node_types: HashMap<usize, TypeId>,
+    /// The keys of `node_types` in the order they were first recorded.
+    pub node_order: Vec<usize>,
 }
 
 impl SemaContext {
@@ -143,6 +149,17 @@ impl SemaContext {
 
     pub fn set_expr_type(&mut self, span: Span, ty: TypeId) {
         self.expr_types.insert(span, ty);
+    }
+
+    pub fn node_type(&self, e: &crate::ast::expressions::Expr<'_>) -> Option<TypeId> {
+        self.node_types.get(&(e as *const _ as usize)).copied()
+    }
+
+    pub fn set_node_type(&mut self, e: &crate::ast::expressions::Expr<'_>, ty: TypeId) {
+        let key = e as *const _ as usize;
+        if self.node_types.insert(key, ty).is_none() {
+            self.node_order.push(key);
+        }
     }
 
     pub fn set_binding_type(&mut self, span: Span, ty: TypeId) {

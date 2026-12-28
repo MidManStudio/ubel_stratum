@@ -19,12 +19,9 @@
 //!      liveness/reaching fixed point and turns real violations into
 //!      diagnostics; see borrow_check.rs's module doc for exactly what
 //!      this pass does and doesn't catch yet)
-//!   6. move_check       → LOW-tier use-after-move checking for
-//!      `Unique<T>` locals (move_facts.rs collects move candidates over
-//!      the same cfg.rs graph, move_check.rs runs the reachability fixed
-//!      point and turns real violations into diagnostics; see
-//!      move_check.rs's module doc for exactly what "reaches" means,
-//!      including the loop-back-edge case)
+//!   6. move_paths       → LOW-tier move checking by place
+//!      (a local, or a field path under it), by Rust's rules, partial
+//!      moves included (move_paths.rs, over the same cfg.rs graph)
 //!   7. outlives_check   → Phase E2 + E4 (`docs/OUTLIVES_RULES.md`):
 //!      function-call boundary only, single declared lifetime per
 //!      callee signature — the `edge struct` construction boundary and
@@ -44,9 +41,8 @@ pub mod lifetime_check;
 pub mod type_infer;
 pub mod tier_check;
 pub mod borrow_check;
-pub mod move_check;
+pub mod move_paths;
 pub mod copy_check;
-pub mod move_struct;
 pub mod outlives_check;
 pub mod test_check;
 
@@ -54,7 +50,6 @@ pub mod test_check;
 mod tests;
 mod cfg;
 mod facts;
-mod move_facts;
 
 pub use symbol_table::{DefId, DefKind, Def, SymbolTable, ResolutionMap, Scope, ScopeStack};
 pub use sema_context::SemaContext;
@@ -111,12 +106,18 @@ pub fn analyse<'ast>(
     }
 
     // ── Pass 6: LOW-tier move checking ────────────────────────────
-    for violation in move_check::check_program_typed(program, &ctx) {
-        let (place, moved_span, used_span) = (violation.place, violation.moved_span, violation.used_span);
-        errors.add_move_error(if violation.is_struct {
-            MoveError::StructUseAfterMove { place, moved_span, used_span }
-        } else {
-            MoveError::UseAfterMove { place, moved_span, used_span }
+    for violation in move_paths::check_program(program, &ctx) {
+        errors.add_move_error(match violation {
+            move_paths::Violation::Moved { place, moved_span, used_span, is_struct: true } => {
+                MoveError::StructUseAfterMove { place, moved_span, used_span }
+            }
+            move_paths::Violation::Moved { place, moved_span, used_span, .. } => {
+                MoveError::UseAfterMove { place, moved_span, used_span }
+            }
+            move_paths::Violation::PartlyMoved { place, part, moved_span, used_span } => {
+                MoveError::PartlyMoved { place, part, moved_span, used_span }
+            }
+            move_paths::Violation::NotOwned { place, element, span } => MoveError::NotOwned { place, element, span },
         });
     }
 

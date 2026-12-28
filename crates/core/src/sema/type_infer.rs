@@ -5257,6 +5257,7 @@ impl<'a> InferCtx<'a> {
     fn infer_expr<'ast>(&mut self, expr: &Expr<'ast>) -> TypeId {
         let ty = self.infer_expr_inner(expr);
         self.ctx.set_expr_type(expr.span, ty);
+        self.ctx.set_node_type(expr, ty);
         self.note_task_creation(expr, ty);
         ty
     }
@@ -6315,16 +6316,9 @@ impl<'a> InferCtx<'a> {
                 // A receiver that already failed to type has been reported;
                 // the table has no entry to read for it.
                 if receiver_ty == TypeId::ERROR { return TypeId::ERROR; }
-                // A field is reached through `Unique`, `Shared` and `SyncShared` as a method is (AS4c).
-                let mut receiver_ty = receiver_ty;
-                loop {
-                    match self.ctx.types.get(receiver_ty).clone() {
-                        SemaType::Unique(t) | SemaType::Shared(t) | SemaType::SyncShared(t) => receiver_ty = self.apply(t),
-                        // A lock guard (AS5b) is looked through to what it holds.
-                        SemaType::Sync { kind, args } if kind.is_guard() => receiver_ty = self.apply(args[0]),
-                        _ => break,
-                    }
-                }
+                // A field is reached through `&`, `Unique`, `Shared`, `SyncShared` and a lock guard, as a method is
+                // (AS4c, S4a).
+                let receiver_ty = self.peel_wrappers(receiver_ty);
                 if let SemaType::Named { def, args } = self.ctx.types.get(receiver_ty).clone() {
                     if let Some(fields) = self.struct_fields.get(&def).cloned() {
                         if let Some((_, raw_ty)) = fields.iter().find(|(n, _)| n == field) {
@@ -6934,6 +6928,13 @@ impl<'a> InferCtx<'a> {
             let z = self.zonk(ty, 0);
             if z != ty {
                 self.ctx.expr_types.insert(span, z);
+            }
+        }
+        for key in self.ctx.node_order.clone() {
+            let Some(&ty) = self.ctx.node_types.get(&key) else { continue };
+            let z = self.zonk(ty, 0);
+            if z != ty {
+                self.ctx.node_types.insert(key, z);
             }
         }
     }

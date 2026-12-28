@@ -128,7 +128,7 @@ use crate::sema::facts::{self, Facts, LoanId, Place, Point};
 
 /// One real outlives-boundary violation, ready to become a
 /// `LifetimeError`. Mirrors `borrow_check::Violation` /
-/// `move_check::Violation`'s "pure data, caller decides how to report
+/// `move_paths::Violation`'s "pure data, caller decides how to report
 /// it" shape — keeps this trivially unit-testable without standing up
 /// `ErrorManager`.
 #[derive(Debug, Clone)]

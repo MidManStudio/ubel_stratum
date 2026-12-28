@@ -16,7 +16,7 @@
 //!
 //! Purely a walk over the declarations: the check needs no inferred types, only the program's own struct and enum
 //! names. One violation per bad field. Reported as `MOVE-002` by `sema::analyse`, one layer up, the same split
-//! `move_check::Violation` has to `MOVE-001`.
+//! `move_paths::Violation` has to `MOVE-001`.
 //!
 //! Known gaps, in the same spirit as the rest of the move checker: only top-level structs are looked at, `@copy` on
 //! anything but a struct is ignored like any other attribute, and a type alias is not followed.

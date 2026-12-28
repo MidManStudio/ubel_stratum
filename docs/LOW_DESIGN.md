@@ -1,6 +1,6 @@
 # The LOW ownership model (D32)
 
-Status: **DECIDED by the owner on 2026-12-15 (chat 16), all of it provisional.** Slices S1, S2, S3a, S3b1 and S3b2 are built; S4 to S6 are not.
+Status: **DECIDED by the owner on 2026-12-15 (chat 16), all of it provisional.** Slices S1, S2, S3a, S3b1, S3b2 and S4a are built; S4b, S4c, S5 and S6 are not.
 This page is the design of roadmap item B3 (docs/LLVM_ROADMAP.md): how LOW makes, holds and frees values. It follows
 the owner's choices, one question at a time, and lists the small decisions made along the way so they can be
 overruled. Where this page and an older note disagree, this page is newer.
@@ -106,7 +106,9 @@ would need to be looked at again (the same assumption D31 makes; slice 5 of the 
 | S3a | The move checker finds every `Unique<T>` by its inferred type (a by-value parameter, a call result), and a field read or an index is not a move | **shared core** (sema `move_struct`, `move_facts`). **Built.** |
 | S3b1 | `*p`, `deref p = v`, `p.get()`, `p.take()` and `p.set(v)` on a `Unique<T>`: typed by sema, run by the interpreter, known to the move checker | **shared core** (sema `type_infer` and `move_facts`, interpreter). **Built.** |
 | S3b2 | `Unique.new`, malloc and automatic drop at scope end (a one-byte drop flag per owner) for a pure-data `T`, and the five operations above, natively | emitter. **Built.** |
-| S4 | Drop code for a struct that holds a `Unique` (recursive drop; a long chain can overflow the stack as in Rust) | emitter |
+| S4a | Moves by place: partial moves as in Rust; nothing moves out of a reference or an element | sema. **Built.** |
+| S4b | Drop code and partial moves for a struct that holds a `Unique`. The last such field is dropped in a loop, so a long chain cannot overflow the stack | emitter |
+| S4c | Optional `Unique` fields (lists, trees), `take()` leaving `null`, `&Unique<T>` where `&T` is expected | sema, interpreter, emitter |
 | S5 | Scanned blocks for a `T` that holds GC references: an intrusive registry (the global-root array is append-only and has no remove) | runtime, emitter |
 | S6 | The LOW binary-trees benchmark (manual track). Needs optionals as struct fields in the emitter, a known limit | emitter |
 
@@ -171,7 +173,7 @@ Small decisions, for the owner to overrule: S3b is split in two; as a statement 
 
 A `Unique<T>` is one block from `ubel_unique_new` (`malloc`; running out of memory stops the program), holding a number, a `bool` or a struct whose fields are numbers and `bool` (a `Unique<u8>` is one byte). Its owner is a local (`let`, `:=`) or a parameter of a LOW function, and has a one-byte drop flag. The block is freed, newest owner first, at the end of the block that declared the owner, at `return`, at `break` and `continue` (also through `or return`, `or break` and `or continue`) and at the end of the function. A move (`let q = p`, an argument, `return p`, `p.take()`) clears the flag, `p = q` frees the old block first, and a `Unique` that nothing binds is freed at once. `*p` and `p.get()` give a number, or a copy of a `@copy` struct; for any other struct use `p.take()`, which copies it into a slot of the frame and frees the block. `p.x`, `p.x = v`, `deref p = v` and `p.set(v)` reach into the block.
 
-A safety net that sema cannot give: every use of a `Unique` (a read of the block or a move) tests its flag and stops with "a Unique was used after it was moved" when sema missed a move. Examples: `p.set(eat(p))`, and `s.x = take_it(s)`, where the right side gives the block away after the place to write was taken (without the test that is a silent write into freed memory). The move checker does not visit an assignment target at all, so a move there (`xs[eat(p)] = 1`) passes sema and a later move would free the block twice: the test stops that too. That gap belongs to the shared move checker and is still open there. The interpreter keeps the value and carries on, so the two differ only on programs that are wrong. LLVM removes the test where the flag is provably set.
+A safety net that sema cannot give: every use of a `Unique` (a read of the block or a move) tests its flag and stops with "a Unique was used after it was moved" when sema missed a move. Since S4a sema refuses the shapes that first needed it (`p.set(eat(p))`, `s.x = take_it(s)`, `xs[eat(p)] = 1`); the shape that still reaches it is described under S4a. The interpreter keeps the value and carries on, so the two differ only on programs that are wrong. LLVM removes the test where the flag is provably set.
 
 Refused natively, each with a message: a `Unique` in a struct field or an enum payload; in a closure (captured, a parameter, or given back); in a function type; moved inside an `if`, `match` or `unsafe` that gives a value (a statement `if` is fine); borrowed as `&Unique<T>`; printed; held outside LOW; and a `T` that holds a reference, a string, a list or another `Unique` (S4 and S5).
 
@@ -179,12 +181,22 @@ Refused natively, each with a message: a `Unique` in a struct field or an enum p
 
 Small decisions, for the owner to overrule: the run-time test above comes on top of the refusals the owner chose; a failed `malloc` stops the program; there is still no `drop(p)`; `p.take()` of a struct copies it out and frees the block (it does not hand the block over).
 
+### S4a (built, chat 19): moves by place
+
+Owner, 2026-12-26, provisional: moving a `Unique` out of a struct field is a partial move as in Rust (over refusing it, my recommendation); `take()` on an optional `Unique` field will leave `null` (S4c).
+
+`sema/move_paths.rs` replaces `move_check.rs`, `move_facts.rs` and `move_struct.rs` and works on places (`h`, `h.data`), by Rust's rules; its module doc and `crates/rd_parser/tests/move_paths.rs` say what is an error. Sema now types a field read through `&`, and keeps a type per expression node, because the segments of a dotted path share one span.
+
+Small decisions, for the owner to overrule: the prelude's `Hasher` never moves (`Hash.hash` takes it by value and the caller still calls `finish`; Rust would take `&mut Hasher`); `match` moves its subject only if an arm binds a name; a destructuring `let` still moves the whole value.
+
+Known gaps: closure bodies, and `if`, `match` and blocks used as values, are not descended; a deferred expression is checked where `defer` is written; names are not scoped. There is no `&Unique<T>` to `&T` coercion, so a list cannot be walked with `&n.next` (it passed before only because the field was untyped); S4c needs it. The native build evaluates an assignment's index before its value, the interpreter and Rust the value first, so `xs[eat(p)] = *p` passes sema and stops natively on the flag.
+
 ## 5. Open questions
 
 * (Answered by the owner for S2: a `@copy` struct is copied at the boundary and any other struct is aliased, the caller's later use unchecked. Built in S2c and S2d.)
 * Nested value structs in LOW (an inline layout, or a second slot with a deep copy): needed to lift the second refusal.
 * A LOW list and a LOW string type (a byte buffer owned by a `Unique`): where `s.to_cstr()` of FFI slice 2b-2 would land.
-* How a LOW function reaches a struct field that is a `Unique` when only `&` is passed.
+* (Answered by S4a: reading and borrowing such a field through `&` works, moving it out is `MOVE-003`. Still open for S4c: passing `&h.data` where a `&T` is expected.)
 
 ## 6. Not verified
 

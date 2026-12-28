@@ -1,7 +1,7 @@
 // src/error_management/errors/move_check/mod.rs
 //! Errors produced by the move/ownership fixed point (see
-//! `crates/core/src/sema/move_check.rs`) — the reachability combination
-//! of `move_facts.rs`'s move-candidate facts into real diagnostics.
+//! `crates/core/src/sema/move_paths.rs`) — the reachability combination
+//! of its reads, moves and writes of places into real diagnostics.
 //! New family, not a split-out of an existing one, same call `borrow`
 //! made for the loan half (see that family's own module doc) — moving
 //! and aliasing are genuinely different questions about a value even
@@ -19,7 +19,7 @@ pub enum MoveError {
     /// uses for loans: a value that *might* already be moved on some
     /// path is rejected unconditionally, matching real move semantics —
     /// not just when it's moved on literally every path. See
-    /// `move_check.rs`'s module doc for exactly how "reaches" is
+    /// `move_paths.rs` for how this is
     /// computed, including the loop-back-edge case where a value moved
     /// on one iteration is used again on the next.
     UseAfterMove {
@@ -46,6 +46,19 @@ pub enum MoveError {
         moved_span: Span,
         used_span:  Span,
     },
+    /// `place` was used as a whole after `part`, somewhere under it, was moved out (S4a). Same MOVE-001.
+    PartlyMoved {
+        place:      String,
+        part:       String,
+        moved_span: Span,
+        used_span:  Span,
+    },
+    /// A move-only value was taken by value through a reference, or out of an element (S4a).
+    NotOwned {
+        place:   String,
+        element: bool,
+        span:    Span,
+    },
 }
 
 impl MoveError {
@@ -53,6 +66,8 @@ impl MoveError {
         match self {
             MoveError::UseAfterMove { used_span, .. } => *used_span,
             MoveError::CopyFieldNotCopy { field_span, .. } => *field_span,
+            MoveError::PartlyMoved { used_span, .. } => *used_span,
+            MoveError::NotOwned { span, .. } => *span,
             MoveError::StructUseAfterMove { used_span, .. } => *used_span,
         }
     }
@@ -63,6 +78,10 @@ impl MoveError {
                 format!("use of `{}` after it was already moved", place),
             MoveError::CopyFieldNotCopy { struct_name, field, reason, .. } =>
                 format!("`@copy` struct `{}` has field `{}` that is not Copy: {}", struct_name, field, reason),
+            MoveError::PartlyMoved { place, part, .. } =>
+                format!("use of `{}` after `{}` was moved out of it", place, part),
+            MoveError::NotOwned { place, element, .. } =>
+                format!("cannot move `{}` out of {}", place, if *element { "an element" } else { "a reference" }),
             MoveError::StructUseAfterMove { place, .. } =>
                 format!("use of `{}` after it was already moved", place),
         }
@@ -84,6 +103,14 @@ impl MoveError {
                      moves instead of copying) or change the field's type",
                     struct_name
                 )),
+            MoveError::PartlyMoved { place, part, .. } =>
+                Some(format!(
+                    "the other fields of `{}` can still be used on their own. Assign a new value to `{}` before using \
+                     `{}` as a whole, or borrow `{}` instead of moving it",
+                    place, part, place, part
+                )),
+            MoveError::NotOwned { place, .. } =>
+                Some(format!("`{}` is move-only and belongs to someone else here. Borrow it instead (`&{}`)", place, place)),
             MoveError::StructUseAfterMove { place, .. } =>
                 Some(format!(
                     "`{}` is a struct value, and a struct moves instead of copying unless it is marked `@copy`. Borrow it \
@@ -110,6 +137,8 @@ impl crate::error_management::render::Diagnosable for MoveError {
         match self {
             MoveError::UseAfterMove { .. } => "MOVE-001",
             MoveError::CopyFieldNotCopy { .. } => "MOVE-002",
+            MoveError::PartlyMoved { .. } => "MOVE-001",
+            MoveError::NotOwned { .. } => "MOVE-003",
             MoveError::StructUseAfterMove { .. } => "MOVE-001",
         }
     }
@@ -122,6 +151,9 @@ impl crate::error_management::render::Diagnosable for MoveError {
             MoveError::UseAfterMove { moved_span, .. } =>
                 vec![(*moved_span, "value moved here".to_string())],
             MoveError::CopyFieldNotCopy { .. } => Vec::new(),
+            MoveError::PartlyMoved { moved_span, part, .. } =>
+                vec![(*moved_span, format!("`{}` moved here", part))],
+            MoveError::NotOwned { .. } => Vec::new(),
             MoveError::StructUseAfterMove { moved_span, .. } =>
                 vec![(*moved_span, "value moved here".to_string())],
         }

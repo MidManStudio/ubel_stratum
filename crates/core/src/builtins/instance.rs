@@ -58,14 +58,13 @@ pub fn method_names(kind: ReceiverKind) -> &'static [&'static str] {
 }
 
 /// Is `name` a known builtin instance method, on any receiver kind at
-/// all (not narrowed to one)? Consulted by `sema/move_facts.rs`, which
-/// works purely syntactically and has no type information to know which
-/// kind a given call site's receiver actually is: every builtin
+/// all (not narrowed to one)? Consulted by `sema/move_paths.rs`, which
+/// asks by name, not by the receiver's type: every builtin
 /// instance method takes its receiver by reference in spirit (`&self`/
 /// `&mut self`, never a consuming `self`/`mut self` the way a user-
 /// declared method's own self-kind might), so a call to one is never a
 /// move of its receiver, unlike a user-declared method call, which this
-/// deliberately does not attempt to resolve yet (see move_facts.rs's
+/// deliberately does not attempt to resolve yet (see move_paths.rs's
 /// own module doc for the full scope note). A name collision with an
 /// unrelated user-declared method of the same name (someone's own
 /// struct with a consuming `push(self, ...)`, say) is a known, narrow,

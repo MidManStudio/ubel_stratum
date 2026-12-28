@@ -182,9 +182,9 @@ fn a_name_that_also_names_something_else_in_the_function_is_left_alone() {
 }
 
 #[test]
-fn a_name_that_is_a_unique_and_a_struct_is_left_alone() {
+fn a_name_reused_for_a_struct_is_judged_by_the_type_it_has_then() {
     let body = "@tier(low)\nfn run(p: Unique<P>) int {\n    eat(p)\n    let p = P { x = 1, y = 2 }\n    let a = p\n    let b = p\n    return 0\n}\n";
-    assert_eq!(codes(&with_p(body)), NONE);
+    assert_eq!(codes(&with_p(body)), vec!["MOVE-001"]);
 }
 
 #[test]

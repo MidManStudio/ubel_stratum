@@ -11,7 +11,7 @@
 //!
 //! **Loans only — no move tracking.** Move/ownership checking
 //! (`Unique<T>` semantics) is real, separate work — now real and landed
-//! as its own module, `sema/move_facts.rs`, not folded into this one
+//! as its own module, `sema/move_paths.rs`, not folded into this one
 //! (a genuinely different question: "was this consumed" vs. this
 //! module's "is a live reference still watching this"). `Unique<T>`/
 //! `Shared<T>`/`SyncShared<T>` have real type-level wiring, real
@@ -375,7 +375,7 @@ fn stmt_bare_borrow_target<'ast>(stmt: &'ast Stmt<'ast>) -> Option<Place<'ast>> 
 /// `collect`'s own outer loop over every block — this only needs the
 /// expressions living directly ON the statement itself.
 ///
-/// `pub(crate)`, not private: `sema::move_facts` reuses this unchanged
+/// `pub(crate)`, not private: `sema::move_paths` reuses this unchanged
 /// for the exact same reason — same statement-to-expression mapping,
 /// same scope boundary, no reason to duplicate it a second time.
 pub(crate) fn for_each_top_expr<'ast>(stmt: &'ast Stmt<'ast>, f: &mut impl FnMut(&'ast Expr<'ast>)) {
