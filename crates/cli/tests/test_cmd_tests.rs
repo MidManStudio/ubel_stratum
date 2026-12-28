@@ -18,21 +18,19 @@ fn ubel() -> Command {
 }
 
 #[test]
-fn test_runs_all_std_test_assertions_and_passes() {
+fn test_runs_all_assert_namespace_assertions_and_passes() {
     let src = r#"
-from std.test summon [assert_eq, assert_ne, assert_true, assert_false, assert_null, assert_not_null, assert_almost_eq, assert_contains]
-
 @test
 fn assertions_work() void {
-    assert_eq(2 + 2, 4)
-    assert_ne(2 + 2, 5)
-    assert_true(true)
-    assert_false(false)
-    assert_null(null)
-    assert_not_null(42)
-    assert_almost_eq(0.1 + 0.2, 0.3, 0.000001)
-    assert_contains("ubel stratum", "stratum")
-    assert_contains([1, 2, 3], 2)
+    assert.eq(2 + 2, 4)
+    assert.ne(2 + 2, 5)
+    assert.true(true)
+    assert.false(false)
+    assert.null(null)
+    assert.not_null(42)
+    assert.almost_eq(0.1 + 0.2, 0.3, 0.000001)
+    assert.contains("ubel stratum", "stratum")
+    assert.contains([1, 2, 3], 2)
 }
 "#;
     let f = ubl(src);
@@ -59,7 +57,7 @@ fn expected_boom() void {
 
 @test(should_panic)
 fn missed_boom() void {
-    assert_true(true)
+    assert.true(true)
 }
 "#;
     let f = ubl(src);
@@ -82,14 +80,14 @@ static COUNTER: int = 0
 @test
 fn first_bumps_counter() void {
     COUNTER += 1
-    assert_eq(COUNTER, 1)
+    assert.eq(COUNTER, 1)
 }
 
 @test
 fn second_sees_fresh_counter() void {
-    assert_eq(COUNTER, 0)
+    assert.eq(COUNTER, 0)
     COUNTER += 1
-    assert_eq(COUNTER, 1)
+    assert.eq(COUNTER, 1)
 }
 "#;
     let f = ubl(src);
@@ -109,7 +107,7 @@ fn main() void {
 
 @test
 fn passes_without_main() void {
-    assert_eq(1, 1)
+    assert.eq(1, 1)
 }
 "#;
     let f = ubl(src);
@@ -137,7 +135,7 @@ async fn compute() int {
 @test
 async fn async_test_passes() void {
     let value = await compute()
-    assert_eq(value, 42)
+    assert.eq(value, 42)
 }
 "#;
     let f = ubl(src);
@@ -153,17 +151,17 @@ fn test_filter_exact_list_and_json_work() {
     let src = r#"
 @test
 fn alpha() void {
-    assert_true(true)
+    assert.true(true)
 }
 
 @test
 fn alpha_two() void {
-    assert_true(true)
+    assert.true(true)
 }
 
 @test(ignore)
 fn beta() void {
-    assert_true(true)
+    assert.true(true)
 }
 "#;
     let f = ubl(src);
@@ -243,8 +241,8 @@ fn test_reports_test_diagnostic_codes_and_usage_errors() {
 
 #[test]
 fn test_discovers_across_multiple_explicit_files() {
-    let a = ubl("@test\nfn from_a() void { assert_eq(1, 1) }\n");
-    let b = ubl("@test\nfn from_b() void { assert_eq(2, 2) }\n");
+    let a = ubl("@test\nfn from_a() void { assert.eq(1, 1) }\n");
+    let b = ubl("@test\nfn from_b() void { assert.eq(2, 2) }\n");
     ubel()
         .arg("test").arg(a.path()).arg(b.path())
         .assert()

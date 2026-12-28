@@ -103,6 +103,7 @@ pub const BUILTIN_NAMESPACES: &[&str] = &[
     "Unique", "Shared", "SyncShared", "Task", "Atomic", "Mutex", "RwLock", "AsyncMutex",
     "Channel", "Condvar", "Semaphore", "Barrier",
     "Duration", "Instant",
+    "assert",
 ];
 
 pub fn is_builtin_namespace(name: &str) -> bool {
@@ -136,6 +137,21 @@ static INLINE_LIST_NAMESPACE: &[(&str, BuiltinFn)] = &[("new", constructors::inl
 // in `eval_call_with_receiver` the way `Pool.new()` is.
 static UNIQUE_NAMESPACE:      &[(&str, BuiltinFn)] = &[("new", constructors::unique_new)];
 static SHARED_NAMESPACE:      &[(&str, BuiltinFn)] = &[("new", constructors::shared_new)];
+
+// Test assertion namespace (`assert.eq`, `assert.ne`, ...). Bare `assert(cond)`
+// stays in `GLOBAL_BUILTINS` under `std.debug`; `assert.eq`, `assert.ne`, and
+// `assert.contains` are intercepted in `eval_call_with_receiver` so user
+// `PartialEq` and `Display` impls run.
+static ASSERT_NAMESPACE: &[(&str, BuiltinFn)] = &[
+    ("eq",        global::testing::assert_eq),
+    ("ne",        global::testing::assert_ne),
+    ("true",      global::testing::assert_true),
+    ("false",     global::testing::assert_false),
+    ("null",      global::testing::assert_null),
+    ("not_null",  global::testing::assert_not_null),
+    ("almost_eq", global::testing::assert_almost_eq),
+    ("contains",  global::testing::assert_contains),
+];
 // `SyncShared.new/load/store/update` are not here: like `Pool.new()` and `Task.spawn` they need the
 // interpreter (AS4c), and are special-cased in `eval_call_with_receiver`.
 
@@ -149,6 +165,7 @@ pub fn resolve_namespace_member(namespace: &str, method: &str) -> Option<Builtin
         "InlineList" => INLINE_LIST_NAMESPACE,
         "Unique"      => UNIQUE_NAMESPACE,
         "Shared"      => SHARED_NAMESPACE,
+        "assert"      => ASSERT_NAMESPACE,
         _ => return None,
     };
     table.iter().find(|(n, _)| *n == method).map(|(_, f)| *f)
@@ -178,6 +195,7 @@ pub fn namespace_member_names(namespace: &str) -> &'static [&'static str] {
         "Duration"    => &["secs", "millis", "micros", "nanos", "zero"],
         "Instant"     => &["now"],
         "Task"        => &["spawn", "scope", "cancelled"],
+        "assert"      => &["eq", "ne", "true", "false", "null", "not_null", "almost_eq", "contains"],
         _ => &[],
     }
     }

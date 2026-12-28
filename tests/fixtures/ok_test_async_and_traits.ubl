@@ -24,20 +24,20 @@ async fn double_value(n: int) int {
 fn struct_eq_and_display() void {
     let a = Tag { id = 7 }
     let b = Tag { id = 7 }
-    assert_eq(a, b)
-    assert_ne(a, Tag { id = 8 })
-    assert_contains(a.to_string(), "7")
+    assert.eq(a, b)
+    assert.ne(a, Tag { id = 8 })
+    assert.contains(a.to_string(), "7")
 }
 
 @test
 fn static_starts_fresh() void {
-    assert_eq(COUNTER, 0)
+    assert.eq(COUNTER, 0)
     COUNTER += 1
-    assert_eq(COUNTER, 1)
+    assert.eq(COUNTER, 1)
 }
 
 @test
 async fn async_doubles() void {
     let out = await double_value(21)
-    assert_eq(out, 42)
+    assert.eq(out, 42)
 }

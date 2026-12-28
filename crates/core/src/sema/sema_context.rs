@@ -39,17 +39,6 @@ pub struct TestFnMeta {
     pub should_panic: bool,
 }
 
-/// Metadata recorded for each valid top-level `@test` function by `sema::test_check`.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct TestFnMeta {
-    pub name:         String,
-    pub span:         Span,
-    pub attr_span:    Span,
-    pub is_async:     bool,
-    pub ignore:       bool,
-    pub should_panic: bool,
-}
-
 /// The complete output of semantic analysis for one compilation unit.
 ///
 /// Pass this alongside `Program<'ast>` to any downstream consumer.

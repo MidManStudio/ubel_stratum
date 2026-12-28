@@ -5,5 +5,5 @@
 @test
 @test
 fn duplicate_test_attr() void {
-    assert_true(true)
+    assert.true(true)
 }

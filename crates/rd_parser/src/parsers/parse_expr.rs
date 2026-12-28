@@ -333,7 +333,8 @@ fn parse_ident_expr<'ast, 'tok>(
             TokenType::Ident(s) => Some(s.clone()),
             TokenType::KwList | TokenType::KwDictionary | TokenType::KwSet
             | TokenType::KwQueue | TokenType::KwStack | TokenType::KwInlineList
-            | TokenType::Where => Some(p.cursor.peek().to_string()),
+            | TokenType::Where | TokenType::True | TokenType::False
+            | TokenType::Null => Some(p.cursor.peek().to_string()),
             _ => None,
         };
         if let Some(seg) = seg_name {
@@ -1009,10 +1010,17 @@ fn parse_dot<'ast, 'tok>(p: &mut Parser<'ast, 'tok>, target: &'ast Expr<'ast>, _
 /// the prefix dotted-path builder above.
 fn parse_field_name<'ast, 'tok>(p: &mut Parser<'ast, 'tok>) -> Option<(&'ast str, LSpan)> {
     if let Some(id) = p.eat_ident() { return Some(id); }
-    if matches!(p.cursor.peek(), TokenType::Where) {
+    let kw_field = match p.cursor.peek() {
+        TokenType::Where => Some("where"),
+        TokenType::True  => Some("true"),
+        TokenType::False => Some("false"),
+        TokenType::Null  => Some("null"),
+        _                => None,
+    };
+    if let Some(name) = kw_field {
         let span = p.cursor.current_span();
         p.cursor.advance();
-        return Some((p.intern("where"), span));
+        return Some((p.intern(name), span));
     }
     p.expected(&["identifier after '.'"]);
     None

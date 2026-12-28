@@ -876,30 +876,10 @@ impl<'ast> Interpreter<'ast> {
             Expr(&'a Expr<'a>),
         }
 
-        enum AssertBuiltin {
-            None,
-            Eq,
-            Ne,
-            Contains,
-        }
-
-        enum AssertBuiltin {
-            None,
-            Eq,
-            Ne,
-            Contains,
-        }
-
         let display_builtin = matches!(
             self.functions[id].name.as_deref(),
             Some("println" | "print" | "log" | "to_string" | "assert" | "panic")
         );
-        let assert_builtin = match self.functions[id].name.as_deref() {
-            Some("assert_eq")       => AssertBuiltin::Eq,
-            Some("assert_ne")       => AssertBuiltin::Ne,
-            Some("assert_contains") => AssertBuiltin::Contains,
-            _                       => AssertBuiltin::None,
-        };
         let (body, param_names, closure, tier) = {
             let def = &self.functions[id];
             let body = match &def.body {
@@ -913,22 +893,13 @@ impl<'ast> Interpreter<'ast> {
         // Phase 2: run the body — may mutate self freely.
         match body {
             BodyData::Builtin(f) => {
-                // Assertion builtins compare raw values (honoring user `PartialEq`)
-                // and only format through user `Display` when reporting a failure.
-                match assert_builtin {
-                    AssertBuiltin::Eq       => self.eval_assert_eq(args, false),
-                    AssertBuiltin::Ne       => self.eval_assert_eq(args, true),
-                    AssertBuiltin::Contains => self.eval_assert_contains(args),
-                    AssertBuiltin::None => {
-                        // A value with a user-written `Display` is turned into its text
-                        // before the output builtins see it (traits slice S5a).
-                        if self.has_user_display && display_builtin {
-                            let shown = self.display_args(args)?;
-                            f(&shown)
-                        } else {
-                            f(args)
-                        }
-                    }
+                // A value with a user-written `Display` is turned into its text
+                // before the output builtins see it (traits slice S5a).
+                if self.has_user_display && display_builtin {
+                    let shown = self.display_args(args)?;
+                    f(&shown)
+                } else {
+                    f(args)
                 }
             }
 
@@ -1073,8 +1044,8 @@ impl<'ast> Interpreter<'ast> {
             || (self.builtin_prelude_impls && v.impl_key().is_some())
     }
 
-    fn eval_assert_eq(&mut self, args: &[Value], negated: bool) -> EvalResult {
-        let name = if negated { "assert_ne" } else { "assert_eq" };
+    pub(super) fn eval_assert_eq(&mut self, args: &[Value], negated: bool) -> EvalResult {
+        let name = if negated { "assert.ne" } else { "assert.eq" };
         if args.len() < 2 {
             return Err(Signal::Panic(format!("{name}() needs at least 2 arguments")));
         }
@@ -1096,9 +1067,9 @@ impl<'ast> Interpreter<'ast> {
         )))
     }
 
-    fn eval_assert_contains(&mut self, args: &[Value]) -> EvalResult {
+    pub(super) fn eval_assert_contains(&mut self, args: &[Value]) -> EvalResult {
         if args.len() < 2 {
-            return Err(Signal::Panic("assert_contains() needs at least 2 arguments".into()));
+            return Err(Signal::Panic("assert.contains() needs at least 2 arguments".into()));
         }
         let haystack = &args[0];
         let needle = &args[1];
@@ -1108,7 +1079,7 @@ impl<'ast> Interpreter<'ast> {
                 Value::Char(ch) => s.contains(*ch),
                 other => {
                     return Err(Signal::Panic(format!(
-                        "assert_contains() on string expects string or char needle, got {}",
+                        "assert.contains() on string expects string or char needle, got {}",
                         other.type_name()
                     )));
                 }
@@ -1170,125 +1141,7 @@ impl<'ast> Interpreter<'ast> {
             }
             other => {
                 return Err(Signal::Panic(format!(
-                    "assert_contains() not supported on {}",
-                    other.type_name()
-                )));
-            }
-        };
-        if found {
-            return Ok(Value::Void);
-        }
-        let h_text = self.display_value(haystack)?.to_string();
-        let n_text = self.display_value(needle)?.to_string();
-        let msg = match args.get(2) {
-            Some(m) => Some(self.display_value(m)?),
-            None    => None,
-        };
-        Err(Signal::Panic(crate::builtins::global::testing::format_contains_failure(
-            msg.as_ref(),
-            &h_text,
-            &n_text,
-        )))
-    }
-
-    fn eval_assert_eq(&mut self, args: &[Value], negated: bool) -> EvalResult {
-        let name = if negated { "assert_ne" } else { "assert_eq" };
-        if args.len() < 2 {
-            return Err(Signal::Panic(format!("{name}() needs at least 2 arguments")));
-        }
-        let equal = self.values_equal(&args[0], &args[1])?;
-        if equal != negated {
-            return Ok(Value::Void);
-        }
-        let left = self.display_value(&args[0])?.to_string();
-        let right = self.display_value(&args[1])?.to_string();
-        let msg = match args.get(2) {
-            Some(m) => Some(self.display_value(m)?),
-            None    => None,
-        };
-        Err(Signal::Panic(crate::builtins::global::testing::format_eq_failure(
-            msg.as_ref(),
-            &left,
-            &right,
-            negated,
-        )))
-    }
-
-    fn eval_assert_contains(&mut self, args: &[Value]) -> EvalResult {
-        if args.len() < 2 {
-            return Err(Signal::Panic("assert_contains() needs at least 2 arguments".into()));
-        }
-        let haystack = &args[0];
-        let needle = &args[1];
-        let found = match haystack {
-            Value::Str(s) => match needle {
-                Value::Str(sub) => s.contains(sub.as_str()),
-                Value::Char(ch) => s.contains(*ch),
-                other => {
-                    return Err(Signal::Panic(format!(
-                        "assert_contains() on string expects string or char needle, got {}",
-                        other.type_name()
-                    )));
-                }
-            },
-            Value::List(list) => {
-                let items: Vec<Value> = list.borrow().clone();
-                let mut ok = false;
-                for item in &items {
-                    if self.values_equal(item, needle)? {
-                        ok = true;
-                        break;
-                    }
-                }
-                ok
-            }
-            Value::InlineList(list) => {
-                let items: Vec<Value> = list.borrow().items.clone();
-                let mut ok = false;
-                for item in &items {
-                    if self.values_equal(item, needle)? {
-                        ok = true;
-                        break;
-                    }
-                }
-                ok
-            }
-            Value::Queue(queue) => {
-                let items: Vec<Value> = queue.borrow().iter().cloned().collect();
-                let mut ok = false;
-                for item in &items {
-                    if self.values_equal(item, needle)? {
-                        ok = true;
-                        break;
-                    }
-                }
-                ok
-            }
-            Value::Stack(stack) => {
-                let items: Vec<Value> = stack.borrow().clone();
-                let mut ok = false;
-                for item in &items {
-                    if self.values_equal(item, needle)? {
-                        ok = true;
-                        break;
-                    }
-                }
-                ok
-            }
-            Value::Dict(dict) => {
-                let keys: Vec<Value> = dict.borrow().iter().map(|(k, _)| k.clone()).collect();
-                let mut ok = false;
-                for key in &keys {
-                    if self.values_equal(key, needle)? {
-                        ok = true;
-                        break;
-                    }
-                }
-                ok
-            }
-            other => {
-                return Err(Signal::Panic(format!(
-                    "assert_contains() not supported on {}",
+                    "assert.contains() not supported on {}",
                     other.type_name()
                 )));
             }

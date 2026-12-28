@@ -1,17 +1,17 @@
 // crates/core/src/builtins/global/testing.rs
-//! Global test assertion builtins (`std.test.*`).
+//! Test assertion namespace members (`assert.*`).
 //!
-//! `assert_eq`, `assert_ne`, `assert_almost_eq`, and `assert_contains` are
-//! registered in `GLOBAL_BUILTINS` here so name resolution, `std_modules`,
-//! and builtin registration all stay in sync. For `assert_eq`, `assert_ne`,
-//! and `assert_contains`, `Interpreter::run_function` upgrades the dispatch to
-//! invoke user-defined `PartialEq` (`values_equal`) and format failing values
-//! through user `Display` (`display_value`), falling back to `Value::to_string`.
+//! Registered under the `assert` builtin namespace in `builtins/mod.rs`
+//! (while bare `assert(cond, msg?)` stays in `GLOBAL_BUILTINS` / `std.debug`).
+//! For `assert.eq`, `assert.ne`, and `assert.contains`, `eval_call_with_receiver`
+//! upgrades dispatch to invoke user-defined `PartialEq` (`values_equal`) and
+//! format failing values through user `Display` (`display_value`), falling back
+//! to `Value::to_string`.
 
 use crate::interpreter::value::{EvalResult, Signal, Value};
 
 pub fn assert_eq(args: &[Value]) -> EvalResult {
-    let (left, right) = two_args("assert_eq", args)?;
+    let (left, right) = two_args("assert.eq", args)?;
     if left.equals(right) {
         return Ok(Value::Void);
     }
@@ -24,7 +24,7 @@ pub fn assert_eq(args: &[Value]) -> EvalResult {
 }
 
 pub fn assert_ne(args: &[Value]) -> EvalResult {
-    let (left, right) = two_args("assert_ne", args)?;
+    let (left, right) = two_args("assert.ne", args)?;
     if !left.equals(right) {
         return Ok(Value::Void);
     }
@@ -38,7 +38,7 @@ pub fn assert_ne(args: &[Value]) -> EvalResult {
 
 pub fn assert_true(args: &[Value]) -> EvalResult {
     let cond = args.first()
-        .ok_or_else(|| Signal::Panic("assert_true() needs at least 1 argument".into()))?;
+        .ok_or_else(|| Signal::Panic("assert.true() needs at least 1 argument".into()))?;
     let msg = args.get(1)
         .map(|v| v.to_string())
         .unwrap_or_else(|| "assertion failed: expected true, got false".into());
@@ -46,7 +46,7 @@ pub fn assert_true(args: &[Value]) -> EvalResult {
         Value::Bool(true)  => Ok(Value::Void),
         Value::Bool(false) => Err(Signal::Panic(msg)),
         other => Err(Signal::Panic(format!(
-            "assert_true() condition must be bool, got {}",
+            "assert.true() condition must be bool, got {}",
             other.type_name()
         ))),
     }
@@ -54,7 +54,7 @@ pub fn assert_true(args: &[Value]) -> EvalResult {
 
 pub fn assert_false(args: &[Value]) -> EvalResult {
     let cond = args.first()
-        .ok_or_else(|| Signal::Panic("assert_false() needs at least 1 argument".into()))?;
+        .ok_or_else(|| Signal::Panic("assert.false() needs at least 1 argument".into()))?;
     let msg = args.get(1)
         .map(|v| v.to_string())
         .unwrap_or_else(|| "assertion failed: expected false, got true".into());
@@ -62,7 +62,7 @@ pub fn assert_false(args: &[Value]) -> EvalResult {
         Value::Bool(false) => Ok(Value::Void),
         Value::Bool(true)  => Err(Signal::Panic(msg)),
         other => Err(Signal::Panic(format!(
-            "assert_false() condition must be bool, got {}",
+            "assert.false() condition must be bool, got {}",
             other.type_name()
         ))),
     }
@@ -70,7 +70,7 @@ pub fn assert_false(args: &[Value]) -> EvalResult {
 
 pub fn assert_null(args: &[Value]) -> EvalResult {
     let val = args.first()
-        .ok_or_else(|| Signal::Panic("assert_null() needs at least 1 argument".into()))?;
+        .ok_or_else(|| Signal::Panic("assert.null() needs at least 1 argument".into()))?;
     match val {
         Value::Null => Ok(Value::Void),
         other => {
@@ -84,7 +84,7 @@ pub fn assert_null(args: &[Value]) -> EvalResult {
 
 pub fn assert_not_null(args: &[Value]) -> EvalResult {
     let val = args.first()
-        .ok_or_else(|| Signal::Panic("assert_not_null() needs at least 1 argument".into()))?;
+        .ok_or_else(|| Signal::Panic("assert.not_null() needs at least 1 argument".into()))?;
     match val {
         Value::Null => {
             let msg = args.get(1)
@@ -99,30 +99,30 @@ pub fn assert_not_null(args: &[Value]) -> EvalResult {
 pub fn assert_almost_eq(args: &[Value]) -> EvalResult {
     if args.len() < 3 {
         return Err(Signal::Panic(
-            "assert_almost_eq() needs at least 3 arguments: left, right, epsilon".into(),
+            "assert.almost_eq() needs at least 3 arguments: left, right, epsilon".into(),
         ));
     }
     let left = numeric_to_f64(&args[0]).ok_or_else(|| {
         Signal::Panic(format!(
-            "assert_almost_eq() first argument must be numeric, got {}",
+            "assert.almost_eq() first argument must be numeric, got {}",
             args[0].type_name()
         ))
     })?;
     let right = numeric_to_f64(&args[1]).ok_or_else(|| {
         Signal::Panic(format!(
-            "assert_almost_eq() second argument must be numeric, got {}",
+            "assert.almost_eq() second argument must be numeric, got {}",
             args[1].type_name()
         ))
     })?;
     let eps = numeric_to_f64(&args[2]).ok_or_else(|| {
         Signal::Panic(format!(
-            "assert_almost_eq() epsilon must be numeric, got {}",
+            "assert.almost_eq() epsilon must be numeric, got {}",
             args[2].type_name()
         ))
     })?;
     if eps.is_nan() || eps < 0.0 {
         return Err(Signal::Panic(format!(
-            "assert_almost_eq() epsilon must be non-negative, got {eps}"
+            "assert.almost_eq() epsilon must be non-negative, got {eps}"
         )));
     }
     let diff = (left - right).abs();
@@ -141,14 +141,14 @@ pub fn assert_almost_eq(args: &[Value]) -> EvalResult {
 }
 
 pub fn assert_contains(args: &[Value]) -> EvalResult {
-    let (haystack, needle) = two_args("assert_contains", args)?;
+    let (haystack, needle) = two_args("assert.contains", args)?;
     let found = match haystack {
         Value::Str(s) => match needle {
             Value::Str(sub) => s.contains(sub.as_str()),
             Value::Char(ch) => s.contains(*ch),
             other => {
                 return Err(Signal::Panic(format!(
-                    "assert_contains() on string expects string or char needle, got {}",
+                    "assert.contains() on string expects string or char needle, got {}",
                     other.type_name()
                 )));
             }
@@ -160,7 +160,7 @@ pub fn assert_contains(args: &[Value]) -> EvalResult {
         Value::Dict(dict) => dict.borrow().iter().any(|(k, _)| k.equals(needle)),
         other => {
             return Err(Signal::Panic(format!(
-                "assert_contains() not supported on {}",
+                "assert.contains() not supported on {}",
                 other.type_name()
             )));
         }

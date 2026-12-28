@@ -5,5 +5,5 @@
 @test
 @bench
 fn both_attrs() void {
-    assert_true(true)
+    assert.true(true)
 }

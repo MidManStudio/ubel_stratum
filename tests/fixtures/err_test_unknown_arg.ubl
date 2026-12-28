@@ -4,5 +4,5 @@
 
 @test(bogus)
 fn unknown_test_arg() void {
-    assert_true(true)
+    assert.true(true)
 }
