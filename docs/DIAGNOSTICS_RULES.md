@@ -367,6 +367,21 @@ written directly in that same declaration's own signature or fields
 declared bound — that's the actual outlives/subset fixed point, still
 the borrow checker's job, and still unbuilt.
 
+### TEST-0xx — `errors/test/mod.rs`
+
+| Code | Variant |
+|---|---|
+| TEST-001 | InvalidTarget |
+| TEST-002 | ConflictingAttributes |
+| TEST-003 | DuplicateAttribute |
+| TEST-004 | UnknownArg |
+| TEST-005 | InvalidSignature |
+
+Fires from `sema/test_check.rs` (Pass 8). Validates `@test` placement,
+mutual exclusion between `@test` and `@bench`, duplicate `@test`,
+supported modifier arguments (`ignore`, `should_panic`), and zero-param
+`void` / `async` `Task<void>` signatures.
+
 **Adding a new variant:** append at the end of its class's range
 (don't renumber to keep things "tidy" — see above), add the `code()`
 match arm, add a row to the relevant table above, and add an entry to

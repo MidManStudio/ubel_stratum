@@ -28,6 +28,17 @@ use crate::lexer::token::IntSuffix;
 use crate::sema::symbol_table::{DefId, ResolutionMap, SymbolTable};
 use crate::sema::type_table::{TypeId, TypeTable};
 
+/// Metadata recorded for each valid top-level `@test` function by `sema::test_check`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TestFnMeta {
+    pub name:         String,
+    pub span:         Span,
+    pub attr_span:    Span,
+    pub is_async:     bool,
+    pub ignore:       bool,
+    pub should_panic: bool,
+}
+
 /// The complete output of semantic analysis for one compilation unit.
 ///
 /// Pass this alongside `Program<'ast>` to any downstream consumer.
@@ -94,6 +105,10 @@ pub struct SemaContext {
     /// Every identifier use-site already knows its DefId via `resolutions`,
     /// so this is the one lookup type_infer needs to get an Ident's type.
     pub def_types: HashMap<DefId, TypeId>,
+
+    /// Valid top-level `@test` functions discovered by `sema::test_check`, in
+    /// source declaration order.
+    pub test_fns: Vec<TestFnMeta>,
 }
 
 impl SemaContext {

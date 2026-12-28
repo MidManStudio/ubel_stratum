@@ -48,6 +48,7 @@ pub mod move_check;
 pub mod copy_check;
 pub mod move_struct;
 pub mod outlives_check;
+pub mod test_check;
 
 #[cfg(test)]
 mod tests;
@@ -154,6 +155,12 @@ pub fn analyse<'ast>(
             }
         }
     }
+    if errors.has_errors() {
+        return Err(errors);
+    }
+
+    // ── Pass 8: `@test` discovery & validation (TB1) ───────────────
+    test_check::check(program, &mut ctx, &mut errors);
     if errors.has_errors() {
         return Err(errors);
     }

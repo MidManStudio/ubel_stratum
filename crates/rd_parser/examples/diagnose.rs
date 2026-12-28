@@ -229,6 +229,7 @@ fn run() {
         // unnoticed -- checking only one of the two example tools
         // hid it.
         diags.extend(errs.take_lifetime_errors().iter().map(|e| e.to_diagnostic()));
+        diags.extend(errs.take_test_errors().iter().map(|e| e.to_diagnostic()));
         print!("{}", ubel_stratum::error_management::render_all(&diags, &source));
     }
     if !sema_ok {

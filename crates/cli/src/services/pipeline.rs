@@ -26,14 +26,14 @@ pub struct CheckOutcome {
 }
 
 /// The entry file as already read, and the files beside it.
-struct EntrySources {
-    name:   String,
-    source: String,
-    disk:   DiskSources,
+pub(crate) struct EntrySources {
+    pub(crate) name:   String,
+    source:            String,
+    disk:              DiskSources,
 }
 
 impl EntrySources {
-    fn new(path: &Path, source: String) -> Self {
+    pub(crate) fn new(path: &Path, source: String) -> Self {
         EntrySources {
             name:   path.file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned()),
             source,

@@ -1,0 +1,8 @@
+// tests/fixtures/err_test_on_struct.ubl
+// TB1: `@test` on a non-function declaration must fail with TEST-001.
+// Expected: sema FAIL (TEST-001).
+
+@test
+struct NotATestFn {
+    x: int,
+}

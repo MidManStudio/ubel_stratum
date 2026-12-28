@@ -1,0 +1,8 @@
+// tests/fixtures/err_test_invalid_signature.ubl
+// TB1: `@test` function with parameters or non-void return must fail with TEST-005.
+// Expected: sema FAIL (TEST-005).
+
+@test
+fn takes_param(x: int) int {
+    return x
+}

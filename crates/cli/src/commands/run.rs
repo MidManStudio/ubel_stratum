@@ -44,7 +44,7 @@ pub fn resolve_workers(flag: Option<usize>, env: Option<&str>) -> Result<Option<
     })
 }
 
-fn read_workers_env() -> Result<Option<String>, String> {
+pub fn read_workers_env() -> Result<Option<String>, String> {
     match std::env::var(WORKERS_ENV) {
         Ok(v)                                   => Ok(Some(v)),
         Err(std::env::VarError::NotPresent)     => Ok(None),

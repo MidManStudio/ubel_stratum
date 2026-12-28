@@ -16,7 +16,10 @@ mod output;
 mod services;
 
 use clap::{Parser, Subcommand};
-use commands::{build::BuildArgs, check::CheckArgs, debug_tokens::DebugTokensArgs, run::RunArgs, GlobalOpts};
+use commands::{
+    build::BuildArgs, check::CheckArgs, debug_tokens::DebugTokensArgs, run::RunArgs, test::TestArgs,
+    GlobalOpts,
+};
 
 #[derive(Parser)]
 #[command(
@@ -50,6 +53,8 @@ pub enum Commands {
     Run(RunArgs),
     /// Check a .ubl file, then build a native executable (LLVM backend; needs clang 15 or newer)
     Build(BuildArgs),
+    /// Discover and run `@test` functions in one or more .ubl files
+    Test(TestArgs),
     /// [DEBUG] Print the token stream with positions
     ///
     /// Output format is internal and not guaranteed stable across versions.
@@ -72,6 +77,7 @@ fn main() {
         Commands::Check(args)       => commands::check::run(args, &global),
         Commands::Run(args)         => commands::run::run(args, &global),
         Commands::Build(args)       => commands::build::run(args, &global),
+        Commands::Test(args)        => commands::test::run(args, &global),
         Commands::DebugTokens(args) => commands::debug_tokens::run(args, &global),
     });
 

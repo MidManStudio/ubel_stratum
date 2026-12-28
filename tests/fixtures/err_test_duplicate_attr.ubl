@@ -1,0 +1,9 @@
+// tests/fixtures/err_test_duplicate_attr.ubl
+// TB1: writing `@test` twice on one function must fail with TEST-003.
+// Expected: sema FAIL (TEST-003).
+
+@test
+@test
+fn duplicate_test_attr() void {
+    assert_true(true)
+}

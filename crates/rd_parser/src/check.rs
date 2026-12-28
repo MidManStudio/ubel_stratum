@@ -96,6 +96,7 @@ pub(crate) fn drain(errs: &mut ErrorManager) -> Vec<Diagnostic> {
     push_all(&mut out, errs.take_tier_errors());
     push_all(&mut out, errs.take_borrow_errors());
     push_all(&mut out, errs.take_move_errors());
+    push_all(&mut out, errs.take_test_errors());
     out
 }
 

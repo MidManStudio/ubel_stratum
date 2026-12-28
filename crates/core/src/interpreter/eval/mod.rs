@@ -652,7 +652,9 @@ impl<'ast> Interpreter<'ast> {
         top_level_fns
     }
 
-    pub fn run_program(&mut self, program: &'ast Program<'ast>) -> Result<(), String> {
+    /// Register items, run closure backfills, evaluate `const`/`static`
+    /// initializers, and snapshot module scope without calling `main`.
+    pub fn prepare_program(&mut self, program: &'ast Program<'ast>) -> Result<(), String> {
         // An extern fn or extern type is for the native backend: the interpreter has no C to call, so it
         // refuses before it runs anything (docs/FFI_DESIGN.md, D20).
         let externs: Vec<&str> = program.items.iter().filter_map(|item| match item {
@@ -669,39 +671,14 @@ impl<'ast> Interpreter<'ast> {
         let top_level_fns = self.register_items(program);
         self.declared_functions = self.functions.len();
 
-        // `register_fn`/`register_method` snapshot `self.env` for the
-        // closure at the moment each item is registered — which, mid-loop,
-        // is *before* later top-level items have been declared. A function
-        // declared early in the file (e.g. `main`) would otherwise end up
-        // with a closure that can't see a function declared later in the
-        // same file (e.g. `greet`), even though both are top-level and
-        // should share one module scope. Backfill every top-level
-        // fn/method's closure with a single snapshot taken now, after the
-        // whole pre-declare pass has finished.
+        // Backfill every top-level fn/method's closure with a single snapshot
+        // taken after the whole pre-declare pass has finished.
         let module_scope = self.env.snapshot();
         for id in top_level_fns.iter().copied() {
             self.functions[id].closure = module_scope.clone();
         }
 
-        // Global `const` items. Sema type-checks and name-resolves them
-        // (`collect_const_sig`, `resolve_const`) but nothing here ever
-        // evaluated one, so reading a constant from any function body
-        // panicked with `undefined name`. Run after the closure backfill
-        // above so an initializer can call a top-level function, then
-        // backfill a second time so every function's snapshot also sees
-        // the constants. Sema accepts a constant that refers to one
-        // declared later in the file (top-level names are all declared
-        // up front), so evaluation retries constants whose initializer hit
-        // an undefined name until a whole pass makes no progress; that is
-        // also what reports a constant cycle, at startup rather than at
-        // sema. Initializers are expected to be pure, since one that
-        // deferred is evaluated again.
-        //
-        // `static` items go through the same loop, so a static may refer to
-        // a constant or to another static declared later in the file, and a
-        // cycle among them is reported the same way. A constant is defined
-        // in `env`; a static goes to `self.statics` (see its field doc).
-        // The `bool` is `true` for a static.
+        // Global `const` and `static` items.
         let mut pending: Vec<(&'ast str, &'ast Expr<'ast>, bool)> = program.items.iter().copied()
             .filter_map(|item| match item {
                 Item::Const(c)  => Some((c.name, c.value, false)),
@@ -751,6 +728,11 @@ impl<'ast> Interpreter<'ast> {
 
         self.module_scope = self.env.snapshot();
         self.program = Some(program);
+        Ok(())
+    }
+
+    pub fn run_program(&mut self, program: &'ast Program<'ast>) -> Result<(), String> {
+        self.prepare_program(program)?;
         if Self::program_spawns(program) {
             self.run_main_with_pool(program)
         } else {
@@ -758,13 +740,44 @@ impl<'ast> Interpreter<'ast> {
         }
     }
 
+    /// Prepare `program` and run a single named top-level function (awaiting it
+    /// if it is async, and starting the worker pool if the program spawns).
+    /// Used by `ubel test` so each test runs in an isolated interpreter without
+    /// ever executing `main`.
+    pub fn run_entry(&mut self, program: &'ast Program<'ast>, name: &str) -> Result<(), String> {
+        self.prepare_program(program)?;
+        self.run_prepared_entry(program, name)
+    }
+
+    /// Run a single named top-level function on an interpreter that has already
+    /// called [`Interpreter::prepare_program`]. Splitting setup from execution
+    /// lets `ubel test` ensure `@test(should_panic)` never swallows a
+    /// `const`/`static` initialization error or `extern` refusal.
+    pub fn run_prepared_entry(
+        &mut self,
+        program: &'ast Program<'ast>,
+        name:    &str,
+    ) -> Result<(), String> {
+        if Self::program_spawns(program) {
+            self.run_named_with_pool(program, name)
+        } else {
+            self.run_named(name)
+        }
+    }
+
     /// Call `main` (awaiting it if it is async) and report how it ended.
     pub(super) fn run_main(&mut self) -> Result<(), String> {
-        let main_val = self.env.get("main").cloned()
-            .ok_or_else(|| "no `main` function found".to_string())?;
+        self.run_named("main")
+    }
 
-        match main_val {
-            // An async `main` is run to completion here: nothing else could drive it.
+    /// Call a top-level zero-arg function by `name` (awaiting it if it is async)
+    /// and report how it ended.
+    pub(super) fn run_named(&mut self, name: &str) -> Result<(), String> {
+        let entry_val = self.env.get(name).cloned()
+            .ok_or_else(|| format!("no `{name}` function found"))?;
+
+        match entry_val {
+            // An async entry is run to completion here: nothing else could drive it.
             Value::Function(id) => match self.call_function(id, &[]).and_then(|v| match v {
                 Value::Task(_) => self.await_task(v),
                 other          => Ok(other),
@@ -776,7 +789,7 @@ impl<'ast> Interpreter<'ast> {
                 Err(Signal::Continue)   => Err("continue outside loop".to_string()),
                 Err(Signal::Cancelled)  => Err("cancelled: a cancelled task was awaited where nothing absorbs the cancellation".to_string()),
             },
-            _ => Err("`main` is not a function".to_string()),
+            _ => Err(format!("`{name}` is not a function")),
         }
     }
 
@@ -838,10 +851,23 @@ impl<'ast> Interpreter<'ast> {
             Expr(&'a Expr<'a>),
         }
 
+        enum AssertBuiltin {
+            None,
+            Eq,
+            Ne,
+            Contains,
+        }
+
         let display_builtin = matches!(
             self.functions[id].name.as_deref(),
             Some("println" | "print" | "log" | "to_string" | "assert" | "panic")
         );
+        let assert_builtin = match self.functions[id].name.as_deref() {
+            Some("assert_eq")       => AssertBuiltin::Eq,
+            Some("assert_ne")       => AssertBuiltin::Ne,
+            Some("assert_contains") => AssertBuiltin::Contains,
+            _                       => AssertBuiltin::None,
+        };
         let (body, param_names, closure, tier) = {
             let def = &self.functions[id];
             let body = match &def.body {
@@ -855,13 +881,22 @@ impl<'ast> Interpreter<'ast> {
         // Phase 2: run the body — may mutate self freely.
         match body {
             BodyData::Builtin(f) => {
-                // A value with a user-written `Display` is turned into its text
-                // before the output builtins see it (traits slice S5a).
-                if self.has_user_display && display_builtin {
-                    let shown = self.display_args(args)?;
-                    f(&shown)
-                } else {
-                    f(args)
+                // Assertion builtins compare raw values (honoring user `PartialEq`)
+                // and only format through user `Display` when reporting a failure.
+                match assert_builtin {
+                    AssertBuiltin::Eq       => self.eval_assert_eq(args, false),
+                    AssertBuiltin::Ne       => self.eval_assert_eq(args, true),
+                    AssertBuiltin::Contains => self.eval_assert_contains(args),
+                    AssertBuiltin::None => {
+                        // A value with a user-written `Display` is turned into its text
+                        // before the output builtins see it (traits slice S5a).
+                        if self.has_user_display && display_builtin {
+                            let shown = self.display_args(args)?;
+                            f(&shown)
+                        } else {
+                            f(args)
+                        }
+                    }
                 }
             }
 
@@ -1004,6 +1039,124 @@ impl<'ast> Interpreter<'ast> {
     pub(crate) fn may_have_user_ops(&self, v: &Value) -> bool {
         user_ops::may_have_user_ops(v)
             || (self.builtin_prelude_impls && v.impl_key().is_some())
+    }
+
+    fn eval_assert_eq(&mut self, args: &[Value], negated: bool) -> EvalResult {
+        let name = if negated { "assert_ne" } else { "assert_eq" };
+        if args.len() < 2 {
+            return Err(Signal::Panic(format!("{name}() needs at least 2 arguments")));
+        }
+        let equal = self.values_equal(&args[0], &args[1])?;
+        if equal != negated {
+            return Ok(Value::Void);
+        }
+        let left = self.display_value(&args[0])?.to_string();
+        let right = self.display_value(&args[1])?.to_string();
+        let msg = match args.get(2) {
+            Some(m) => Some(self.display_value(m)?),
+            None    => None,
+        };
+        Err(Signal::Panic(crate::builtins::global::testing::format_eq_failure(
+            msg.as_ref(),
+            &left,
+            &right,
+            negated,
+        )))
+    }
+
+    fn eval_assert_contains(&mut self, args: &[Value]) -> EvalResult {
+        if args.len() < 2 {
+            return Err(Signal::Panic("assert_contains() needs at least 2 arguments".into()));
+        }
+        let haystack = &args[0];
+        let needle = &args[1];
+        let found = match haystack {
+            Value::Str(s) => match needle {
+                Value::Str(sub) => s.contains(sub.as_str()),
+                Value::Char(ch) => s.contains(*ch),
+                other => {
+                    return Err(Signal::Panic(format!(
+                        "assert_contains() on string expects string or char needle, got {}",
+                        other.type_name()
+                    )));
+                }
+            },
+            Value::List(list) => {
+                let items: Vec<Value> = list.borrow().clone();
+                let mut ok = false;
+                for item in &items {
+                    if self.values_equal(item, needle)? {
+                        ok = true;
+                        break;
+                    }
+                }
+                ok
+            }
+            Value::InlineList(list) => {
+                let items: Vec<Value> = list.borrow().items.clone();
+                let mut ok = false;
+                for item in &items {
+                    if self.values_equal(item, needle)? {
+                        ok = true;
+                        break;
+                    }
+                }
+                ok
+            }
+            Value::Queue(queue) => {
+                let items: Vec<Value> = queue.borrow().iter().cloned().collect();
+                let mut ok = false;
+                for item in &items {
+                    if self.values_equal(item, needle)? {
+                        ok = true;
+                        break;
+                    }
+                }
+                ok
+            }
+            Value::Stack(stack) => {
+                let items: Vec<Value> = stack.borrow().clone();
+                let mut ok = false;
+                for item in &items {
+                    if self.values_equal(item, needle)? {
+                        ok = true;
+                        break;
+                    }
+                }
+                ok
+            }
+            Value::Dict(dict) => {
+                let keys: Vec<Value> = dict.borrow().iter().map(|(k, _)| k.clone()).collect();
+                let mut ok = false;
+                for key in &keys {
+                    if self.values_equal(key, needle)? {
+                        ok = true;
+                        break;
+                    }
+                }
+                ok
+            }
+            other => {
+                return Err(Signal::Panic(format!(
+                    "assert_contains() not supported on {}",
+                    other.type_name()
+                )));
+            }
+        };
+        if found {
+            return Ok(Value::Void);
+        }
+        let h_text = self.display_value(haystack)?.to_string();
+        let n_text = self.display_value(needle)?.to_string();
+        let msg = match args.get(2) {
+            Some(m) => Some(self.display_value(m)?),
+            None    => None,
+        };
+        Err(Signal::Panic(crate::builtins::global::testing::format_contains_failure(
+            msg.as_ref(),
+            &h_text,
+            &n_text,
+        )))
     }
 
     pub fn lookup(&self, name: &str) -> EvalResult {

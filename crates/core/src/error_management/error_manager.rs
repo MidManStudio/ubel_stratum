@@ -1,7 +1,7 @@
 // src/error_management/error_manager.rs
 
 use crate::error_management::errors::{
-    LexicalError, ParseError, NameError, TypeError, TierError, BorrowError, MoveError, LifetimeError,
+    LexicalError, ParseError, NameError, TypeError, TierError, BorrowError, MoveError, LifetimeError, TestError,
 };
 use crate::error_management::logger::Logger;
 use crate::error_management::Diagnosable;
@@ -31,6 +31,7 @@ pub struct ErrorManager {
     tier_errors:      Vec<TierError>,
     borrow_errors:    Vec<BorrowError>,
     move_errors:      Vec<MoveError>,
+    test_errors:      Vec<TestError>,
     source:           String,
     max_errors:       usize,
 }
@@ -46,6 +47,7 @@ impl ErrorManager {
             tier_errors:     Vec::new(),
             borrow_errors:   Vec::new(),
             move_errors:     Vec::new(),
+            test_errors:     Vec::new(),
             source,
             max_errors: 100,
         }
@@ -163,6 +165,20 @@ impl ErrorManager {
         std::mem::take(&mut self.move_errors)
     }
 
+    // ── Test attribute checking ──────────────────────────────────
+
+    pub fn add_test_error(&mut self, error: TestError) {
+        if self.total_errors() < self.max_errors {
+            self.test_errors.push(error);
+        }
+    }
+
+    pub fn test_error_count(&self) -> usize { self.test_errors.len() }
+
+    pub fn take_test_errors(&mut self) -> Vec<TestError> {
+        std::mem::take(&mut self.test_errors)
+    }
+
     // ── Combined ─────────────────────────────────────────────────
 
     pub fn has_errors(&self) -> bool {
@@ -174,6 +190,7 @@ impl ErrorManager {
             || !self.tier_errors.is_empty()
             || !self.borrow_errors.is_empty()
             || !self.move_errors.is_empty()
+            || !self.test_errors.is_empty()
     }
 
     pub fn total_errors(&self) -> usize {
@@ -185,6 +202,7 @@ impl ErrorManager {
             + self.tier_errors.len()
             + self.borrow_errors.len()
             + self.move_errors.len()
+            + self.test_errors.len()
     }
 
     /// Backwards-compatible alias used by older call sites.
@@ -200,6 +218,7 @@ impl ErrorManager {
         self.report_section("tier", &self.tier_errors);
         self.report_section("borrow", &self.borrow_errors);
         self.report_section("move", &self.move_errors);
+        self.report_section("test", &self.test_errors);
     }
 
     fn report_section<E: Diagnosable>(

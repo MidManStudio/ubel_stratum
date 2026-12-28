@@ -1,0 +1,8 @@
+// tests/fixtures/err_test_unknown_arg.ubl
+// TB1: unknown modifier inside `@test(...)` must fail with TEST-004.
+// Expected: sema FAIL (TEST-004).
+
+@test(bogus)
+fn unknown_test_arg() void {
+    assert_true(true)
+}

@@ -450,13 +450,21 @@ impl<'ast> Interpreter<'ast> {
     /// calling thread and returns when `main` has ended and the workers have returned. Workers
     /// borrow the program, so none of this needs any `unsafe`.
     pub(super) fn run_main_with_pool(&mut self, program: &'ast Program<'ast>) -> Result<(), String> {
+        self.run_named_with_pool(program, "main")
+    }
+
+    pub(super) fn run_named_with_pool(
+        &mut self,
+        program: &'ast Program<'ast>,
+        name:    &str,
+    ) -> Result<(), String> {
         let exec: Arc<dyn Executor> = match &self.executor {
             Some(e) => e.clone(),
             None    => Arc::new(DefaultExecutor::new()),
         };
         let workers = self.worker_count.or_else(|| exec.preferred_workers()).unwrap_or_else(default_worker_count);
         if workers == 0 || cfg!(target_arch = "wasm32") {
-            return self.run_main();
+            return self.run_named(name);
         }
         let setup = self.worker_setup(program);
         let shared = PoolShared::new(exec.clone(), self.task_hook.clone());
@@ -482,19 +490,19 @@ impl<'ast> Interpreter<'ast> {
             attach_capture_sink(None);
         };
         let stop = || shared.shut_down();
-        let mut main_result: Option<Result<(), String>> = None;
-        let mut main = || {
+        let mut entry_result: Option<Result<(), String>> = None;
+        let mut entry = || {
             park::attach(exec.clone());
             self.pool = Some(shared.clone());
-            main_result = Some(self.run_main());
+            entry_result = Some(self.run_named(name));
             self.pool = None;
             park::detach();
         };
 
-        let started = exec.run(Lend::new(workers, &worker, &mut main, &stop));
+        let started = exec.run(Lend::new(workers, &worker, &mut entry, &stop));
         detach_capture_sink();
         started?;
-        main_result.unwrap_or_else(|| Err("the executor returned without running the program".to_string()))
+        entry_result.unwrap_or_else(|| Err("the executor returned without running the program".to_string()))
     }
 
     fn worker_setup(&self, program: &Program<'_>) -> WorkerSetup {

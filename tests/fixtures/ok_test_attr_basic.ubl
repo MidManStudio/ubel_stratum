@@ -1,0 +1,28 @@
+// tests/fixtures/ok_test_attr_basic.ubl
+// TB1: basic `@test` functions, modifiers (`ignore`, `should_panic`), and
+// `std.test.*` assertions (both summoned and bare-call).
+// Expected: lex+parse+sema OK.
+
+from std.test summon [assert_eq, assert_ne, assert_true, assert_false, assert_null, assert_not_null, assert_almost_eq, assert_contains]
+
+@test
+fn basic_assertions() void {
+    assert_eq(2 + 2, 4)
+    assert_ne(2 + 2, 5)
+    assert_true(true)
+    assert_false(false)
+    assert_null(null)
+    assert_not_null(42)
+    assert_almost_eq(0.1 + 0.2, 0.3, 0.000001)
+    assert_contains("ubel stratum", "stratum")
+}
+
+@test(ignore)
+fn skipped_test() void {
+    panic("ignored tests must not run")
+}
+
+@test(should_panic)
+fn expected_panic_test() void {
+    panic("boom")
+}

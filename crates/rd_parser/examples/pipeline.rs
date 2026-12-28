@@ -84,6 +84,9 @@ fn main() {
                 for e in errs.take_move_errors() {
                     println!("                    move:  {:?}", e);
                 }
+                for e in errs.take_test_errors() {
+                    println!("                    test:  {:?}", e);
+                }
                 continue;
             }
         };

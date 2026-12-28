@@ -26,6 +26,10 @@ pub static STD_MODULES: &[(&str, &[&str])] = &[
     ("time",        &["Duration", "Instant"]),
     ("io",          &["println", "print", "log"]),
     ("debug",       &["assert", "panic", "typeof"]),
+    ("test",        &[
+        "assert_eq", "assert_ne", "assert_true", "assert_false",
+        "assert_null", "assert_not_null", "assert_almost_eq", "assert_contains",
+    ]),
     ("math",        &["Math", "sqrt", "abs", "min", "max", "floor", "ceil", "range"]),
     ("convert",     &["to_string", "to_int", "to_float", "to_double"]),
 ];

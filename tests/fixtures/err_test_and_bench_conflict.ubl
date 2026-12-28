@@ -1,0 +1,9 @@
+// tests/fixtures/err_test_and_bench_conflict.ubl
+// TB1: combining `@test` and `@bench` on one function must fail with TEST-002.
+// Expected: sema FAIL (TEST-002).
+
+@test
+@bench
+fn both_attrs() void {
+    assert_true(true)
+}

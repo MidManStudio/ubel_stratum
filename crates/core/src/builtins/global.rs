@@ -11,6 +11,7 @@ pub mod io;
 pub mod diagnostics;
 pub mod math;
 pub mod conversions;
+pub mod testing;
 
 use crate::builtins::{BuiltinSignature, Lowering, ParamType};
 
@@ -43,6 +44,40 @@ pub static GLOBAL_BUILTINS: &[BuiltinSignature] = &[
         // Statically known once sema tracks the arg's type — fold to a
         // string literal at compile time instead of a runtime call.
         lowering: Lowering::ConstFoldable, run: diagnostics::type_of,
+    },
+
+    // ── Test assertions (std.test.*) ───────────────────────────────────────
+    BuiltinSignature {
+        name: "assert_eq", params: &[ParamType::Any, ParamType::Any], variadic: true, return_type: ParamType::Any,
+        lowering: Lowering::RuntimeCall("ubel_rt_assert_eq"), run: testing::assert_eq,
+    },
+    BuiltinSignature {
+        name: "assert_ne", params: &[ParamType::Any, ParamType::Any], variadic: true, return_type: ParamType::Any,
+        lowering: Lowering::RuntimeCall("ubel_rt_assert_ne"), run: testing::assert_ne,
+    },
+    BuiltinSignature {
+        name: "assert_true", params: &[ParamType::Bool], variadic: true, return_type: ParamType::Any,
+        lowering: Lowering::RuntimeCall("ubel_rt_assert_true"), run: testing::assert_true,
+    },
+    BuiltinSignature {
+        name: "assert_false", params: &[ParamType::Bool], variadic: true, return_type: ParamType::Any,
+        lowering: Lowering::RuntimeCall("ubel_rt_assert_false"), run: testing::assert_false,
+    },
+    BuiltinSignature {
+        name: "assert_null", params: &[ParamType::Any], variadic: true, return_type: ParamType::Any,
+        lowering: Lowering::RuntimeCall("ubel_rt_assert_null"), run: testing::assert_null,
+    },
+    BuiltinSignature {
+        name: "assert_not_null", params: &[ParamType::Any], variadic: true, return_type: ParamType::Any,
+        lowering: Lowering::RuntimeCall("ubel_rt_assert_not_null"), run: testing::assert_not_null,
+    },
+    BuiltinSignature {
+        name: "assert_almost_eq", params: &[ParamType::Numeric, ParamType::Numeric, ParamType::Numeric], variadic: true, return_type: ParamType::Any,
+        lowering: Lowering::RuntimeCall("ubel_rt_assert_almost_eq"), run: testing::assert_almost_eq,
+    },
+    BuiltinSignature {
+        name: "assert_contains", params: &[ParamType::Any, ParamType::Any], variadic: true, return_type: ParamType::Any,
+        lowering: Lowering::RuntimeCall("ubel_rt_assert_contains"), run: testing::assert_contains,
     },
 
     // ── Math — these map to native LLVM intrinsics, not a linked call ──────
