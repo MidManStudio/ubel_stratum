@@ -11,6 +11,8 @@ pub mod debug_tokens;
 pub mod run;
 pub mod test;
 
+pub mod test;
+
 use std::fmt;
 use std::path::PathBuf;
 

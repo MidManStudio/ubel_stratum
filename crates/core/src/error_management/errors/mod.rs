@@ -17,6 +17,8 @@ pub mod move_check;
 pub mod lifetime;
 pub mod test;
 
+pub mod test;
+
 pub use lexical::{LexicalError, StringType};
 pub use parse::{ParseContext, ParseError};
 pub use naming::NameError;
@@ -25,4 +27,5 @@ pub use tier::TierError;
 pub use borrow::BorrowError;
 pub use move_check::MoveError;
 pub use lifetime::LifetimeError;
+pub use test::TestError;
 pub use test::TestError;

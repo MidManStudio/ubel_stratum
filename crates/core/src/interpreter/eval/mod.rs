@@ -765,6 +765,31 @@ impl<'ast> Interpreter<'ast> {
         }
     }
 
+    /// Prepare `program` and run a single named top-level function (awaiting it
+    /// if it is async, and starting the worker pool if the program spawns).
+    /// Used by `ubel test` so each test runs in an isolated interpreter without
+    /// ever executing `main`.
+    pub fn run_entry(&mut self, program: &'ast Program<'ast>, name: &str) -> Result<(), String> {
+        self.prepare_program(program)?;
+        self.run_prepared_entry(program, name)
+    }
+
+    /// Run a single named top-level function on an interpreter that has already
+    /// called [`Interpreter::prepare_program`]. Splitting setup from execution
+    /// lets `ubel test` ensure `@test(should_panic)` never swallows a
+    /// `const`/`static` initialization error or `extern` refusal.
+    pub fn run_prepared_entry(
+        &mut self,
+        program: &'ast Program<'ast>,
+        name:    &str,
+    ) -> Result<(), String> {
+        if Self::program_spawns(program) {
+            self.run_named_with_pool(program, name)
+        } else {
+            self.run_named(name)
+        }
+    }
+
     /// Call `main` (awaiting it if it is async) and report how it ended.
     pub(super) fn run_main(&mut self) -> Result<(), String> {
         self.run_named("main")
@@ -849,6 +874,13 @@ impl<'ast> Interpreter<'ast> {
             Builtin(BuiltinFn),
             Block(Block<'a>),
             Expr(&'a Expr<'a>),
+        }
+
+        enum AssertBuiltin {
+            None,
+            Eq,
+            Ne,
+            Contains,
         }
 
         enum AssertBuiltin {
@@ -1039,6 +1071,124 @@ impl<'ast> Interpreter<'ast> {
     pub(crate) fn may_have_user_ops(&self, v: &Value) -> bool {
         user_ops::may_have_user_ops(v)
             || (self.builtin_prelude_impls && v.impl_key().is_some())
+    }
+
+    fn eval_assert_eq(&mut self, args: &[Value], negated: bool) -> EvalResult {
+        let name = if negated { "assert_ne" } else { "assert_eq" };
+        if args.len() < 2 {
+            return Err(Signal::Panic(format!("{name}() needs at least 2 arguments")));
+        }
+        let equal = self.values_equal(&args[0], &args[1])?;
+        if equal != negated {
+            return Ok(Value::Void);
+        }
+        let left = self.display_value(&args[0])?.to_string();
+        let right = self.display_value(&args[1])?.to_string();
+        let msg = match args.get(2) {
+            Some(m) => Some(self.display_value(m)?),
+            None    => None,
+        };
+        Err(Signal::Panic(crate::builtins::global::testing::format_eq_failure(
+            msg.as_ref(),
+            &left,
+            &right,
+            negated,
+        )))
+    }
+
+    fn eval_assert_contains(&mut self, args: &[Value]) -> EvalResult {
+        if args.len() < 2 {
+            return Err(Signal::Panic("assert_contains() needs at least 2 arguments".into()));
+        }
+        let haystack = &args[0];
+        let needle = &args[1];
+        let found = match haystack {
+            Value::Str(s) => match needle {
+                Value::Str(sub) => s.contains(sub.as_str()),
+                Value::Char(ch) => s.contains(*ch),
+                other => {
+                    return Err(Signal::Panic(format!(
+                        "assert_contains() on string expects string or char needle, got {}",
+                        other.type_name()
+                    )));
+                }
+            },
+            Value::List(list) => {
+                let items: Vec<Value> = list.borrow().clone();
+                let mut ok = false;
+                for item in &items {
+                    if self.values_equal(item, needle)? {
+                        ok = true;
+                        break;
+                    }
+                }
+                ok
+            }
+            Value::InlineList(list) => {
+                let items: Vec<Value> = list.borrow().items.clone();
+                let mut ok = false;
+                for item in &items {
+                    if self.values_equal(item, needle)? {
+                        ok = true;
+                        break;
+                    }
+                }
+                ok
+            }
+            Value::Queue(queue) => {
+                let items: Vec<Value> = queue.borrow().iter().cloned().collect();
+                let mut ok = false;
+                for item in &items {
+                    if self.values_equal(item, needle)? {
+                        ok = true;
+                        break;
+                    }
+                }
+                ok
+            }
+            Value::Stack(stack) => {
+                let items: Vec<Value> = stack.borrow().clone();
+                let mut ok = false;
+                for item in &items {
+                    if self.values_equal(item, needle)? {
+                        ok = true;
+                        break;
+                    }
+                }
+                ok
+            }
+            Value::Dict(dict) => {
+                let keys: Vec<Value> = dict.borrow().iter().map(|(k, _)| k.clone()).collect();
+                let mut ok = false;
+                for key in &keys {
+                    if self.values_equal(key, needle)? {
+                        ok = true;
+                        break;
+                    }
+                }
+                ok
+            }
+            other => {
+                return Err(Signal::Panic(format!(
+                    "assert_contains() not supported on {}",
+                    other.type_name()
+                )));
+            }
+        };
+        if found {
+            return Ok(Value::Void);
+        }
+        let h_text = self.display_value(haystack)?.to_string();
+        let n_text = self.display_value(needle)?.to_string();
+        let msg = match args.get(2) {
+            Some(m) => Some(self.display_value(m)?),
+            None    => None,
+        };
+        Err(Signal::Panic(crate::builtins::global::testing::format_contains_failure(
+            msg.as_ref(),
+            &h_text,
+            &n_text,
+        )))
     }
 
     fn eval_assert_eq(&mut self, args: &[Value], negated: bool) -> EvalResult {
