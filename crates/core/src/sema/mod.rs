@@ -159,11 +159,5 @@ pub fn analyse<'ast>(
         return Err(errors);
     }
 
-    // ── Pass 8: `@test` discovery & validation (TB1) ───────────────
-    test_check::check(program, &mut ctx, &mut errors);
-    if errors.has_errors() {
-        return Err(errors);
-    }
-
     Ok(ctx)
 }
