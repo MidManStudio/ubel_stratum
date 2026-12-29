@@ -1,27 +1,30 @@
 @CONFIG(
   version    -> "1.0.0"
-  generated  -> "2026-12-29T11:53:15Z"
+  generated  -> "2026-12-29T12:50:20Z"
   debug_mode -> "off"
 )
 
 @DATA(
   template      = ".mdix/patches/patch.mdix"
-  template_hash = "4c3fda68a244"
-  last_run      = "2026-12-29T11:53:15Z"
+  template_hash = "72de1340f0ed"
+  last_run      = "2026-12-29T12:50:20Z"
   new_this_run  = 0
   overridden    = 0
   skipped       = 0
   deleted       = 0
   renamed       = 0
   moved         = 0
-  updated       = 0
+  updated       = 7
 
   created_files::
     ".mdix/replacements/replacements.mdix"
     "Cargo.toml"
     "crates/cli/Cargo.toml"
+    "crates/cli/src/commands/bench.rs"
     "crates/cli/src/commands/test.rs"
+    "crates/cli/src/services/bench_runner.rs"
     "crates/cli/src/services/test_runner.rs"
+    "crates/cli/tests/bench_cmd_tests.rs"
     "crates/cli/tests/test_cmd_tests.rs"
     "crates/core/src/builtins/global/testing.rs"
     "crates/core/src/error_management/errors/test/mod.rs"
@@ -37,6 +40,9 @@
     "crates/rd_parser/tests/modules.rs"
     "crates/rd_parser/tests/type_names.rs"
     "crates/ubel_llvm"
+    "tests/fixtures/err_bench_duplicate_attr.ubl"
+    "tests/fixtures/err_bench_invalid_signature.ubl"
+    "tests/fixtures/err_bench_unknown_arg.ubl"
     "tests/fixtures/err_cfg_syntax_combined.ubl"
     "tests/fixtures/err_cfg_syntax_isolated.ubl"
     "tests/fixtures/err_test_and_bench_conflict.ubl"
@@ -46,6 +52,7 @@
     "tests/fixtures/err_test_unknown_arg.ubl"
     "tests/fixtures/err_type_names_combined.ubl"
     "tests/fixtures/err_type_names_isolated.ubl"
+    "tests/fixtures/ok_bench_attr_basic.ubl"
     "tests/fixtures/ok_cfg_syntax_combined.ubl"
     "tests/fixtures/ok_cfg_syntax_isolated.ubl"
     "tests/fixtures/ok_test_async_and_traits.ubl"
