@@ -1,0 +1,44 @@
+// tests/fixtures/ok_type_names_combined.ubl
+// Type names across traits, enums, bare variant patterns, casts, renamed
+// builtins and `impl` / `extend` blocks.
+// Expected: zero errors, all assertions pass.
+
+summon std.collections.List as Items
+
+enum Event {
+    Move { x: int, y: int },
+    Quit
+}
+
+trait Scored {
+    fn score(self) int
+    fn better(self, other: Self) bool { return self.score() > other.score() }
+}
+
+struct Player { points: int, history: Items<Event>? }
+
+impl Scored for Player {
+    fn score(self) int { return self.points }
+}
+
+extend Player {
+    fn best<T: Scored>(self, other: T) int { return other.score() }
+}
+
+fn describe(e: Event) Str {
+    match e {
+        Move { x, y } => return $"move {x} {y}",
+        Event.Quit => return "quit",
+    }
+}
+
+fn main() void {
+    let a = Player { points = 2, history = null }
+    let b = Player { points = 5 as int, history = null }
+    assert(b.better(a), "Self in a trait")
+    assert(a.best(b) == 5, "a bound in an extend block")
+    let log: Items<Event> = Items.new()
+    log.push(Event.Move { x = 1, y = 2 })
+    assert(describe(log[0]) == "move 1 2", "a bare variant pattern")
+    println("type names ok")
+}

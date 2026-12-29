@@ -1525,6 +1525,9 @@ impl<'a> InferCtx<'a> {
                 self.ctx.types.insert(SemaType::InlineList(elem))
             }
             TypeKind::Named { path, args } => {
+                // `std.time.Duration` is `Duration` written in full.
+                let std_member = crate::builtins::std_modules::resolve_std_member(path);
+                let path = if std_member.is_some() { &path[path.len() - 1..] } else { path };
                 let root = path.first().copied().unwrap_or("");
                 // GENERICS_RULES.md — a bare single-segment name that
                 // matches one of the enclosing struct/enum/fn's own
@@ -1551,7 +1554,9 @@ impl<'a> InferCtx<'a> {
                 // A builtin renamed by an import (`summon std.collections.List
                 // as L`): `L<int>` is `List<int>`, and `U<T>` after renaming
                 // `Unique` is `Unique<T>`.
-                let alias_real: Option<String> = if path.len() == 1 {
+                let alias_real: Option<String> = if let Some(member) = std_member {
+                    Some(member.to_string())
+                } else if path.len() == 1 {
                     self.ctx.builtin_aliases.get(root).cloned()
                 } else { None };
                 if let Some(real) = alias_real.as_deref() {
@@ -1574,6 +1579,10 @@ impl<'a> InferCtx<'a> {
                 // in the language; not diagnosed as a name collision yet.
                 // A built-in sync type (`Atomic<T>`, AS5).
                 // `Duration` and `Instant` (AS5e): plain values that take no type argument.
+                // `Str` is another spelling of `string`, unless a type of that name is declared.
+                if path.len() == 1 && root == "Str" && arg_ids.is_empty() && self.ctx.top_level_def(root).is_none() {
+                    return self.ctx.types.intern(SemaType::Str);
+                }
                 if path.len() == 1 && matches!(root, "Duration" | "Instant") {
                     if !arg_ids.is_empty() {
                         self.errors.add_type_error(TypeError::GenericArgCountMismatch {

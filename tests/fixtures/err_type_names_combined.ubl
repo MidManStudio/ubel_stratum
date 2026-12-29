@@ -1,0 +1,37 @@
+// tests/fixtures/err_type_names_combined.ubl
+// A type that names nothing, in every position one can be written.
+// Expected: sema FAIL (NAME-001, fourteen times).
+
+struct Holder { a: Missing01 }
+
+enum Shape { Dot(Missing02) }
+
+const LIMIT: Missing03 = 1
+
+type Alias = Missing04
+
+fn take(x: Missing05) Missing06 { return x }
+
+fn call(f: fn(&Missing13) int) { }
+
+trait Reads {
+    fn read(self) Missing07
+}
+
+impl Missing08 {
+    fn f(self) { }
+}
+
+extend Missing09 {
+    fn g(self) { }
+}
+
+fn main() void {
+    let list: List<Missing10> = List.new()
+    let cast = 1 as Missing11
+    let pair: (int, Missing12?) = (1, null)
+    match 1 {
+        Missing14 { a } => { },
+        _ => { },
+    }
+}

@@ -1,0 +1,9 @@
+// tests/fixtures/err_type_names_isolated.ubl
+// A misspelt type. Before this check the value was simply not type-checked.
+// Expected: sema FAIL (NAME-001, once).
+
+struct Player { points: int }
+
+fn main() void {
+    let p: Playr = 5
+}

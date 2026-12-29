@@ -481,7 +481,11 @@ impl<'a, 'ast> Rewriter<'a, 'ast> {
             TypeKind::InlineList(t) => TypeKind::InlineList(t.map(|t| self.ty(t))),
             TypeKind::Dictionary(kv) => TypeKind::Dictionary(kv.map(|(k, v)| (self.ty(k), self.ty(v)))),
             TypeKind::Named { path, args } => {
-                TypeKind::Named { path: self.path(path, ty.span), args: self.tys(args) }
+                let args = self.tys(args);
+                match self.renamed_collection(path, args) {
+                    Some(kind) => kind,
+                    None => TypeKind::Named { path: self.path(path, ty.span), args },
+                }
             }
             TypeKind::Dyn { name, args } => {
                 TypeKind::Dyn { name: self.type_name(name, ty.span), args: self.tys(args) }
@@ -508,6 +512,37 @@ impl<'a, 'ast> Rewriter<'a, 'ast> {
             | TypeKind::Usize | TypeKind::Infer => return ty,
         };
         self.arena().alloc(Type { kind, span: ty.span })
+    }
+
+    /// `Items<T>` after `summon std.collections.List as Items`. A collection
+    /// is its own kind of type, not a name, so it is written as the parser
+    /// writes `List<T>`. With the wrong number of arguments it stays a name,
+    /// in full, for sema to report.
+    fn renamed_collection(
+        &self,
+        path: &[&str],
+        args: &'ast [&'ast Type<'ast>],
+    ) -> Option<TypeKind<'ast>> {
+        let [name] = path else { return None };
+        if self.types.contains(name) {
+            return None;
+        }
+        let Some(Target::Builtin(real)) = self.targets.get(name).copied() else { return None };
+        let one = args.first().copied();
+        Some(match (real, args.len()) {
+            ("List", 0 | 1) => TypeKind::List(one),
+            ("Set", 0 | 1) => TypeKind::Set(one),
+            ("Queue", 0 | 1) => TypeKind::Queue(one),
+            ("Stack", 0 | 1) => TypeKind::Stack(one),
+            ("InlineList", 0 | 1) => TypeKind::InlineList(one),
+            ("Dictionary", 0) => TypeKind::Dictionary(None),
+            ("Dictionary", 2) => TypeKind::Dictionary(Some((args[0], args[1]))),
+            ("List" | "Set" | "Queue" | "Stack" | "InlineList" | "Dictionary", _) => {
+                let full = self.arena().alloc_slice_copy(&[std_modules::STD_ROOT, "collections", real]);
+                TypeKind::Named { path: full, args }
+            }
+            _ => return None,
+        })
     }
 
     fn tys(&mut self, types: &'ast [&'ast Type<'ast>]) -> &'ast [&'ast Type<'ast>] {
@@ -868,8 +903,13 @@ impl<'a, 'ast> Rewriter<'a, 'ast> {
                 self.locals.extend(rest.flatten());
                 PatternKind::Array { elements, rest }
             }
+            // A bare name may be a struct in scope or an enum variant, so one
+            // that is not in scope is left for sema to judge.
             PatternKind::Struct { name, fields } => PatternKind::Struct {
-                name: name.map(|n| self.type_name(n, p.span)),
+                name: name.map(|n| match self.targets.get(n) {
+                    Some(Target::Item(q)) if !self.types.contains(&n) => q,
+                    _ => n,
+                }),
                 fields: self.field_patterns(fields),
             },
             PatternKind::Extract(fields) => PatternKind::Extract(self.field_patterns(fields)),

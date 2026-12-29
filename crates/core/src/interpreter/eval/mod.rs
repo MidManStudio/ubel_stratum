@@ -765,31 +765,6 @@ impl<'ast> Interpreter<'ast> {
         }
     }
 
-    /// Prepare `program` and run a single named top-level function (awaiting it
-    /// if it is async, and starting the worker pool if the program spawns).
-    /// Used by `ubel test` so each test runs in an isolated interpreter without
-    /// ever executing `main`.
-    pub fn run_entry(&mut self, program: &'ast Program<'ast>, name: &str) -> Result<(), String> {
-        self.prepare_program(program)?;
-        self.run_prepared_entry(program, name)
-    }
-
-    /// Run a single named top-level function on an interpreter that has already
-    /// called [`Interpreter::prepare_program`]. Splitting setup from execution
-    /// lets `ubel test` ensure `@test(should_panic)` never swallows a
-    /// `const`/`static` initialization error or `extern` refusal.
-    pub fn run_prepared_entry(
-        &mut self,
-        program: &'ast Program<'ast>,
-        name:    &str,
-    ) -> Result<(), String> {
-        if Self::program_spawns(program) {
-            self.run_named_with_pool(program, name)
-        } else {
-            self.run_named(name)
-        }
-    }
-
     /// Call `main` (awaiting it if it is async) and report how it ended.
     pub(super) fn run_main(&mut self) -> Result<(), String> {
         self.run_named("main")

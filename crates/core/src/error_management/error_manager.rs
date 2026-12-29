@@ -165,6 +165,20 @@ impl ErrorManager {
         std::mem::take(&mut self.move_errors)
     }
 
+    // ── Test attribute checking ──────────────────────────────────
+
+    pub fn add_test_error(&mut self, error: TestError) {
+        if self.total_errors() < self.max_errors {
+            self.test_errors.push(error);
+        }
+    }
+
+    pub fn test_error_count(&self) -> usize { self.test_errors.len() }
+
+    pub fn take_test_errors(&mut self) -> Vec<TestError> {
+        std::mem::take(&mut self.test_errors)
+    }
+
     // ── Combined ─────────────────────────────────────────────────
 
     pub fn has_errors(&self) -> bool {

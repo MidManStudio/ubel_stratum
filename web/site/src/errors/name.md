@@ -10,7 +10,9 @@ Every example below was compiled with the real `ubel` binary, and the output sho
 
 **UndefinedName** — `` undefined name `x` ``
 
-A name is used that no `let`, parameter, function, type or import in scope defines. When a close match exists, the diagnostic adds `did you mean ...?`.
+A name is used that no `let`, parameter, function, type or import in scope defines. This includes a type written anywhere: an annotation, a field, a return type, a type argument, a cast or an `impl` target. When a close match exists, the diagnostic adds `did you mean ...?`.
+
+In the arguments of an `impl` or `extend` target, an undeclared name leaves that position open: `extend List<T>` covers every list, and `T` names the element inside the block.
 
 <!-- ubel-test: error NAME-001 -->
 ```ubel

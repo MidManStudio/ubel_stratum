@@ -1,0 +1,30 @@
+// tests/fixtures/ok_type_names_isolated.ubl
+// Names a type may be written with: declared types declared later in the
+// file, generic parameters, `Self`, `Str`, and builtins written in full.
+// Expected: zero errors, all assertions pass.
+
+struct Node { value: Id, label: Str }
+
+type Id = int
+
+struct Box<T> {
+    item: T
+    fn get(self) T { return self.item }
+    fn of(item: T) Self { return Box { item = item } }
+}
+
+fn first<T>(a: T, b: T) T { return a }
+
+fn main() void {
+    let n = Node { value = 3, label = "three" }
+    let s: Str = n.label
+    assert(s == "three", "Str is string")
+    let b: Box<Id> = Box.of(n.value)
+    assert(b.get() == 3, "a generic parameter and Self")
+    assert(first(1, 2) == 1, "a generic function")
+    let limit: std.time.Duration? = null
+    let l: std.collections.List<Id> = List.new()
+    l.push(b.get())
+    assert(l.len() == 1, "a builtin written in full")
+    println("type names ok")
+}

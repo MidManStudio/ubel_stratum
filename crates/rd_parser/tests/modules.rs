@@ -146,6 +146,42 @@ fn a_renamed_std_builtin_is_local_to_its_module() {
 }
 
 #[test]
+fn a_renamed_collection_is_the_real_type_in_a_linked_program() {
+    let entry = ("main.ubl", "summon a\nfn main() void { a.f() }\n");
+    for (import, written) in [
+        ("std.collections.List as Items", "Items<int>"),
+        ("std.collections.Set as Items", "Items<int>"),
+        ("std.collections.Queue as Items", "Items<int>"),
+        ("std.collections.Stack as Items", "Items<int>"),
+        ("std.collections.Dictionary as Items", "Items<int, int>"),
+        ("std.collections.List as Items", "Items"),
+        ("std.memory.Unique as Items", "Items<int>"),
+    ] {
+        let module = format!("summon {import}\npub fn f() {{ let x: {written} = 5 }}\n");
+        assert_eq!(codes(&[entry, ("a.ubl", &module)]), vec!["TYPE-101"], "{import} {written}");
+    }
+    // Keys and values keep their order.
+    let module = "summon std.collections.Dictionary as Items\n\
+                  pub fn f() { let d: Items<int, string> = Dictionary.new() d[1] = \"one\" let s: string = d[1] }\n";
+    assert_eq!(codes(&[entry, ("a.ubl", module)]), Vec::<&str>::new());
+    // The wrong number of type arguments is still reported.
+    let module = "summon std.collections.List as Items\npub fn f(x: Items<int, int>) { }\n";
+    assert_eq!(codes(&[entry, ("a.ubl", module)])[0], "TYPE-108");
+}
+
+#[test]
+fn a_bare_variant_pattern_is_not_taken_for_another_modules_item() {
+    run(&[
+        (
+            "main.ubl",
+            "summon a\nenum E { Move { x: int }, Quit }\n\
+             fn main() void {\n  a.f()\n  let e = E.Move { x = 1 }\n  match e {\n    Move { x } => assert(x == 1, \"v\"),\n    _ => { },\n  }\n}\n",
+        ),
+        ("a.ubl", "pub struct Move { pub x: int }\npub fn f() { }\n"),
+    ]);
+}
+
+#[test]
 fn an_unimported_item_of_another_module_is_not_visible() {
     for (main, other) in [
         // The entry module's items are not visible to a module that does not summon it.

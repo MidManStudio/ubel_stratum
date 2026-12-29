@@ -282,7 +282,11 @@ impl<'a, 'c, 'm> Check<'a, 'c, 'm> {
     fn pattern(&mut self, p: &Pattern<'a>, scrutinee: Option<&'a str>) {
         match p.kind {
             PatternKind::Struct { name, fields } => {
-                let owner = name.and_then(|n| self.shapes.get_key_value(n).map(|(k, _)| *k)).or(scrutinee);
+                // A name that is no struct is an enum variant: it has no private fields.
+                let owner = match name {
+                    Some(n) => self.shapes.get_key_value(n).map(|(k, _)| *k),
+                    None => scrutinee,
+                };
                 self.field_patterns(owner, fields, p.span);
             }
             PatternKind::Extract(fields) => self.field_patterns(scrutinee, fields, p.span),

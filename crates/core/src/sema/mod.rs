@@ -37,6 +37,7 @@ pub mod symbol_table;
 pub mod sema_context;
 pub mod type_table;
 pub mod name_resolution;
+mod type_names;
 pub mod lifetime_check;
 pub mod type_infer;
 pub mod tier_check;
@@ -71,6 +72,8 @@ pub fn analyse<'ast>(
 
     // ── Pass 1: Name resolution ──────────────────────────────────
     name_resolution::resolve(program, &mut ctx, &mut errors);
+    // Every written type names something; inference would accept any that does not.
+    type_names::check(program, &mut errors);
     if errors.has_errors() {
         return Err(errors);
     }
@@ -156,6 +159,12 @@ pub fn analyse<'ast>(
             }
         }
     }
+    if errors.has_errors() {
+        return Err(errors);
+    }
+
+    // ── Pass 8: `@test` discovery & validation (TB1) ───────────────
+    test_check::check(program, &mut ctx, &mut errors);
     if errors.has_errors() {
         return Err(errors);
     }

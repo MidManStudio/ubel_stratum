@@ -38,6 +38,20 @@ A type annotation is optional where the compiler can infer the type. It is
 checked where you write one: `let n: int = "three"` is
 [TYPE-101](../errors/type.md#type-101).
 
+A written type has to exist. A name that nothing declares is
+[NAME-001](../errors/name.md#name-001), wherever it is written:
+
+<!-- ubel-test: error NAME-001 -->
+```ubel
+struct Player { points: int }
+
+fn main() {
+    let p: Playr = 5      // did you mean `Player`?
+}
+```
+
+`Str` is another spelling of `string`.
+
 A name can be defined once per scope. A second `let` of the same name in the
 same block is an error; a block nested inside may define the name again:
 

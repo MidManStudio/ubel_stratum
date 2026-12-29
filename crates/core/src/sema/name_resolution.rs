@@ -1052,7 +1052,7 @@ fn find_similar(&self, target: &str) -> Option<String> {
     best.map(|(_, name)| name)
                 }}
 // ── Utility ───────────────────────────────────────────────────────
-fn edit_distance(a: &str, b: &str) -> usize {
+pub(crate) fn edit_distance(a: &str, b: &str) -> usize {
 
 let a: Vec<char> = a.chars().collect();
 
