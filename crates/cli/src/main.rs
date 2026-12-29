@@ -17,8 +17,8 @@ mod services;
 
 use clap::{Parser, Subcommand};
 use commands::{
-    build::BuildArgs, check::CheckArgs, debug_tokens::DebugTokensArgs, run::RunArgs, test::TestArgs,
-    GlobalOpts,
+    bench::BenchArgs, build::BuildArgs, check::CheckArgs, debug_tokens::DebugTokensArgs,
+    run::RunArgs, test::TestArgs, GlobalOpts,
 };
 
 #[derive(Parser)]
@@ -55,6 +55,8 @@ pub enum Commands {
     Build(BuildArgs),
     /// Discover and run `@test` functions in one or more .ubl files
     Test(TestArgs),
+    /// Discover and run `@bench` functions in one or more .ubl files
+    Bench(BenchArgs),
     /// [DEBUG] Print the token stream with positions
     ///
     /// Output format is internal and not guaranteed stable across versions.
@@ -78,6 +80,7 @@ fn main() {
         Commands::Run(args)         => commands::run::run(args, &global),
         Commands::Build(args)       => commands::build::run(args, &global),
         Commands::Test(args)        => commands::test::run(args, &global),
+        Commands::Bench(args)       => commands::bench::run(args, &global),
         Commands::DebugTokens(args) => commands::debug_tokens::run(args, &global),
     });
 

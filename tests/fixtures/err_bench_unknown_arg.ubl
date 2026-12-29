@@ -1,0 +1,5 @@
+// tests/fixtures/err_bench_unknown_arg.ubl
+// Expected: TEST-007 UnknownBenchArg.
+
+@bench(iters = 0)
+fn zero_iters() void {}

@@ -39,6 +39,17 @@ pub struct TestFnMeta {
     pub should_panic: bool,
 }
 
+/// Metadata recorded for each valid top-level `@bench` function by `sema::test_check`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BenchFnMeta {
+    pub name:      String,
+    pub span:      Span,
+    pub attr_span: Span,
+    pub ignore:    bool,
+    pub warmup:    Option<usize>,
+    pub iters:     Option<usize>,
+}
+
 /// The complete output of semantic analysis for one compilation unit.
 ///
 /// Pass this alongside `Program<'ast>` to any downstream consumer.
@@ -109,6 +120,10 @@ pub struct SemaContext {
     /// Valid top-level `@test` functions discovered by `sema::test_check`, in
     /// source declaration order.
     pub test_fns: Vec<TestFnMeta>,
+
+    /// Valid top-level `@bench` functions discovered by `sema::test_check`, in
+    /// source declaration order.
+    pub bench_fns: Vec<BenchFnMeta>,
 
     /// The type of each expression node, by its address. `expr_types` is keyed by span, and the segments of a dotted
     /// path (`h`, `h.data`) share one, so there the outer type overwrites the inner (S4a).

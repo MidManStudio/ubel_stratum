@@ -380,11 +380,16 @@ the borrow checker's job, and still unbuilt.
 | TEST-003 | DuplicateAttribute |
 | TEST-004 | UnknownArg |
 | TEST-005 | InvalidSignature |
+| TEST-006 | DuplicateBenchAttribute |
+| TEST-007 | UnknownBenchArg |
+| TEST-008 | InvalidBenchSignature |
 
-Fires from `sema/test_check.rs` (Pass 8). Validates `@test` placement,
-mutual exclusion between `@test` and `@bench`, duplicate `@test`,
-supported modifier arguments (`ignore`, `should_panic`), and zero-param
-`void` / `async` `Task<void>` signatures.
+Fires from `sema/test_check.rs` (Pass 8). Validates `@test` and `@bench`
+placement, mutual exclusion between `@test` and `@bench`, duplicate `@test`
+and `@bench`, supported modifier arguments (`ignore`, `should_panic` for
+`@test`; `ignore`, `warmup = <>=0>`, `iters = <>=1>` for `@bench`), and
+signatures (`void` / `async Task<void>` for `@test`; sync zero-param `void`
+for TB2 `@bench`, with `fn(b: Bencher)` and `async` arriving in TB3).
 
 **Adding a new variant:** append at the end of its class's range
 (don't renumber to keep things "tidy" — see above), add the `code()`

@@ -5,6 +5,7 @@
 // crates/cli/src/services/mod.rs
 //! Logic shared between commands.
 
+pub mod bench_runner;
 pub mod file_io;
 pub mod pipeline;
 pub mod test_runner;

@@ -1,0 +1,6 @@
+// tests/fixtures/err_bench_duplicate_attr.ubl
+// Expected: TEST-006 DuplicateBenchAttribute.
+
+@bench
+@bench
+fn duplicate_bench() void {}

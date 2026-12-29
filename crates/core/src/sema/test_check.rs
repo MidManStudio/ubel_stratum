@@ -10,12 +10,12 @@
 //! Does not touch `@cfg` evaluation (deferred until the `cfg` workstream lands)
 //! or module/import resolution.
 
-use crate::ast::common::{AttrArg, Attribute, Span};
+use crate::ast::common::{AttrArg, AttrOp, AttrValue, Attribute, Span};
 use crate::ast::declarations::{FunctionDecl, ReturnType};
 use crate::ast::root::{Item, Program};
 use crate::ast::types::TypeKind;
 use crate::error_management::{errors::TestError, ErrorManager};
-use crate::sema::sema_context::TestFnMeta;
+use crate::sema::sema_context::{BenchFnMeta, TestFnMeta};
 use crate::sema::SemaContext;
 
 /// Inspect every top-level item in `program`, validate `@test` attributes
@@ -80,7 +80,14 @@ fn check_function(
                 }
             }
             "bench" => {
-                if first_bench.is_none() {
+                if let Some(prev) = first_bench {
+                    errors.add_test_error(TestError::DuplicateBenchAttribute {
+                        fn_name:    f.name.to_string(),
+                        first_span: prev.span,
+                        dup_span:   attr.span,
+                    });
+                    had_error = true;
+                } else {
                     first_bench = Some(attr);
                 }
             }
@@ -88,11 +95,7 @@ fn check_function(
         }
     }
 
-    let Some(test_attr) = first_test else {
-        return;
-    };
-
-    if let Some(bench_attr) = first_bench {
+    if let (Some(test_attr), Some(bench_attr)) = (first_test, first_bench) {
         errors.add_test_error(TestError::ConflictingAttributes {
             fn_name:    f.name.to_string(),
             test_span:  test_attr.span,
@@ -100,6 +103,15 @@ fn check_function(
         });
         return;
     }
+
+    if let Some(bench_attr) = first_bench {
+        check_bench_function(f, bench_attr, had_error, ctx, errors);
+        return;
+    }
+
+    let Some(test_attr) = first_test else {
+        return;
+    };
 
     let mut ignore = false;
     let mut should_panic = false;
@@ -147,6 +159,91 @@ fn check_function(
             ignore,
             should_panic,
         });
+    }
+}
+
+fn check_bench_function(
+    f:          &FunctionDecl<'_>,
+    bench_attr: &Attribute<'_>,
+    mut had_error: bool,
+    ctx:        &mut SemaContext,
+    errors:     &mut ErrorManager,
+) {
+    let mut ignore = false;
+    let mut warmup: Option<usize> = None;
+    let mut iters: Option<usize> = None;
+
+    for arg in bench_attr.args {
+        match arg {
+            AttrArg::Ident("ignore") => ignore = true,
+            AttrArg::Named { key: "warmup", op: AttrOp::Eq, value: AttrValue::Int(n) } if *n >= 0 => {
+                warmup = Some(*n as usize);
+            }
+            AttrArg::Named { key: "iters", op: AttrOp::Eq, value: AttrValue::Int(n) } if *n >= 1 => {
+                iters = Some(*n as usize);
+            }
+            other => {
+                errors.add_test_error(TestError::UnknownBenchArg {
+                    arg:  format_attr_arg(other),
+                    span: bench_attr.span,
+                });
+                had_error = true;
+            }
+        }
+    }
+
+    if f.is_async {
+        errors.add_test_error(TestError::InvalidBenchSignature {
+            fn_name: f.name.to_string(),
+            reason:  "async `@bench` functions are not supported yet (planned for TB3)".to_string(),
+            span:    f.span,
+        });
+        had_error = true;
+    }
+
+    if !f.params.is_empty() {
+        errors.add_test_error(TestError::InvalidBenchSignature {
+            fn_name: f.name.to_string(),
+            reason:  format!(
+                "expected 0 parameters, found {} (`fn(b: Bencher)` arrives in TB3)",
+                f.params.len()
+            ),
+            span: f.span,
+        });
+        had_error = true;
+    }
+
+    if let Some(reason) = validate_bench_return_type(f.return_type) {
+        errors.add_test_error(TestError::InvalidBenchSignature {
+            fn_name: f.name.to_string(),
+            reason,
+            span: f.return_type.map_or(f.span, |rt| rt.ty.span),
+        });
+        had_error = true;
+    }
+
+    if !had_error {
+        ctx.bench_fns.push(BenchFnMeta {
+            name:      f.name.to_string(),
+            span:      f.span,
+            attr_span: bench_attr.span,
+            ignore,
+            warmup,
+            iters,
+        });
+    }
+}
+
+fn validate_bench_return_type(return_type: Option<ReturnType<'_>>) -> Option<String> {
+    let Some(rt) = return_type else {
+        return None;
+    };
+    if rt.is_fallible {
+        return Some("benchmark function cannot have a fallible return type (`!`)".to_string());
+    }
+    match rt.ty.kind {
+        TypeKind::Void => None,
+        _ => Some("benchmark function must return `void` (or omit the return type)".to_string()),
     }
 }
 
@@ -321,6 +418,83 @@ mod tests {
         assert!(ctx.test_fns.is_empty());
         let errs = errors.take_test_errors();
         // both(1) + dup(1) + bad_arg(1) + bad_sig params(1) + bad_sig return(1) = 5
+        assert_eq!(errs.len(), 5);
+    }
+
+    #[test]
+    fn collects_valid_bench_and_modifiers() {
+        let arena = AstArena::new();
+        let plain = arena.alloc_slice_copy(&[Attribute {
+            name: "bench", args: &[], span: span_n(1),
+        }]);
+        let tuned = arena.alloc_slice_copy(&[Attribute {
+            name: "bench",
+            args: arena.alloc_slice_copy(&[
+                AttrArg::Ident("ignore"),
+                AttrArg::Named { key: "warmup", op: AttrOp::Eq, value: AttrValue::Int(3) },
+                AttrArg::Named { key: "iters", op: AttrOp::Eq, value: AttrValue::Int(25) },
+            ]),
+            span: span_n(3),
+        }]);
+        let void_ty = arena.alloc(Type { kind: TypeKind::Void, span: span_n(5) });
+        let items = arena.alloc_slice_copy(&[
+            make_fn("b1", plain, false, &[], None, span_n(2)),
+            make_fn("b2", tuned, false, &[], Some(ReturnType { ty: void_ty, is_fallible: false }), span_n(4)),
+        ]);
+        let prog = empty_program(&arena, items);
+        let mut ctx = SemaContext::new();
+        let mut errors = ErrorManager::new(String::new());
+        check(&prog, &mut ctx, &mut errors);
+        assert!(!errors.has_errors());
+        assert_eq!(ctx.bench_fns.len(), 2);
+        assert_eq!(ctx.bench_fns[0].name, "b1");
+        assert!(!ctx.bench_fns[0].ignore);
+        assert_eq!(ctx.bench_fns[0].warmup, None);
+        assert_eq!(ctx.bench_fns[0].iters, None);
+        assert_eq!(ctx.bench_fns[1].name, "b2");
+        assert!(ctx.bench_fns[1].ignore);
+        assert_eq!(ctx.bench_fns[1].warmup, Some(3));
+        assert_eq!(ctx.bench_fns[1].iters, Some(25));
+    }
+
+    #[test]
+    fn rejects_bench_duplicate_unknown_arg_and_bad_sig() {
+        let arena = AstArena::new();
+        let int_ty = arena.alloc(Type { kind: TypeKind::Int, span: span_n(10) });
+        let dup = arena.alloc_slice_copy(&[
+            Attribute { name: "bench", args: &[], span: span_n(1) },
+            Attribute { name: "bench", args: &[], span: span_n(2) },
+        ]);
+        let bad_arg = arena.alloc_slice_copy(&[Attribute {
+            name: "bench",
+            args: arena.alloc_slice_copy(&[
+                AttrArg::Named { key: "iters", op: AttrOp::Eq, value: AttrValue::Int(0) },
+            ]),
+            span: span_n(3),
+        }]);
+        let bad_async = arena.alloc_slice_copy(&[Attribute {
+            name: "bench", args: &[], span: span_n(4),
+        }]);
+        let bad_sig = arena.alloc_slice_copy(&[Attribute {
+            name: "bench", args: &[], span: span_n(5),
+        }]);
+        let params = arena.alloc_slice_copy(&[Param {
+            kind: ParamKind::Named { mutable: false, name: "x", ty: Some(int_ty), default: None },
+            span: span_n(6),
+        }]);
+        let items = arena.alloc_slice_copy(&[
+            make_fn("dup", dup, false, &[], None, span_n(11)),
+            make_fn("bad_arg", bad_arg, false, &[], None, span_n(12)),
+            make_fn("bad_async", bad_async, true, &[], None, span_n(13)),
+            make_fn("bad_sig", bad_sig, false, params, Some(ReturnType { ty: int_ty, is_fallible: false }), span_n(14)),
+        ]);
+        let prog = empty_program(&arena, items);
+        let mut ctx = SemaContext::new();
+        let mut errors = ErrorManager::new(String::new());
+        check(&prog, &mut ctx, &mut errors);
+        assert!(ctx.bench_fns.is_empty());
+        let errs = errors.take_test_errors();
+        // dup(1) + bad_arg(1) + bad_async(1) + bad_sig params(1) + bad_sig return(1) = 5
         assert_eq!(errs.len(), 5);
     }
 }

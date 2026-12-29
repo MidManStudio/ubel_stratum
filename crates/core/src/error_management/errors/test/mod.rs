@@ -37,6 +37,26 @@ pub enum TestError {
         reason: String,
         span: Span,
     },
+
+    /// The same `@bench` attribute appeared more than once on one function.
+    DuplicateBenchAttribute {
+        fn_name: String,
+        first_span: Span,
+        dup_span: Span,
+    },
+
+    /// An argument inside `@bench(...)` is not one of the supported modifiers.
+    UnknownBenchArg {
+        arg: String,
+        span: Span,
+    },
+
+    /// A `@bench` function has parameters, is async, or has an invalid return type.
+    InvalidBenchSignature {
+        fn_name: String,
+        reason: String,
+        span: Span,
+    },
 }
 
 impl TestError {
@@ -47,6 +67,9 @@ impl TestError {
             TestError::DuplicateAttribute { dup_span, .. } => *dup_span,
             TestError::UnknownArg { span, .. } => *span,
             TestError::InvalidSignature { span, .. } => *span,
+            TestError::DuplicateBenchAttribute { dup_span, .. } => *dup_span,
+            TestError::UnknownBenchArg { span, .. } => *span,
+            TestError::InvalidBenchSignature { span, .. } => *span,
         }
     }
 
@@ -67,6 +90,15 @@ impl TestError {
             TestError::InvalidSignature { fn_name, reason, .. } => {
                 format!("invalid `@test` signature on `{fn_name}`: {reason}")
             }
+            TestError::DuplicateBenchAttribute { fn_name, .. } => {
+                format!("duplicate `@bench` attribute on function `{fn_name}`")
+            }
+            TestError::UnknownBenchArg { arg, .. } => {
+                format!("unknown `@bench` argument `{arg}`")
+            }
+            TestError::InvalidBenchSignature { fn_name, reason, .. } => {
+                format!("invalid `@bench` signature on `{fn_name}`: {reason}")
+            }
         }
     }
 
@@ -85,7 +117,16 @@ impl TestError {
                 Some("supported `@test` arguments are `ignore` and `should_panic`".to_string())
             }
             TestError::InvalidSignature { .. } => {
-                Some("a `@test` function must take no parameters and return `void` (or `async` returning `void`/`Task<void>`)".to_string())
+                Some("a `@test` function must take no parameters and return `void` (or `async` returning `Task<void>`)".to_string())
+            }
+            TestError::DuplicateBenchAttribute { .. } => {
+                Some("combine modifiers into one attribute, e.g. `@bench(warmup = 5, iters = 50)`".to_string())
+            }
+            TestError::UnknownBenchArg { .. } => {
+                Some("supported `@bench` arguments are `ignore`, `warmup = <>=0>`, and `iters = <>=1>`".to_string())
+            }
+            TestError::InvalidBenchSignature { .. } => {
+                Some("a TB2 `@bench` function must be sync, take 0 parameters, and return `void` (or omit the return type)".to_string())
             }
         }
     }
@@ -106,8 +147,11 @@ impl crate::error_management::render::Diagnosable for TestError {
             TestError::InvalidTarget { .. }         => "TEST-001",
             TestError::ConflictingAttributes { .. } => "TEST-002",
             TestError::DuplicateAttribute { .. }    => "TEST-003",
-            TestError::UnknownArg { .. }            => "TEST-004",
-            TestError::InvalidSignature { .. }      => "TEST-005",
+            TestError::UnknownArg { .. }              => "TEST-004",
+            TestError::InvalidSignature { .. }        => "TEST-005",
+            TestError::DuplicateBenchAttribute { .. } => "TEST-006",
+            TestError::UnknownBenchArg { .. }         => "TEST-007",
+            TestError::InvalidBenchSignature { .. }   => "TEST-008",
         }
     }
 
@@ -122,6 +166,9 @@ impl crate::error_management::render::Diagnosable for TestError {
             }
             TestError::DuplicateAttribute { first_span, .. } => {
                 vec![(*first_span, "first `@test` written here".to_string())]
+            }
+            TestError::DuplicateBenchAttribute { first_span, .. } => {
+                vec![(*first_span, "first `@bench` written here".to_string())]
             }
             _ => Vec::new(),
         }

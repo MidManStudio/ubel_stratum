@@ -1,0 +1,203 @@
+// crates/cli/tests/bench_cmd_tests.rs
+//! End-to-end tests for `ubel bench` (TB2 MVP).
+
+use assert_cmd::Command;
+use predicates::prelude::PredicateBooleanExt;
+use predicates::str::contains;
+use std::io::Write;
+use tempfile::NamedTempFile;
+
+fn ubl(source: &str) -> NamedTempFile {
+    let mut f = tempfile::Builder::new().suffix(".ubl").tempfile().unwrap();
+    f.write_all(source.as_bytes()).unwrap();
+    f
+}
+
+fn ubel() -> Command {
+    Command::cargo_bin("ubel").unwrap()
+}
+
+#[test]
+fn bench_runs_plain_and_tuned_benchmarks() {
+    let src = r#"
+@bench
+fn sum_loop() void {
+    let mut i = 0
+    let mut total = 0
+    while i < 20 {
+        total += i
+        i += 1
+    }
+    assert.eq(total, 190)
+}
+
+@bench(warmup = 1, iters = 3)
+fn tuned_work() {
+    let x = 2 + 2
+    assert.eq(x, 4)
+}
+
+@bench(ignore)
+fn skipped_bench() void {
+    panic("must not run")
+}
+"#;
+    let f = ubl(src);
+    ubel()
+        .arg("bench").arg(f.path())
+        .assert()
+        .success()
+        .stdout(contains("sum_loop ... ok"))
+        .stdout(contains("tuned_work ... ok"))
+        .stdout(contains("skipped_bench ... ignored"))
+        .stdout(contains("2 measured; 0 failed; 1 ignored"));
+}
+
+#[test]
+fn bench_isolates_statics_between_benchmarks() {
+    let src = r#"
+static COUNTER: int = 0
+
+@bench(warmup = 0, iters = 1)
+fn first_bumps_counter() void {
+    COUNTER += 1
+    assert.eq(COUNTER, 1)
+}
+
+@bench(warmup = 0, iters = 1)
+fn second_sees_fresh_counter() void {
+    assert.eq(COUNTER, 0)
+    COUNTER += 1
+    assert.eq(COUNTER, 1)
+}
+"#;
+    let f = ubl(src);
+    ubel()
+        .arg("bench").arg(f.path())
+        .assert()
+        .success()
+        .stdout(contains("2 measured; 0 failed; 0 ignored"));
+}
+
+#[test]
+fn bench_ignores_main_with_warning_while_check_stays_quiet() {
+    let src = r#"
+fn main() void {
+    panic("main must not run under ubel bench")
+}
+
+@bench(warmup = 0, iters = 2)
+fn passes_without_main() void {
+    assert.eq(1, 1)
+}
+"#;
+    let f = ubl(src);
+    ubel()
+        .arg("bench").arg(f.path())
+        .assert()
+        .success()
+        .stderr(contains("ignores"))
+        .stdout(contains("passes_without_main ... ok"));
+
+    ubel()
+        .arg("check").arg(f.path())
+        .assert()
+        .success()
+        .stderr(contains("ignores").not());
+}
+
+#[test]
+fn bench_list_filter_exact_overrides_and_json_work() {
+    let src = r#"
+@bench
+fn alpha() void {
+    assert.true(true)
+}
+
+@bench
+fn alpha_two() void {
+    assert.true(true)
+}
+
+@bench(ignore)
+fn beta() void {
+    assert.true(true)
+}
+"#;
+    let f = ubl(src);
+
+    ubel()
+        .arg("bench").arg(f.path()).arg("--list")
+        .assert()
+        .success()
+        .stdout(contains("alpha"))
+        .stdout(contains("alpha_two"))
+        .stdout(contains("beta (ignored)"));
+
+    ubel()
+        .arg("bench").arg(f.path()).arg("--filter").arg("alpha").arg("--warmup").arg("0").arg("--iters").arg("2")
+        .assert()
+        .success()
+        .stdout(contains("2 measured; 0 failed; 0 ignored"));
+
+    ubel()
+        .arg("bench").arg(f.path()).arg("--exact").arg("alpha").arg("--warmup").arg("1").arg("--iters").arg("4").arg("--json")
+        .assert()
+        .success()
+        .stdout(contains("\"ok\": true"))
+        .stdout(contains("\"name\": \"alpha\""))
+        .stdout(contains("\"warmup\": 1"))
+        .stdout(contains("\"iters\": 4"))
+        .stdout(contains("\"iterations\": 4"))
+        .stdout(contains("\"measured\": 1"));
+}
+
+#[test]
+fn bench_reports_bench_diagnostic_codes_and_usage_errors() {
+    let dup = ubl("@bench\n@bench\nfn twice() void {}\n");
+    ubel()
+        .arg("bench").arg(dup.path())
+        .assert()
+        .code(1)
+        .stderr(contains("TEST-006"));
+
+    let unknown_arg = ubl("@bench(iters = 0)\nfn bad_arg() void {}\n");
+    ubel()
+        .arg("bench").arg(unknown_arg.path())
+        .assert()
+        .code(1)
+        .stderr(contains("TEST-007"));
+
+    let bad_sig = ubl("@bench\nfn takes_arg(x: int) void {}\n");
+    ubel()
+        .arg("bench").arg(bad_sig.path())
+        .assert()
+        .code(1)
+        .stderr(contains("TEST-008"));
+
+    let bad_async = ubl("@bench\nasync fn async_bench() Task<void> {}\n");
+    ubel()
+        .arg("bench").arg(bad_async.path())
+        .assert()
+        .code(1)
+        .stderr(contains("TEST-008"));
+
+    let ok = ubl("@bench\nfn b() void {}\n");
+    ubel()
+        .arg("bench").arg(ok.path()).arg("--iters").arg("0")
+        .assert()
+        .code(2);
+}
+
+#[test]
+fn bench_discovers_across_multiple_explicit_files() {
+    let a = ubl("@bench(warmup = 0, iters = 1)\nfn from_a() void { assert.eq(1, 1) }\n");
+    let b = ubl("@bench(warmup = 0, iters = 1)\nfn from_b() void { assert.eq(2, 2) }\n");
+    ubel()
+        .arg("bench").arg(a.path()).arg(b.path())
+        .assert()
+        .success()
+        .stdout(contains("from_a ... ok"))
+        .stdout(contains("from_b ... ok"))
+        .stdout(contains("2 measured; 0 failed; 0 ignored"));
+}

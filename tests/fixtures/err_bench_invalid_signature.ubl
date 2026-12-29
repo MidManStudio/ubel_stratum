@@ -1,0 +1,5 @@
+// tests/fixtures/err_bench_invalid_signature.ubl
+// Expected: TEST-008 InvalidBenchSignature.
+
+@bench
+fn takes_param(x: int) void {}
