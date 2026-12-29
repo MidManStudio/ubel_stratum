@@ -213,6 +213,21 @@ fn two_args<'a>(name: &str, args: &'a [Value]) -> Result<(&'a Value, &'a Value),
     Ok((&args[0], &args[1]))
 }
 
+/// Optimization barrier for benchmarks (`black_box(value)`).
+///
+/// In the tree-walking interpreter this simply returns a clone of `value`
+/// through `std::hint::black_box` so the signature and runtime behavior match
+/// Criterion-style benchmarks; sema preserves the exact argument type `T`.
+pub fn black_box(args: &[Value]) -> EvalResult {
+    if args.len() != 1 {
+        return Err(Signal::Panic(format!(
+            "black_box() expects exactly 1 argument, got {}",
+            args.len()
+        )));
+    }
+    Ok(std::hint::black_box(args[0].clone()))
+}
+
 fn numeric_to_f64(v: &Value) -> Option<f64> {
     match v {
         Value::Int(n)    => Some(*n as f64),
@@ -297,5 +312,14 @@ mod tests {
         let dict = Value::Dict(Rc::new(RefCell::new(vec![(Value::str_from("k"), Value::Int(1))])));
         assert!(assert_contains(&[dict.clone(), Value::str_from("k")]).is_ok());
         assert!(assert_contains(&[dict, Value::str_from("missing")]).is_err());
+    }
+
+    #[test]
+    fn black_box_returns_value_and_checks_arity() {
+        assert_eq!(black_box(&[Value::Int(42)]).unwrap(), Value::Int(42));
+        let s = Value::str_from("bench");
+        assert_eq!(black_box(&[s.clone()]).unwrap(), s);
+        assert!(black_box(&[]).is_err());
+        assert!(black_box(&[Value::Int(1), Value::Int(2)]).is_err());
     }
 }

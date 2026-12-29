@@ -1815,6 +1815,7 @@ fn eval_method_call(
         }
         Value::Sync(obj) => return interp.sync_object_method(obj, method_name, args),
         Value::Duration(_) | Value::Instant(_) => return interp.time_method(&receiver, method_name, args),
+        Value::Bencher(cell) => return interp.bencher_method(cell, method_name, args),
         // A method called on a guard (AS5b) runs on the copy of the contents that it holds.
         Value::Guard(g) => {
             let inner_val = g.value().map_err(Signal::Panic)?;

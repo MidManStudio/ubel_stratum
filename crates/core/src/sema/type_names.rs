@@ -34,7 +34,7 @@ use super::{name_resolution::edit_distance, type_table::SyncKind};
 /// `SyncKind::from_name`; `int`, `List<T>` and the rest have their own
 /// `TypeKind` and never reach this pass as names.
 const BUILTIN_TYPES: &[&str] =
-    &["Unique", "Shared", "SyncShared", "Ptr", "Pool", "Handle", "Duration", "Instant", "Str"];
+    &["Unique", "Shared", "SyncShared", "Ptr", "Pool", "Handle", "Duration", "Instant", "Bencher", "Str"];
 
 struct Names<'a, 'e> {
     /// Structs, enums, traits, type aliases and imported names.

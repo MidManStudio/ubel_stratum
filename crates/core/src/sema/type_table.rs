@@ -333,6 +333,8 @@ pub enum SemaType {
     Duration,
     /// A point on the monotonic clock (AS5e), copied like an `int`.
     Instant,
+    /// Criterion-style benchmark harness passed to `@bench fn(b: Bencher)` (TB3).
+    Bencher,
 
     // ── Function types ───────────────────────────────────────────
     Function {
@@ -445,6 +447,7 @@ impl SemaType {
             SemaType::Void    => "void".into(),
             SemaType::Duration => "Duration".into(),
             SemaType::Instant  => "Instant".into(),
+            SemaType::Bencher  => "Bencher".into(),
             SemaType::Null    => "null".into(),
 
             SemaType::I8    => "i8".into(),
@@ -630,7 +633,7 @@ enum Internable {
     Float, Double, Bool, Char, Str, Void,
     I8, I16, I32, I64, U8, U16, U32, U64,
     F32, F64, Isize, Usize,
-    Null, Unknown, Duration, Instant,
+    Null, Unknown, Duration, Instant, Bencher,
     /// `SemaType::Param(usize)` — see that variant's own doc comment.
     /// Interned by index alone (not per-declaration), so `Param(0)`
     /// inside one generic decl's stored signature and `Param(0)`
@@ -680,6 +683,7 @@ impl TypeTable {
             SemaType::Void    => Some(Internable::Void),
             SemaType::Duration => Some(Internable::Duration),
             SemaType::Instant  => Some(Internable::Instant),
+            SemaType::Bencher  => Some(Internable::Bencher),
             // BUG FIX (TYPE-101 "expected u8, found u8" et al.) — these
             // eight sized-integer/float variants were declared on
             // `Internable` itself (and on `SemaType`) but never actually

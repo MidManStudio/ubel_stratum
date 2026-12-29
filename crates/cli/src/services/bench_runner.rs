@@ -224,34 +224,31 @@ pub fn run_bench_file(
         }
 
         let mut failure: Option<String> = None;
-        for _ in 0..warmup {
-            if let Err(err) = interp.run_prepared_entry(&program, &meta.name) {
-                failure = Some(err);
-                break;
-            }
-        }
-
-        if let Some(msg) = failure {
-            benchmarks.push(BenchCaseReport {
-                name:    meta.name.clone(),
-                file:    file_display.clone(),
-                result:  BenchStatus::Failed,
-                warmup,
-                iters,
-                stats:   None,
-                message: Some(msg),
-            });
-            continue;
-        }
-
         let mut samples_ns = Vec::with_capacity(iters);
-        for _ in 0..iters {
-            let started = Instant::now();
-            match interp.run_prepared_entry(&program, &meta.name) {
-                Ok(()) => samples_ns.push(started.elapsed().as_nanos().min(u64::MAX as u128) as u64),
-                Err(err) => {
+
+        if meta.has_bencher {
+            match interp.run_prepared_bench(&program, &meta.name, warmup, iters) {
+                Ok(samples) => samples_ns = samples,
+                Err(err)    => failure = Some(err),
+            }
+        } else {
+            for _ in 0..warmup {
+                if let Err(err) = interp.run_prepared_entry(&program, &meta.name) {
                     failure = Some(err);
                     break;
+                }
+            }
+
+            if failure.is_none() {
+                for _ in 0..iters {
+                    let started = Instant::now();
+                    match interp.run_prepared_entry(&program, &meta.name) {
+                        Ok(()) => samples_ns.push(started.elapsed().as_nanos().min(u64::MAX as u128) as u64),
+                        Err(err) => {
+                            failure = Some(err);
+                            break;
+                        }
+                    }
                 }
             }
         }

@@ -1,20 +1,20 @@
 @CONFIG(
   version    -> "1.0.0"
-  generated  -> "2026-12-29T12:50:20Z"
+  generated  -> "2026-12-29T15:25:13Z"
   debug_mode -> "off"
 )
 
 @DATA(
   template      = ".mdix/patches/patch.mdix"
-  template_hash = "72de1340f0ed"
-  last_run      = "2026-12-29T12:50:20Z"
+  template_hash = "b9d8a81240d6"
+  last_run      = "2026-12-29T15:25:13Z"
   new_this_run  = 0
   overridden    = 0
   skipped       = 0
   deleted       = 0
   renamed       = 0
   moved         = 0
-  updated       = 7
+  updated       = 2
 
   created_files::
     ".mdix/replacements/replacements.mdix"
@@ -43,6 +43,7 @@
     "tests/fixtures/err_bench_duplicate_attr.ubl"
     "tests/fixtures/err_bench_invalid_signature.ubl"
     "tests/fixtures/err_bench_unknown_arg.ubl"
+    "tests/fixtures/err_bench_wrong_param_type.ubl"
     "tests/fixtures/err_cfg_syntax_combined.ubl"
     "tests/fixtures/err_cfg_syntax_isolated.ubl"
     "tests/fixtures/err_test_and_bench_conflict.ubl"
@@ -53,6 +54,7 @@
     "tests/fixtures/err_type_names_combined.ubl"
     "tests/fixtures/err_type_names_isolated.ubl"
     "tests/fixtures/ok_bench_attr_basic.ubl"
+    "tests/fixtures/ok_bench_bencher.ubl"
     "tests/fixtures/ok_cfg_syntax_combined.ubl"
     "tests/fixtures/ok_cfg_syntax_isolated.ubl"
     "tests/fixtures/ok_test_async_and_traits.ubl"

@@ -11,7 +11,7 @@
 //! or module/import resolution.
 
 use crate::ast::common::{AttrArg, AttrOp, AttrValue, Attribute, Span};
-use crate::ast::declarations::{FunctionDecl, ReturnType};
+use crate::ast::declarations::{FunctionDecl, Param, ParamKind, ReturnType};
 use crate::ast::root::{Item, Program};
 use crate::ast::types::TypeKind;
 use crate::error_management::{errors::TestError, ErrorManager};
@@ -201,17 +201,31 @@ fn check_bench_function(
         had_error = true;
     }
 
-    if !f.params.is_empty() {
-        errors.add_test_error(TestError::InvalidBenchSignature {
-            fn_name: f.name.to_string(),
-            reason:  format!(
-                "expected 0 parameters, found {} (`fn(b: Bencher)` arrives in TB3)",
-                f.params.len()
-            ),
-            span: f.span,
-        });
-        had_error = true;
-    }
+    let has_bencher = match f.params {
+        [] => false,
+        [param] if is_bencher_param(param) => true,
+        [param] => {
+            errors.add_test_error(TestError::InvalidBenchSignature {
+                fn_name: f.name.to_string(),
+                reason:  "a `@bench` parameter must have type `Bencher`".to_string(),
+                span:    param.span,
+            });
+            had_error = true;
+            false
+        }
+        _ => {
+            errors.add_test_error(TestError::InvalidBenchSignature {
+                fn_name: f.name.to_string(),
+                reason:  format!(
+                    "expected 0 parameters or 1 `Bencher` parameter, found {}",
+                    f.params.len()
+                ),
+                span: f.span,
+            });
+            had_error = true;
+            false
+        }
+    };
 
     if let Some(reason) = validate_bench_return_type(f.return_type) {
         errors.add_test_error(TestError::InvalidBenchSignature {
@@ -224,14 +238,23 @@ fn check_bench_function(
 
     if !had_error {
         ctx.bench_fns.push(BenchFnMeta {
-            name:      f.name.to_string(),
-            span:      f.span,
-            attr_span: bench_attr.span,
+            name:        f.name.to_string(),
+            span:        f.span,
+            attr_span:   bench_attr.span,
             ignore,
             warmup,
             iters,
+            has_bencher,
         });
     }
+}
+
+fn is_bencher_param(param: &Param<'_>) -> bool {
+    let ty = match &param.kind {
+        ParamKind::Named { ty: Some(t), .. } | ParamKind::Discard { ty: Some(t) } => *t,
+        _ => return false,
+    };
+    matches!(ty.kind, TypeKind::Named { path, args } if path == ["Bencher"] && args.is_empty())
 }
 
 fn validate_bench_return_type(return_type: Option<ReturnType<'_>>) -> Option<String> {
@@ -451,10 +474,47 @@ mod tests {
         assert!(!ctx.bench_fns[0].ignore);
         assert_eq!(ctx.bench_fns[0].warmup, None);
         assert_eq!(ctx.bench_fns[0].iters, None);
+        assert!(!ctx.bench_fns[0].has_bencher);
         assert_eq!(ctx.bench_fns[1].name, "b2");
         assert!(ctx.bench_fns[1].ignore);
         assert_eq!(ctx.bench_fns[1].warmup, Some(3));
         assert_eq!(ctx.bench_fns[1].iters, Some(25));
+        assert!(!ctx.bench_fns[1].has_bencher);
+    }
+
+    #[test]
+    fn accepts_bencher_param_and_rejects_wrong_param_type() {
+        let arena = AstArena::new();
+        let attr = arena.alloc_slice_copy(&[Attribute {
+            name: "bench", args: &[], span: span_n(1),
+        }]);
+        let bencher_path = arena.alloc_slice_copy(&["Bencher"]);
+        let bencher_ty = arena.alloc(Type {
+            kind: TypeKind::Named { path: bencher_path, args: &[] },
+            span: span_n(2),
+        });
+        let int_ty = arena.alloc(Type { kind: TypeKind::Int, span: span_n(3) });
+        let ok_params = arena.alloc_slice_copy(&[Param {
+            kind: ParamKind::Named { mutable: false, name: "b", ty: Some(bencher_ty), default: None },
+            span: span_n(4),
+        }]);
+        let bad_params = arena.alloc_slice_copy(&[Param {
+            kind: ParamKind::Named { mutable: false, name: "x", ty: Some(int_ty), default: None },
+            span: span_n(5),
+        }]);
+        let items = arena.alloc_slice_copy(&[
+            make_fn("ok_b", attr, false, ok_params, None, span_n(6)),
+            make_fn("bad_p", attr, false, bad_params, None, span_n(7)),
+        ]);
+        let prog = empty_program(&arena, items);
+        let mut ctx = SemaContext::new();
+        let mut errors = ErrorManager::new(String::new());
+        check(&prog, &mut ctx, &mut errors);
+        assert_eq!(ctx.bench_fns.len(), 1);
+        assert_eq!(ctx.bench_fns[0].name, "ok_b");
+        assert!(ctx.bench_fns[0].has_bencher);
+        let errs = errors.take_test_errors();
+        assert_eq!(errs.len(), 1);
     }
 
     #[test]

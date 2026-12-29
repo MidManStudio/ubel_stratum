@@ -42,12 +42,13 @@ pub struct TestFnMeta {
 /// Metadata recorded for each valid top-level `@bench` function by `sema::test_check`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BenchFnMeta {
-    pub name:      String,
-    pub span:      Span,
-    pub attr_span: Span,
-    pub ignore:    bool,
-    pub warmup:    Option<usize>,
-    pub iters:     Option<usize>,
+    pub name:        String,
+    pub span:        Span,
+    pub attr_span:   Span,
+    pub ignore:      bool,
+    pub warmup:      Option<usize>,
+    pub iters:       Option<usize>,
+    pub has_bencher: bool,
 }
 
 /// The complete output of semantic analysis for one compilation unit.

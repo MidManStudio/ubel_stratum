@@ -126,7 +126,7 @@ impl TestError {
                 Some("supported `@bench` arguments are `ignore`, `warmup = <>=0>`, and `iters = <>=1>`".to_string())
             }
             TestError::InvalidBenchSignature { .. } => {
-                Some("a TB2 `@bench` function must be sync, take 0 parameters, and return `void` (or omit the return type)".to_string())
+                Some("a `@bench` function must be sync, take either 0 parameters or 1 `Bencher` parameter (`fn(b: Bencher)`), and return `void` (or omit the return type)".to_string())
             }
         }
     }

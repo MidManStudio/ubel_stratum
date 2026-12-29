@@ -765,6 +765,154 @@ impl<'ast> Interpreter<'ast> {
         }
     }
 
+    /// Run a TB3 benchmark function that takes `b: Bencher` and return its
+    /// measured sample durations in nanoseconds.
+    pub fn run_prepared_bench(
+        &mut self,
+        program: &'ast Program<'ast>,
+        name:    &str,
+        warmup:  usize,
+        iters:   usize,
+    ) -> Result<Vec<u64>, String> {
+        let _ = program;
+        let entry_val = self.env.get(name).cloned()
+            .ok_or_else(|| format!("no `{name}` function found"))?;
+        let Value::Function(id) = entry_val else {
+            return Err(format!("`{name}` is not a function"));
+        };
+        let state = Rc::new(std::cell::RefCell::new(
+            crate::interpreter::value::BencherState {
+                warmup,
+                iters,
+                samples_ns:  Vec::new(),
+                iter_called: false,
+            },
+        ));
+        match self.call_function(id, &[Value::Bencher(Rc::clone(&state))]) {
+            Ok(_) | Err(Signal::Return(_)) => {}
+            Err(Signal::Panic(msg)) => return Err(format!("panic: {}", msg)),
+            Err(Signal::Fail(v))    => return Err(format!("unhandled fail: {}", v)),
+            Err(Signal::Break(_))   => return Err("break outside loop".to_string()),
+            Err(Signal::Continue)   => return Err("continue outside loop".to_string()),
+            Err(Signal::Cancelled)  => return Err("cancelled: a cancelled task was awaited where nothing absorbs the cancellation".to_string()),
+        }
+        let borrowed = state.borrow();
+        if !borrowed.iter_called {
+            return Err(format!(
+                "`{name}` did not call `b.iter(...)` or `b.iter_with_setup(...)`"
+            ));
+        }
+        Ok(borrowed.samples_ns.clone())
+    }
+
+    /// Dispatch `Bencher.iter` and `Bencher.iter_with_setup` (TB3).
+    pub fn bencher_method(
+        &mut self,
+        cell:        &Rc<std::cell::RefCell<crate::interpreter::value::BencherState>>,
+        method_name: &str,
+        args:        &[Value],
+    ) -> EvalResult {
+        match method_name {
+            "iter" => {
+                if args.len() != 1 {
+                    return Err(Signal::Panic(format!(
+                        "Bencher.iter() expects 1 argument, got {}",
+                        args.len()
+                    )));
+                }
+                let Value::Function(routine_id) = &args[0] else {
+                    return Err(Signal::Panic(format!(
+                        "Bencher.iter() expects a function, got {}",
+                        args[0].type_name()
+                    )));
+                };
+                let (warmup, iters) = {
+                    let mut st = cell.borrow_mut();
+                    if st.iter_called {
+                        return Err(Signal::Panic(
+                            "Bencher.iter() or iter_with_setup() can only be called once per benchmark".into()
+                        ));
+                    }
+                    st.iter_called = true;
+                    (st.warmup, st.iters)
+                };
+                for _ in 0..warmup {
+                    match self.call_function(*routine_id, &[]) {
+                        Ok(_) | Err(Signal::Return(_)) => {}
+                        Err(e) => return Err(e),
+                    }
+                }
+                let mut samples = Vec::with_capacity(iters);
+                for _ in 0..iters {
+                    let started = std::time::Instant::now();
+                    match self.call_function(*routine_id, &[]) {
+                        Ok(_) | Err(Signal::Return(_)) => {}
+                        Err(e) => return Err(e),
+                    }
+                    samples.push(started.elapsed().as_nanos().min(u64::MAX as u128) as u64);
+                }
+                cell.borrow_mut().samples_ns = samples;
+                Ok(Value::Void)
+            }
+            "iter_with_setup" => {
+                if args.len() != 2 {
+                    return Err(Signal::Panic(format!(
+                        "Bencher.iter_with_setup() expects 2 arguments, got {}",
+                        args.len()
+                    )));
+                }
+                let Value::Function(setup_id) = &args[0] else {
+                    return Err(Signal::Panic(format!(
+                        "Bencher.iter_with_setup() expects a setup function as its first argument, got {}",
+                        args[0].type_name()
+                    )));
+                };
+                let Value::Function(routine_id) = &args[1] else {
+                    return Err(Signal::Panic(format!(
+                        "Bencher.iter_with_setup() expects a routine function as its second argument, got {}",
+                        args[1].type_name()
+                    )));
+                };
+                let (warmup, iters) = {
+                    let mut st = cell.borrow_mut();
+                    if st.iter_called {
+                        return Err(Signal::Panic(
+                            "Bencher.iter() or iter_with_setup() can only be called once per benchmark".into()
+                        ));
+                    }
+                    st.iter_called = true;
+                    (st.warmup, st.iters)
+                };
+                for _ in 0..warmup {
+                    let input = match self.call_function(*setup_id, &[]) {
+                        Ok(v) | Err(Signal::Return(v)) => v,
+                        Err(e) => return Err(e),
+                    };
+                    match self.call_function(*routine_id, &[input]) {
+                        Ok(_) | Err(Signal::Return(_)) => {}
+                        Err(e) => return Err(e),
+                    }
+                }
+                let mut samples = Vec::with_capacity(iters);
+                for _ in 0..iters {
+                    let input = match self.call_function(*setup_id, &[]) {
+                        Ok(v) | Err(Signal::Return(v)) => v,
+                        Err(e) => return Err(e),
+                    };
+                    let started = std::time::Instant::now();
+                    match self.call_function(*routine_id, &[input]) {
+                        Ok(_) | Err(Signal::Return(_)) => {}
+                        Err(e) => return Err(e),
+                    }
+                    samples.push(started.elapsed().as_nanos().min(u64::MAX as u128) as u64);
+                }
+                cell.borrow_mut().samples_ns = samples;
+                Ok(Value::Void)
+            }
+            _ => Err(Signal::Panic(format!("no method `{method_name}` on Bencher"))),
+        }
+    }
+
     /// Call `main` (awaiting it if it is async) and report how it ended.
     pub(super) fn run_main(&mut self) -> Result<(), String> {
         self.run_named("main")

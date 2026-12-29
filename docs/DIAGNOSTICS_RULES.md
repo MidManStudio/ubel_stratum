@@ -388,8 +388,10 @@ Fires from `sema/test_check.rs` (Pass 8). Validates `@test` and `@bench`
 placement, mutual exclusion between `@test` and `@bench`, duplicate `@test`
 and `@bench`, supported modifier arguments (`ignore`, `should_panic` for
 `@test`; `ignore`, `warmup = <>=0>`, `iters = <>=1>` for `@bench`), and
-signatures (`void` / `async Task<void>` for `@test`; sync zero-param `void`
-for TB2 `@bench`, with `fn(b: Bencher)` and `async` arriving in TB3).
+signatures (`void` / `async Task<void>` for `@test`; sync `fn()` or
+`fn(b: Bencher)` returning `void` for TB3 `@bench`, with `b.iter`,
+`b.iter_with_setup`, and `std.bench.black_box`; `async @bench` remains
+rejected with `TEST-008`).
 
 **Adding a new variant:** append at the end of its class's range
 (don't renumber to keep things "tidy" — see above), add the `code()`

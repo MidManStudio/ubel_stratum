@@ -96,6 +96,7 @@ impl<'a> InferCtx<'a> {
             // through the same hook.
             SemaType::Duration => return Some(self.infer_duration_method(method, args, span)),
             SemaType::Instant => return Some(self.infer_instant_method(method, args, span)),
+            SemaType::Bencher => return Some(self.infer_bencher_method(method, args, span)),
             _ => return None,
         };
         match kind {
@@ -168,6 +169,118 @@ impl<'a> InferCtx<'a> {
             }
         }
         result
+    }
+
+    /// Type-check `b.iter(routine)` and `b.iter_with_setup(setup, routine)` on `Bencher` (TB3).
+    fn infer_bencher_method<'ast>(
+        &mut self,
+        method: &str,
+        args:   &'ast [Arg<'ast>],
+        span:   Span,
+    ) -> TypeId {
+        let exprs = arg_exprs(args);
+        match method {
+            "iter" => {
+                if exprs.len() != 1 {
+                    self.errors.add_type_error(TypeError::ArgumentCountMismatch {
+                        expected: 1,
+                        found:    exprs.len(),
+                        span,
+                    });
+                    for e in &exprs { self.infer_expr(e); }
+                    return self.void_ty();
+                }
+                let raw_ty = self.infer_expr(exprs[0]);
+                let routine_ty = self.apply(raw_ty);
+                match self.ctx.types.get(routine_ty).clone() {
+                    SemaType::Function { params, .. } => {
+                        if !params.is_empty() {
+                            self.errors.add_type_error(TypeError::ArgumentCountMismatch {
+                                expected: 0,
+                                found:    params.len(),
+                                span:     exprs[0].span,
+                            });
+                        }
+                    }
+                    SemaType::Var(_) | SemaType::Unknown => {}
+                    _ => {
+                        let on_type = self.display_type(routine_ty);
+                        self.errors.add_type_error(TypeError::NotCallable {
+                            on_type,
+                            span: exprs[0].span,
+                        });
+                    }
+                }
+                self.void_ty()
+            }
+            "iter_with_setup" => {
+                if exprs.len() != 2 {
+                    self.errors.add_type_error(TypeError::ArgumentCountMismatch {
+                        expected: 2,
+                        found:    exprs.len(),
+                        span,
+                    });
+                    for e in &exprs { self.infer_expr(e); }
+                    return self.void_ty();
+                }
+                let setup_raw = self.infer_expr(exprs[0]);
+                let setup_ty = self.apply(setup_raw);
+                let setup_ret = match self.ctx.types.get(setup_ty).clone() {
+                    SemaType::Function { params, return_type, .. } => {
+                        if !params.is_empty() {
+                            self.errors.add_type_error(TypeError::ArgumentCountMismatch {
+                                expected: 0,
+                                found:    params.len(),
+                                span:     exprs[0].span,
+                            });
+                        }
+                        Some(return_type)
+                    }
+                    SemaType::Var(_) | SemaType::Unknown => None,
+                    _ => {
+                        let on_type = self.display_type(setup_ty);
+                        self.errors.add_type_error(TypeError::NotCallable {
+                            on_type,
+                            span: exprs[0].span,
+                        });
+                        None
+                    }
+                };
+                let routine_raw = self.infer_expr(exprs[1]);
+                let routine_ty = self.apply(routine_raw);
+                match self.ctx.types.get(routine_ty).clone() {
+                    SemaType::Function { params, .. } => {
+                        if params.len() != 1 {
+                            self.errors.add_type_error(TypeError::ArgumentCountMismatch {
+                                expected: 1,
+                                found:    params.len(),
+                                span:     exprs[1].span,
+                            });
+                        } else if let Some(ret_ty) = setup_ret {
+                            self.unify(params[0], ret_ty, exprs[1].span);
+                        }
+                    }
+                    SemaType::Var(_) | SemaType::Unknown => {}
+                    _ => {
+                        let on_type = self.display_type(routine_ty);
+                        self.errors.add_type_error(TypeError::NotCallable {
+                            on_type,
+                            span: exprs[1].span,
+                        });
+                    }
+                }
+                self.void_ty()
+            }
+            _ => {
+                self.errors.add_type_error(TypeError::NoSuchMethod {
+                    method:  method.to_string(),
+                    on_type: "Bencher".to_string(),
+                    span,
+                });
+                for e in &exprs { self.infer_expr(e); }
+                self.unknown()
+            }
+        }
     }
 }
 

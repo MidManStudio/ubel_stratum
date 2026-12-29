@@ -93,4 +93,10 @@ pub static GLOBAL_BUILTINS: &[BuiltinSignature] = &[
         name: "to_double", params: &[ParamType::Any], variadic: false, return_type: ParamType::Double,
         lowering: Lowering::RuntimeCall("ubel_rt_to_double"), run: conversions::to_double,
     },
+
+    // ── Benchmarking ───────────────────────────────────────────────────────
+    BuiltinSignature {
+        name: "black_box", params: &[ParamType::Any], variadic: false, return_type: ParamType::Any,
+        lowering: Lowering::RuntimeCall("ubel_rt_black_box"), run: testing::black_box,
+    },
 ];

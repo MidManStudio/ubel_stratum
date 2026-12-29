@@ -1,0 +1,5 @@
+// tests/fixtures/err_bench_wrong_param_type.ubl
+// Expected: TEST-008 InvalidBenchSignature.
+
+@bench
+fn bad_bencher_param(x: int) void {}

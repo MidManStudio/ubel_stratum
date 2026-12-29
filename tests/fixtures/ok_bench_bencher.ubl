@@ -1,0 +1,27 @@
+// tests/fixtures/ok_bench_bencher.ubl
+// TB3: Criterion-style `fn(b: Bencher)` with `b.iter`, `b.iter_with_setup`, and `black_box`.
+// Expected: lex+parse+sema OK.
+
+@bench(warmup = 1, iters = 3)
+fn bench_iter_sum(b: Bencher) void {
+    b.iter(fn() {
+        let mut i = 0
+        let mut total = 0
+        while i < 16 {
+            total += black_box(i)
+            i += 1
+        }
+        assert.eq(black_box(total), 120)
+    })
+}
+
+@bench(warmup = 1, iters = 3)
+fn bench_with_setup(b: Bencher) {
+    b.iter_with_setup(
+        fn() { return black_box(7) },
+        fn(n: int) {
+            let sq: int = black_box(n * n)
+            assert.eq(sq, 49)
+        }
+    )
+}

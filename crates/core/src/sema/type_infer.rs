@@ -1583,7 +1583,7 @@ impl<'a> InferCtx<'a> {
                 if path.len() == 1 && root == "Str" && arg_ids.is_empty() && self.ctx.top_level_def(root).is_none() {
                     return self.ctx.types.intern(SemaType::Str);
                 }
-                if path.len() == 1 && matches!(root, "Duration" | "Instant") {
+                if path.len() == 1 && matches!(root, "Duration" | "Instant" | "Bencher") {
                     if !arg_ids.is_empty() {
                         self.errors.add_type_error(TypeError::GenericArgCountMismatch {
                             type_name: root.to_string(),
@@ -1593,7 +1593,12 @@ impl<'a> InferCtx<'a> {
                         });
                         return self.unknown();
                     }
-                    return self.ctx.types.intern(if root == "Duration" { SemaType::Duration } else { SemaType::Instant });
+                    let sty = match root {
+                        "Duration" => SemaType::Duration,
+                        "Instant"  => SemaType::Instant,
+                        _          => SemaType::Bencher,
+                    };
+                    return self.ctx.types.intern(sty);
                 }
                 if let Some(kind) = SyncKind::from_name(root).filter(|_| path.len() == 1) {
                     if arg_ids.len() != kind.arity() {
@@ -5510,6 +5515,7 @@ impl<'a> InferCtx<'a> {
                 // A generic parameter list is skipped: its placeholders are
                 // only replaced once the call is instantiated below.
                 let hint_params = self.callee_param_types(callee_ty);
+                let mut inferred_args = Vec::with_capacity(args.len());
                 for (i, arg) in args.iter().enumerate() {
                     let value = match &arg.kind {
                         ArgKind::Positional(e)       => *e,
@@ -5518,9 +5524,31 @@ impl<'a> InferCtx<'a> {
                     if let Some(&pt) = hint_params.get(i) {
                         if !self.mentions_any_param(pt) { self.hint_array_for(pt, value); }
                     }
-                    self.infer_expr(value);
+                    inferred_args.push(self.infer_expr(value));
                 }
                 if !self.check_callable(callee_ty, callee.span) { return self.unknown(); }
+
+                // TB3: preserve the exact argument type `T` through `black_box(val)`.
+                if let ExprKind::Ident(name) = callee.kind {
+                    let is_black_box = self.ctx.resolutions.get(callee.span).map_or_else(
+                        || name == "black_box",
+                        |def| {
+                            let d = self.ctx.symbols.lookup(def);
+                            matches!(d.kind, DefKind::Builtin) && d.name == "black_box"
+                        },
+                    );
+                    if is_black_box {
+                        if args.len() != 1 {
+                            self.errors.add_type_error(TypeError::ArgumentCountMismatch {
+                                expected: 1,
+                                found:    args.len(),
+                                span:     expr.span,
+                            });
+                            return self.unknown();
+                        }
+                        return inferred_args[0];
+                    }
+                }
 
                 // GAP 1 FIX — `<Collection>.new()` (e.g. `List.new()`) is
                 // parsed as Call { callee: Field { target: Ident(ns), field:
@@ -7824,7 +7852,7 @@ impl<'a> InferCtx<'a> {
             | SemaType::U8 | SemaType::U16 | SemaType::U32 | SemaType::U64
             | SemaType::F32 | SemaType::F64 | SemaType::Isize | SemaType::Usize
             | SemaType::Param(_) | SemaType::Var(_) | SemaType::Null | SemaType::Unknown
-            | SemaType::Duration | SemaType::Instant => 0,
+            | SemaType::Duration | SemaType::Instant | SemaType::Bencher => 0,
         }
     }
 
@@ -7873,7 +7901,7 @@ impl<'a> InferCtx<'a> {
             | SemaType::I8 | SemaType::I16 | SemaType::I32 | SemaType::I64
             | SemaType::U8 | SemaType::U16 | SemaType::U32 | SemaType::U64
             | SemaType::F32 | SemaType::F64 | SemaType::Isize | SemaType::Usize
-            | SemaType::Null | SemaType::Duration | SemaType::Instant => false,
+            | SemaType::Null | SemaType::Duration | SemaType::Instant | SemaType::Bencher => false,
         }
     }
 

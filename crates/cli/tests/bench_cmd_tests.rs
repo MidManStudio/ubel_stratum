@@ -190,6 +190,61 @@ fn bench_reports_bench_diagnostic_codes_and_usage_errors() {
 }
 
 #[test]
+fn bench_runs_criterion_bencher_iter_setup_and_black_box() {
+    let src = r#"
+@bench(warmup = 1, iters = 3)
+fn with_iter(b: Bencher) void {
+    b.iter(fn() {
+        let mut i = 0
+        let mut acc = 0
+        while i < 10 {
+            acc += black_box(i)
+            i += 1
+        }
+        assert.eq(black_box(acc), 45)
+    })
+}
+
+@bench(warmup = 1, iters = 3)
+fn with_setup(b: Bencher) {
+    b.iter_with_setup(
+        fn() { return black_box(21) },
+        fn(n: int) {
+            let doubled: int = black_box(n * 2)
+            assert.eq(doubled, 42)
+        }
+    )
+}
+"#;
+    let f = ubl(src);
+    ubel()
+        .arg("bench").arg(f.path())
+        .assert()
+        .success()
+        .stdout(contains("with_iter ... ok"))
+        .stdout(contains("with_setup ... ok"))
+        .stdout(contains("2 measured; 0 failed; 0 ignored"));
+}
+
+#[test]
+fn bench_fails_when_bencher_never_calls_iter_and_rejects_wrong_param_type() {
+    let missing = ubl("@bench\nfn forgets_iter(b: Bencher) void {}\n");
+    ubel()
+        .arg("bench").arg(missing.path())
+        .assert()
+        .code(1)
+        .stdout(contains("forgets_iter ... FAILED"))
+        .stdout(contains("did not call"));
+
+    let wrong = ubl("@bench\nfn wrong_param(x: int) void {}\n");
+    ubel()
+        .arg("bench").arg(wrong.path())
+        .assert()
+        .code(1)
+        .stderr(contains("TEST-008"));
+}
+
+#[test]
 fn bench_discovers_across_multiple_explicit_files() {
     let a = ubl("@bench(warmup = 0, iters = 1)\nfn from_a() void { assert.eq(1, 1) }\n");
     let b = ubl("@bench(warmup = 0, iters = 1)\nfn from_b() void { assert.eq(2, 2) }\n");

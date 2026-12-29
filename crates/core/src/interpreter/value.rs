@@ -239,6 +239,17 @@ pub enum Value {
     /// The guard of a `Mutex` or a `RwLock` (AS5b): a value of the thread that took the lock, never
     /// copied to another thread. Equality and hashing are by guard. See `interpreter/guard.rs`.
     Guard(Rc<GuardCell>),
+    /// Benchmark harness handle passed to `@bench fn(b: Bencher)` (TB3).
+    Bencher(Rc<RefCell<BencherState>>),
+}
+
+/// Runtime state recorded by a `Bencher` handle during one benchmark run (TB3).
+#[derive(Debug, Clone)]
+pub struct BencherState {
+    pub warmup:      usize,
+    pub iters:       usize,
+    pub samples_ns:  Vec<u64>,
+    pub iter_called: bool,
 }
 
 /// Backing storage for `Value::Linqerizer`. Immutable once built (see
@@ -444,6 +455,7 @@ impl Value {
             Value::Duration(_) => "Duration",
             Value::Instant(_) => "Instant",
             Value::Guard(g) => g.type_name(),
+            Value::Bencher(_) => "Bencher",
         }
     }
 
@@ -546,6 +558,7 @@ impl Value {
             (Value::Duration(a), Value::Duration(b)) => a == b,
             (Value::Instant(a), Value::Instant(b)) => a == b,
             (Value::Guard(a), Value::Guard(b)) => Rc::ptr_eq(a, b),
+            (Value::Bencher(a), Value::Bencher(b)) => Rc::ptr_eq(a, b),
             _ => false,
         }
     }
@@ -614,6 +627,7 @@ impl Value {
             // Two sync objects are equal when they are one object, and not otherwise ordered.
             (Value::Sync(a), Value::Sync(b)) => if Arc::ptr_eq(a, b) { Some(std::cmp::Ordering::Equal) } else { None },
             (Value::Guard(a), Value::Guard(b)) => if Rc::ptr_eq(a, b) { Some(std::cmp::Ordering::Equal) } else { None },
+            (Value::Bencher(a), Value::Bencher(b)) => if Rc::ptr_eq(a, b) { Some(std::cmp::Ordering::Equal) } else { None },
             (Value::Duration(a), Value::Duration(b)) => Some(a.cmp(b)),
             (Value::Instant(a), Value::Instant(b)) => Some(a.cmp(b)),
             (Value::SyncShared(a), Value::SyncShared(b)) => {
@@ -755,6 +769,7 @@ impl Value {
             Value::Duration(n) => n.hash(hasher),
             Value::Instant(n) => n.hash(hasher),
             Value::Guard(g) => Rc::as_ptr(g).hash(hasher),
+            Value::Bencher(b) => Rc::as_ptr(b).hash(hasher),
         }
     }
 
@@ -847,6 +862,7 @@ impl Value {
             Value::Duration(n) => Value::Duration(*n),
             Value::Instant(n) => Value::Instant(*n),
             Value::Guard(g) => Value::Guard(Rc::clone(g)),
+            Value::Bencher(b) => Value::Bencher(Rc::clone(b)),
         }
     }
 
@@ -946,6 +962,7 @@ impl Value {
                 Ok(v)  => format!("{}({})", g.type_name(), v.debug_string()),
                 Err(_) => format!("{}(<ended>)", g.type_name()),
             },
+            Value::Bencher(_) => "Bencher".into(),
             Value::SyncShared(rc) => format!(
                 "SyncShared(refs={}, {})",
                 Arc::strong_count(rc),
@@ -1151,6 +1168,7 @@ impl fmt::Display for Value {
                 Ok(v)  => write!(f, "{}({})", g.type_name(), v),
                 Err(_) => write!(f, "{}(<ended>)", g.type_name()),
             },
+            Value::Bencher(_) => write!(f, "Bencher"),
             Value::SyncShared(rc) => match rc.snapshot() {
                 Some(v) => write!(f, "SyncShared({})", v),
                 None    => write!(f, "SyncShared(<locked>)"),
