@@ -158,11 +158,11 @@ fn validate_return_type(is_async: bool, return_type: Option<ReturnType<'_>>) -> 
         return Some("test function cannot have a fallible return type (`!`)".to_string());
     }
     match rt.ty.kind {
-        TypeKind::Void => None,
+        TypeKind::Void if !is_async => None,
         TypeKind::Task(None) if is_async => None,
         TypeKind::Task(Some(inner)) if is_async && matches!(inner.kind, TypeKind::Void) => None,
         _ if is_async => {
-            Some("async test function must return `void` or `Task<void>`".to_string())
+            Some("async test function must return `Task<void>` (or omit the return type)".to_string())
         }
         _ => Some("test function must return `void`".to_string()),
     }

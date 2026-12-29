@@ -16,7 +16,7 @@ impl Display for Tag {
     }
 }
 
-async fn double_value(n: int) int {
+async fn double_value(n: int) Task<int> {
     return n * 2
 }
 
@@ -37,7 +37,7 @@ fn static_starts_fresh() void {
 }
 
 @test
-async fn async_doubles() void {
+async fn async_doubles() Task<void> {
     let out = await double_value(21)
     assert.eq(out, 42)
 }

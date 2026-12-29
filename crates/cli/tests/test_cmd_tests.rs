@@ -128,12 +128,12 @@ fn passes_without_main() void {
 #[test]
 fn test_awaits_async_test_functions() {
     let src = r#"
-async fn compute() int {
+async fn compute() Task<int> {
     return 42
 }
 
 @test
-async fn async_test_passes() void {
+async fn async_test_passes() Task<void> {
     let value = await compute()
     assert.eq(value, 42)
 }

@@ -1425,25 +1425,6 @@ fn eval_call_with_receiver<'ast>(
                 _ => {}
             }
         }
-        // `assert.eq`, `assert.ne`, and `assert.contains` need the interpreter
-        // to honor user-defined `PartialEq` and format failures with user `Display`.
-        if canon == "assert" {
-            match method_name {
-                "eq" => {
-                    let args = eval_args(interp, raw_args)?;
-                    return interp.eval_assert_eq(&args, false);
-                }
-                "ne" => {
-                    let args = eval_args(interp, raw_args)?;
-                    return interp.eval_assert_eq(&args, true);
-                }
-                "contains" => {
-                    let args = eval_args(interp, raw_args)?;
-                    return interp.eval_assert_contains(&args);
-                }
-                _ => {}
-            }
-        }
         if crate::builtins::is_builtin_namespace(canon) {
             let func = crate::builtins::resolve_namespace_member(canon, method_name)
                 .ok_or_else(|| Signal::Panic(format!(
