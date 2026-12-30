@@ -3,9 +3,10 @@
 Status: **in progress; discussion record, not an implementation specification**.
 
 This document records decisions made while planning Ubel Stratum cfg behavior,
-the research that informed them, and open questions. It is intentionally
-separate from implementation: `@cfg` is recognized and parsed today, but its
-conditional-compilation behavior is not implemented.
+the research that informed them, and open questions. `@cfg` syntax is parsed
+everywhere, and the narrow `build.test` predicate slice described below is now
+evaluated before module loading and semantic analysis. All other predicates
+remain unevaluated until the full `cfg` workstream lands.
 
 ## Goals
 
@@ -142,8 +143,31 @@ decisions:
   (`debug` enables it; other profiles disable it), with an explicit build
   configuration override.
 - **Decision:** `build.test` is true only while compiling a dedicated test
-  harness; it stays false for ordinary `check`, `run`, and `build` commands.
-  The test-harness command/design is future work.
+  harness (`ubel test`); it stays false for ordinary `check`, `run`, `build`,
+  and `bench` commands.
+
+### Evaluation of `build.test`
+
+Implemented in `crates/core/src/ast/cfg_filter.rs` using three-valued
+(`Option<bool>`) evaluation so only `build.test` and boolean compositions
+decided by it remove items. Unimplemented predicates (`true`, `false`,
+`target.*`, `feature.*`, `build.debug_assertions`, `any()`, `all()`, and
+key/value comparisons) return `None` and keep the item intact.
+
+- Filtering runs right after parsing inside `Loader::read` (before module
+  loading, linking, and sema) so syntax errors in disabled code are still
+  checked, and `@cfg(build.test)` imports are skipped before opening their
+  files. `check_source` and `examples/pipeline.rs` filter with
+  `build_test = false`.
+- `ubel test` passes `build_test = true` via `check_file_with_cfg` and
+  `compile_project_with_cfg`. Ordinary `check`, `run`, `build`, and `bench`
+  keep `build_test = false`.
+- Supported positions: imports, top-level items, struct fields/methods/
+  properties, enum variants and struct-variant fields, trait items, `impl`
+  methods, and `extend` methods. File-level `package` attributes remain
+  future work.
+- Note: a `@test` function that calls a `@cfg(build.test)` helper must also
+  carry `@cfg(build.test)` so normal builds do not fail with `NAME-001`.
 - **Decision:** `build.panic` exposes only strategies supported by the selected
   backend/runtime (initial candidates: `"abort"` and `"unwind"`); unsupported
   values are rejected.

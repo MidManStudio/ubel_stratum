@@ -19,6 +19,7 @@
 //! | `statements`    | `Stmt`, `Block`, allocator kinds, using/defer         |
 //! | `declarations`  | Functions, structs, enums, traits, impls, extends     |
 //! | `root`          | `Program`, `Item`, package/import declarations        |
+//! | `cfg_filter`    | Three-valued `@cfg(build.test)` AST filter            |
 
 #![allow(dead_code)]
 
@@ -32,6 +33,7 @@ pub mod statements;
 pub mod declarations;
 pub mod root;
 pub mod visitor;
+pub mod cfg_filter;
 
 // ── Flat re-exports ───────────────────────────────────────────────
 

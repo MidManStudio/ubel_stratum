@@ -1,20 +1,20 @@
 @CONFIG(
   version    -> "1.0.0"
-  generated  -> "2026-12-30T14:57:38Z"
+  generated  -> "2026-12-30T16:53:33Z"
   debug_mode -> "off"
 )
 
 @DATA(
   template      = ".mdix/patches/patch.mdix"
-  template_hash = "29065ebcae4b"
-  last_run      = "2026-12-30T14:57:38Z"
+  template_hash = "81372373b7f3"
+  last_run      = "2026-12-30T16:53:33Z"
   new_this_run  = 0
   overridden    = 0
   skipped       = 0
   deleted       = 0
   renamed       = 0
   moved         = 0
-  updated       = 3
+  updated       = 2
 
   created_files::
     ".mdix/replacements/replacements.mdix"
@@ -27,6 +27,7 @@
     "crates/cli/src/services/test_runner.rs"
     "crates/cli/tests/bench_cmd_tests.rs"
     "crates/cli/tests/test_cmd_tests.rs"
+    "crates/core/src/ast/cfg_filter.rs"
     "crates/core/src/builtins/global/testing.rs"
     "crates/core/src/error_management/errors/test/mod.rs"
     "crates/core/src/sema/test_check.rs"
@@ -58,6 +59,7 @@
     "tests/fixtures/err_type_names_isolated.ubl"
     "tests/fixtures/ok_bench_attr_basic.ubl"
     "tests/fixtures/ok_bench_bencher.ubl"
+    "tests/fixtures/ok_cfg_build_test.ubl"
     "tests/fixtures/ok_cfg_syntax_combined.ubl"
     "tests/fixtures/ok_cfg_syntax_isolated.ubl"
     "tests/fixtures/ok_test_async_and_traits.ubl"

@@ -240,6 +240,225 @@ fn test_reports_test_diagnostic_codes_and_usage_errors() {
 }
 
 #[test]
+fn test_cfg_build_test_enables_helpers_under_test_and_strips_in_normal_builds() {
+    let dual = ubl(r#"
+@cfg(build.test)
+fn test_only_helper() int {
+    return 42
+}
+
+@cfg(not(build.test))
+fn app_only_helper() int {
+    return 7
+}
+
+@cfg(build.test)
+@test
+fn uses_test_helper() void {
+    assert.eq(test_only_helper(), 42)
+}
+
+@cfg(not(build.test))
+fn main() void {
+    println(app_only_helper())
+}
+"#);
+    ubel()
+        .arg("test").arg(dual.path())
+        .assert()
+        .success()
+        .stdout(contains("uses_test_helper ... ok"))
+        .stdout(contains("1 passed; 0 failed; 0 ignored"));
+
+    ubel()
+        .arg("check").arg(dual.path())
+        .assert()
+        .success();
+
+    ubel()
+        .arg("run").arg(dual.path())
+        .assert()
+        .success()
+        .stdout(contains("7"));
+
+    let main_calls_test_helper = ubl(r#"
+@cfg(build.test)
+fn hidden_helper() int {
+    return 1
+}
+
+fn main() void {
+    println(hidden_helper())
+}
+"#);
+    ubel()
+        .arg("check").arg(main_calls_test_helper.path())
+        .assert()
+        .code(1)
+        .stderr(contains("NAME-001"));
+
+    let test_calls_app_helper = ubl(r#"
+@cfg(not(build.test))
+fn prod_only_helper() int {
+    return 1
+}
+
+@test
+fn broken_in_test_mode() void {
+    assert.eq(prod_only_helper(), 1)
+}
+"#);
+    ubel()
+        .arg("test").arg(test_calls_app_helper.path())
+        .assert()
+        .code(1)
+        .stderr(contains("NAME-001"));
+}
+
+#[test]
+fn test_cfg_build_test_filters_struct_methods_and_compositions() {
+    let src = r#"
+struct Probe {
+    value: int
+
+    @cfg(build.test)
+    pub fn test_sum(self) int {
+        return self.value + 10
+    }
+
+    @cfg(not(build.test))
+    pub fn app_sum(self) int {
+        return self.value + 1
+    }
+}
+
+@cfg(all(build.test, target.os = "linux"))
+fn excluded_in_app() int {
+    return 0
+}
+
+@cfg(any(not(build.test), target.os = "linux"))
+fn kept_in_app() int {
+    return 5
+}
+
+@cfg(build.test)
+@test
+fn struct_method_available_in_test() void {
+    let p = Probe { value = 3 }
+    assert.eq(p.test_sum(), 13)
+}
+
+@cfg(not(build.test))
+fn main() void {
+    let p = Probe { value = 3 }
+    println(p.app_sum() + kept_in_app())
+}
+"#;
+    let f = ubl(src);
+    ubel()
+        .arg("test").arg(f.path())
+        .assert()
+        .success()
+        .stdout(contains("struct_method_available_in_test ... ok"));
+
+    ubel()
+        .arg("run").arg(f.path())
+        .assert()
+        .success()
+        .stdout(contains("9"));
+
+    let bad = ubl(r#"
+struct Probe {
+    value: int
+
+    @cfg(build.test)
+    pub fn test_sum(self) int {
+        return self.value + 10
+    }
+}
+
+fn main() void {
+    let p = Probe { value = 1 }
+    println(p.test_sum())
+}
+"#);
+    ubel()
+        .arg("check").arg(bad.path())
+        .assert()
+        .code(1);
+}
+
+#[test]
+fn test_cfg_build_test_skips_disabled_import_before_loading() {
+    // First verify a missing test-only import is not loaded under check or run.
+    let skip_dir = tempfile::tempdir().unwrap();
+    let skip_path = skip_dir.path().join("skip.ubl");
+    std::fs::write(
+        &skip_path,
+        r#"
+@cfg(build.test)
+summon does_not_exist
+
+fn main() void {
+    println("clean")
+}
+"#,
+    ).unwrap();
+
+    ubel()
+        .arg("check").arg(&skip_path)
+        .assert()
+        .success();
+
+    ubel()
+        .arg("run").arg(&skip_path)
+        .assert()
+        .success()
+        .stdout(contains("clean"));
+
+    // Verify an existing test-only import loads under ubel test and is skipped under check.
+    let dir = tempfile::tempdir().unwrap();
+    let app_path = dir.path().join("app.ubl");
+    std::fs::write(
+        dir.path().join("test_support.ubl"),
+        "pub fn seed() int {
+    return 99
+}
+",
+    ).unwrap();
+    std::fs::write(
+        &app_path,
+        r#"
+@cfg(build.test)
+summon test_support
+
+@cfg(build.test)
+@test
+fn uses_imported_helper() void {
+    assert.eq(test_support.seed(), 99)
+}
+
+fn main() void {
+    println("app")
+}
+"#,
+    ).unwrap();
+
+    ubel()
+        .arg("test").arg(&app_path)
+        .assert()
+        .success()
+        .stdout(contains("uses_imported_helper ... ok"))
+        .stdout(contains("1 passed; 0 failed; 0 ignored"));
+
+    ubel()
+        .arg("check").arg(&app_path)
+        .assert()
+        .success();
+}
+
+#[test]
 fn test_discovers_across_multiple_explicit_files() {
     let a = ubl("@test\nfn from_a() void { assert.eq(1, 1) }\n");
     let b = ubl("@test\nfn from_b() void { assert.eq(2, 2) }\n");

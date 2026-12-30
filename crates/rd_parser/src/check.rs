@@ -66,10 +66,11 @@ fn check_source_here(source: &str) -> CheckReport {
     };
 
     let arena = AstArena::new();
-    let program = match crate::parse(&arena, &tokens, source.to_string()) {
+    let mut program = match crate::parse(&arena, &tokens, source.to_string()) {
         Ok(p)        => p,
         Err(mut errs) => return failed(Stage::Parse, &mut errs),
     };
+    ubel_stratum::ast::cfg_filter::filter_program_build_test(&arena, &mut program, false);
 
     match ubel_stratum::sema::analyse(&program, &arena, source.to_string()) {
         Ok(_)        => CheckReport { stage: Stage::Clean, diagnostics: Vec::new() },

@@ -7,8 +7,8 @@
 //! between `@test` and `@bench` and rejects `@test`/`@bench` on non-function
 //! declarations.
 //!
-//! Does not touch `@cfg` evaluation (deferred until the `cfg` workstream lands)
-//! or module/import resolution.
+//! `@cfg(build.test)` filtering runs before sema in `ast::cfg_filter`; other
+//! `@cfg` predicates and module/import resolution stay outside this pass.
 
 use crate::ast::common::{AttrArg, AttrOp, AttrValue, Attribute, Span};
 use crate::ast::declarations::{FunctionDecl, Param, ParamKind, ReturnType};

@@ -13,7 +13,7 @@ use serde::Serialize;
 use ubel_stratum::ast::arena::AstArena;
 use ubel_stratum::ast::root::Item;
 use ubel_stratum::interpreter::Interpreter;
-use ubel_stratum_rd::modules::compile_project;
+use ubel_stratum_rd::modules::compile_project_with_cfg;
 
 use crate::commands::CliError;
 use crate::services::pipeline::{self, CheckOutcome, EntrySources};
@@ -83,14 +83,14 @@ pub fn run_test_file(
     workers:   Option<usize>,
 ) -> Result<TestFileOutcome, CliError> {
     let file_display = path.display().to_string();
-    let outcome = pipeline::check_file(path)?;
+    let outcome = pipeline::check_file_with_cfg(path, true)?;
     if !outcome.report.is_clean() {
         return Ok(TestFileOutcome::Diagnostics(outcome));
     }
 
     let sources = EntrySources::new(path, outcome.source);
     let arena = AstArena::new();
-    let checked = compile_project(&arena, &sources.name, &sources)
+    let checked = compile_project_with_cfg(&arena, &sources.name, &sources, true)
         .checked
         .ok_or_else(|| CliError::Internal("the program changed after it was checked".into()))?;
     let (program, sema_ctx) = (checked.program, checked.sema);

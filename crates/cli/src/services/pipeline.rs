@@ -11,7 +11,9 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 use ubel_stratum::{ast::arena::AstArena, interpreter::Interpreter};
-use ubel_stratum_rd::modules::{check_project, compile_project, DiskSources, SourceProvider};
+use ubel_stratum_rd::modules::{
+    check_project_with_cfg, compile_project, DiskSources, SourceProvider,
+};
 use ubel_stratum_rd::ProjectReport;
 
 use crate::commands::check::DiagnosticJson;
@@ -61,10 +63,14 @@ pub enum RunOutcome {
 }
 
 pub fn check_file(path: &Path) -> Result<CheckOutcome, CliError> {
+    check_file_with_cfg(path, false)
+}
+
+pub fn check_file_with_cfg(path: &Path, build_test: bool) -> Result<CheckOutcome, CliError> {
     let source  = file_io::read_source(path)?;
     let started = Instant::now();
     let sources = EntrySources::new(path, source);
-    let report  = check_project(&sources.name, &sources);
+    let report  = check_project_with_cfg(&sources.name, &sources, build_test);
     Ok(CheckOutcome { source: sources.source, report, elapsed: started.elapsed() })
 }
 

@@ -16,6 +16,7 @@ use std::collections::{HashMap, VecDeque};
 use ubel_stratum::{
     ast::{
         arena::AstArena,
+        cfg_filter::filter_program_build_test,
         root::{ImportKind, Program},
     },
     builtins::std_modules::STD_ROOT,
@@ -82,9 +83,18 @@ pub struct Project<'ast> {
 /// Lex, parse, link and analyse the program that starts at `entry`, a path
 /// relative to the provider's root.
 pub fn check_project(entry: &str, sources: &(dyn SourceProvider + Sync)) -> ProjectReport {
+    check_project_with_cfg(entry, sources, false)
+}
+
+/// Like [`check_project`], setting `@cfg(build.test)` to `build_test`.
+pub fn check_project_with_cfg(
+    entry: &str,
+    sources: &(dyn SourceProvider + Sync),
+    build_test: bool,
+) -> ProjectReport {
     ubel_stratum::stack::with_big_stack(|| {
         let arena = AstArena::new();
-        compile_project(&arena, entry, sources).report
+        compile_project_with_cfg(&arena, entry, sources, build_test).report
     })
 }
 
@@ -94,7 +104,24 @@ pub fn compile_project<'ast>(
     entry: &str,
     sources: &dyn SourceProvider,
 ) -> Project<'ast> {
-    let mut loader = Loader { arena, sources, map: SourceMap::default(), modules: Vec::new(), by_name: HashMap::new() };
+    compile_project_with_cfg(arena, entry, sources, false)
+}
+
+/// Like [`compile_project`], setting `@cfg(build.test)` to `build_test`.
+pub fn compile_project_with_cfg<'ast>(
+    arena: &'ast AstArena,
+    entry: &str,
+    sources: &dyn SourceProvider,
+    build_test: bool,
+) -> Project<'ast> {
+    let mut loader = Loader {
+        arena,
+        sources,
+        map: SourceMap::default(),
+        modules: Vec::new(),
+        by_name: HashMap::new(),
+        build_test,
+    };
     let stem = entry.rsplit('/').next().unwrap_or(entry);
     let stem = stem.strip_suffix(".ubl").unwrap_or(stem);
 
@@ -197,6 +224,7 @@ struct Loader<'ast, 's> {
     map: SourceMap,
     modules: Vec<Loaded<'ast>>,
     by_name: HashMap<String, usize>,
+    build_test: bool,
 }
 
 impl<'ast, 's> Loader<'ast, 's> {
@@ -220,7 +248,10 @@ impl<'ast, 's> Loader<'ast, 's> {
             Ok(mut tokens) => {
                 source::shift(&mut tokens, base);
                 match crate::Parser::new(self.arena, &tokens, source).parse_program() {
-                    Ok(program) => module.program = Some(program),
+                    Ok(mut program) => {
+                        filter_program_build_test(self.arena, &mut program, self.build_test);
+                        module.program = Some(program);
+                    }
                     Err(mut errors) => {
                         module.stage = Stage::Parse;
                         module.diagnostics = drain(&mut errors);

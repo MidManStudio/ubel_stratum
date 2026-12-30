@@ -1,0 +1,49 @@
+// tests/fixtures/ok_cfg_build_test.ubl
+// `@cfg(build.test)` strips test-only helpers and imports in normal builds
+// (`ubel check`, `ubel run`, `ubel build`, `ubel bench`), while
+// `@cfg(not(build.test))` stays active. See docs/CFG_DESIGN.md.
+// Expected: zero errors, all assertions pass.
+
+@cfg(build.test)
+summon missing_test_only_module
+
+@cfg(build.test)
+fn test_only_helper() int {
+    return 999
+}
+
+@cfg(not(build.test))
+fn app_value() int {
+    return 7
+}
+
+@cfg(all(build.test, target.os = "linux"))
+fn excluded_by_short_circuit() int {
+    return 0
+}
+
+@cfg(any(not(build.test), target.os = "linux"))
+fn kept_by_short_circuit() int {
+    return 5
+}
+
+struct Sample {
+    value: int
+
+    @cfg(build.test)
+    pub fn debug_tag(self) int {
+        return self.value + 100
+    }
+
+    @cfg(not(build.test))
+    pub fn prod_tag(self) int {
+        return self.value + 1
+    }
+}
+
+fn main() void {
+    let s = Sample { value = app_value() }
+    assert(s.prod_tag() == 8, "not(build.test) keeps app helpers and methods")
+    assert(kept_by_short_circuit() == 5, "any(not(build.test), ...) stays active")
+    println("cfg build.test ok")
+}

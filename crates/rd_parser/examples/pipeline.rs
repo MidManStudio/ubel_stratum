@@ -49,7 +49,7 @@ fn main() {
 
         // ── Stage 2: parse (rd_parser) ───────────────────────────────
         let arena = AstArena::new();
-        let program = match ubel_stratum_rd::parse(&arena, &tokens, source.clone()) {
+        let mut program = match ubel_stratum_rd::parse(&arena, &tokens, source.clone()) {
             Ok(p) => p,
             Err(mut errs) => {
                 println!("[PARSE-FAIL]      {name}:");
@@ -59,6 +59,7 @@ fn main() {
                 continue;
             }
         };
+        ubel_stratum::ast::cfg_filter::filter_program_build_test(&arena, &mut program, false);
         counts[1] += 1;
 
         // ── Stage 3: sema ─────────────────────────────────────────────

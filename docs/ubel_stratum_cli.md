@@ -127,8 +127,11 @@ Marked `[DEBUG]` in its help; the format is not stable. Mirrors
 
 ### `services/pipeline.rs`
 
-`check_file` and `run_file`. Both go through
-`ubel_stratum_rd::check_source`, the entry the language server also uses.
+`check_file`, `check_file_with_cfg`, and `run_file`. Checking and running go
+through `ubel_stratum_rd::modules::{check_project_with_cfg, compile_project}`,
+which load summoned modules and filter `@cfg(build.test)` before linking.
+`check_file` passes `build_test = false`; `test_runner.rs` passes
+`build_test = true` via `check_file_with_cfg` and `compile_project_with_cfg`.
 `run_file` then re-parses and runs sema again to obtain
 `SemaContext::int_literal_types`, and passes it to
 `Interpreter::set_int_literal_types` before `run_program`. Without it the
