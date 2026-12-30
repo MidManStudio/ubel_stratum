@@ -245,6 +245,73 @@ fn bench_fails_when_bencher_never_calls_iter_and_rejects_wrong_param_type() {
 }
 
 #[test]
+fn bench_save_compare_markdown_and_flag_validation() {
+    let src = r#"@bench(warmup = 0, iters = 6)
+fn steady() void {
+    let mut i = 0
+    let mut acc = 0
+    while i < 20 {
+        acc += i
+        i += 1
+    }
+    assert.eq(acc, 190)
+}"#;
+    let f = ubl(src);
+    let dir = tempfile::tempdir().unwrap();
+    let baseline = dir.path().join("baseline.json");
+    let report = dir.path().join("bench.md");
+
+    ubel()
+        .arg("bench").arg(f.path())
+        .arg("--verbose")
+        .arg("--save-baseline").arg(&baseline)
+        .arg("--markdown").arg(&report)
+        .assert()
+        .success()
+        .stdout(contains("p95="))
+        .stdout(contains("ci=["));
+
+    let saved = std::fs::read_to_string(&baseline).unwrap();
+    assert!(saved.contains("\"schema_version\": 1"));
+    assert!(saved.contains("\"samples_ns\""));
+
+    let md = std::fs::read_to_string(&report).unwrap();
+    assert!(md.contains("| Benchmark |"));
+    assert!(md.contains("`steady`"));
+
+    ubel()
+        .arg("bench").arg(f.path())
+        .arg("--compare").arg(&baseline)
+        .arg("--fail-on-regression").arg("10")
+        .arg("--json")
+        .assert()
+        .success()
+        .stdout(contains("\"comparisons\""))
+        .stdout(contains("\"p95_ms\""))
+        .stdout(contains("\"ci_low_ms\""));
+
+    ubel()
+        .arg("bench").arg(f.path())
+        .arg("--fail-on-regression").arg("5")
+        .assert()
+        .code(2);
+
+    ubel()
+        .arg("bench").arg(f.path())
+        .arg("--compare").arg(&baseline)
+        .arg("--fail-on-regression").arg("-1")
+        .assert()
+        .code(2);
+
+    let missing = dir.path().join("missing.json");
+    ubel()
+        .arg("bench").arg(f.path())
+        .arg("--compare").arg(&missing)
+        .assert()
+        .code(2);
+}
+
+#[test]
 fn bench_discovers_across_multiple_explicit_files() {
     let a = ubl("@bench(warmup = 0, iters = 1)\nfn from_a() void { assert.eq(1, 1) }\n");
     let b = ubl("@bench(warmup = 0, iters = 1)\nfn from_b() void { assert.eq(2, 2) }\n");

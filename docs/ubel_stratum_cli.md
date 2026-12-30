@@ -86,6 +86,39 @@ End-to-end tests of `ubel build`, in the style of `cli_tests.rs`. The ones that 
 message, when none is installed, unless `UBEL_REQUIRE_CC=1` is set. The others always run: a program with diagnostics,
 one the backend refuses, a compiler that is not there, the guard against writing over the source, and usage errors.
 
+### `commands/bench.rs`
+
+`ubel bench <file>...` discovers and runs `@bench` functions (plain zero-param and TB3
+`fn(b: Bencher)` forms). Flags added in TB4: `--save-baseline <PATH>`, `--compare <PATH>`,
+`--fail-on-regression <PCT>` (requires `--compare`), `--min-effect <PCT>` (default `1.0`), and
+`--markdown <PATH>`. Exit code `1` triggers on diagnostics, failed benchmarks, or a statistically
+significant regression exceeding `--fail-on-regression`; usage and baseline I/O errors exit `2`.
+
+### `services/bench_runner.rs`
+
+Runs each non-ignored `@bench` inside a fresh `Interpreter`, summarizes sample timings, reads and
+writes `schema_version = 1` baseline JSON files containing raw `samples_ns`, matches baseline
+entries by `(name, file)` with fallback to `name`, and renders Markdown summary tables.
+
+### `services/bench_stats.rs`
+
+Pure deterministic statistics helpers adapted from `docs/BLOOD_STUDY.md`: fixed-seed SplitMix64
+bootstrap (`0xb100_d000_5eed_7777`, 2,000 resamples) for 95% median and ratio confidence
+intervals, `p95`, `CV%`, relative MAD/IQR, `3 * IQR` extreme-outlier counts, bimodality checks,
+explicit `InconclusiveReason` labels, and two-sided Welch's t-test. We chose a conservative
+`t_crit_95(df)` lookup table (rounding `df` down) instead of a numerical incomplete-beta solver so
+`crates/cli` keeps zero extra dependencies and deterministic `alpha = 0.05` decisions.
+
+### `tests/bench_cmd_tests.rs`
+
+End-to-end tests for `ubel bench`, covering plain and tuned `@bench`, static isolation, ignored
+`main`, `--list`/`--filter`/`--exact`/`--json`, diagnostic codes `TEST-006`..`TEST-008`, TB3
+`Bencher`/`black_box`, and TB4 `--save-baseline`, `--compare`, `--fail-on-regression`,
+`--markdown`, and flag validation.
+
+External study notes feeding this work and future hardening live in `docs/BLOOD_STUDY.md` and
+`docs/RATTLE_STUDY.md`.
+
 ### `commands/debug_tokens.rs`
 
 `ubel debug-tokens <file>`. Prints the token stream with `line:column`.

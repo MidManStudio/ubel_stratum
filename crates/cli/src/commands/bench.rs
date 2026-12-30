@@ -1,6 +1,7 @@
 // crates/cli/src/commands/bench.rs
-//! `ubel bench <file>...` (TB2 MVP).
+//! `ubel bench <file>...` (TB2/TB3/TB4).
 
+use std::fs;
 use std::path::PathBuf;
 use std::time::Instant;
 
@@ -14,6 +15,7 @@ use crate::output::{json_output, printer};
 use crate::services::bench_runner::{
     self, BenchCaseReport, BenchFileOutcome, BenchOverrides, BenchStatus,
 };
+use crate::services::bench_stats::{CompareConfig, CompareEntry, CompareVerdict, DEFAULT_MIN_EFFECT_PCT};
 use crate::services::pipeline;
 use crate::services::test_runner::TestFilter;
 
@@ -47,6 +49,26 @@ pub struct BenchArgs {
     /// least one; `UBEL_WORKERS` sets it when this flag is absent; 0 runs with no workers)
     #[arg(long, value_name = "N")]
     pub workers: Option<usize>,
+
+    /// Save raw sample timings as a JSON baseline for later `--compare` runs
+    #[arg(long, value_name = "PATH")]
+    pub save_baseline: Option<PathBuf>,
+
+    /// Compare measured benchmarks against a saved baseline JSON file
+    #[arg(long, value_name = "PATH")]
+    pub compare: Option<PathBuf>,
+
+    /// Exit 1 when a statistically significant regression exceeds PCT% (requires --compare)
+    #[arg(long, value_name = "PCT")]
+    pub fail_on_regression: Option<f64>,
+
+    /// Minimum practical delta percentage before calling a change improved or regressed
+    #[arg(long, value_name = "PCT", default_value_t = DEFAULT_MIN_EFFECT_PCT)]
+    pub min_effect: f64,
+
+    /// Write a Markdown summary table to PATH
+    #[arg(long, value_name = "PATH")]
+    pub markdown: Option<PathBuf>,
 }
 
 #[derive(Serialize)]
@@ -65,6 +87,8 @@ struct BenchOutput {
     benchmarks:  Vec<BenchCaseReport>,
     warnings:    Vec<String>,
     diagnostics: Vec<DiagnosticJson>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    comparisons: Vec<CompareEntry>,
     summary:     BenchSummary,
 }
 
@@ -73,6 +97,30 @@ pub fn run(args: BenchArgs, global: &GlobalOpts) -> i32 {
         printer::error("`--iters` must be at least 1");
         return EXIT_USAGE;
     }
+    if let Some(pct) = args.fail_on_regression {
+        if args.compare.is_none() {
+            printer::error("`--fail-on-regression` requires `--compare`");
+            return EXIT_USAGE;
+        }
+        if !pct.is_finite() || pct < 0.0 {
+            printer::error("`--fail-on-regression` must be a finite number >= 0");
+            return EXIT_USAGE;
+        }
+    }
+    if !args.min_effect.is_finite() || args.min_effect < 0.0 {
+        printer::error("`--min-effect` must be a finite number >= 0");
+        return EXIT_USAGE;
+    }
+    let baseline = match &args.compare {
+        Some(path) => match bench_runner::load_baseline(path) {
+            Ok(b)    => Some(b),
+            Err(msg) => {
+                printer::error(&msg);
+                return EXIT_USAGE;
+            }
+        },
+        None => None,
+    };
 
     let workers = match run_cmd::read_workers_env()
         .and_then(|env| run_cmd::resolve_workers(args.workers, env.as_deref()))
@@ -125,7 +173,36 @@ pub fn run(args: BenchArgs, global: &GlobalOpts) -> i32 {
     let failed = all_benchmarks.iter().filter(|b| b.result == BenchStatus::Failed).count();
     let ignored = all_benchmarks.iter().filter(|b| b.result == BenchStatus::Ignored).count();
     let total = all_benchmarks.len();
-    let ok = !had_diagnostics && failed == 0;
+    let comparisons = if let Some(base) = &baseline {
+        let cfg = CompareConfig {
+            max_regression_pct: args.fail_on_regression.unwrap_or(0.0),
+            min_effect_pct:     args.min_effect,
+            ..CompareConfig::default()
+        };
+        bench_runner::compare_against_baseline(base, &all_benchmarks, cfg)
+    } else {
+        Vec::new()
+    };
+    let has_regression = args.fail_on_regression.is_some()
+        && comparisons.iter().any(|c| c.verdict == CompareVerdict::Regressed);
+
+    if !args.list {
+        if let Some(path) = &args.save_baseline {
+            if let Err(msg) = bench_runner::save_baseline(path, &all_benchmarks) {
+                printer::error(&msg);
+                return EXIT_USAGE;
+            }
+        }
+        if let Some(path) = &args.markdown {
+            let md = bench_runner::render_markdown(&all_benchmarks, &comparisons);
+            if let Err(e) = fs::write(path, md) {
+                printer::error(&format!("could not write markdown report `{}`: {e}", path.display()));
+                return EXIT_USAGE;
+            }
+        }
+    }
+
+    let ok = !had_diagnostics && failed == 0 && !has_regression;
 
     if global.json {
         json_output::print_result(BenchOutput {
@@ -134,6 +211,7 @@ pub fn run(args: BenchArgs, global: &GlobalOpts) -> i32 {
             benchmarks:  all_benchmarks,
             warnings:    all_warnings,
             diagnostics: all_diagnostics,
+            comparisons,
             summary: BenchSummary {
                 measured,
                 failed,
@@ -170,18 +248,33 @@ pub fn run(args: BenchArgs, global: &GlobalOpts) -> i32 {
             };
             match &b.stats {
                 Some(s) if global.verbose => {
+                    let mut tags = String::new();
+                    if s.noisy {
+                        tags.push_str(" [NOISY]");
+                    }
+                    if s.bimodal {
+                        tags.push_str(" [BIMODAL]");
+                    }
                     println!(
-                        "bench {}::{} ... {} mean={:.4} ms median={:.4} ms min={:.4} ms max={:.4} ms stddev={:.4} ms ({} iters, {} warmup, {:.1} ops/s)",
+                        "bench {}::{} ... {} mean={:.4} ms median={:.4} ms p95={:.4} ms min={:.4} ms max={:.4} ms stddev={:.4} ms cv={:.1}% ci=[{:.4}, {:.4}] ms outliers={} ({} iters, {} warmup, {:.1} ops/s){}",
                         b.file, b.name, status_text,
-                        s.mean_ms, s.median_ms, s.min_ms, s.max_ms, s.stddev_ms,
-                        b.iters, b.warmup, s.ops_per_sec,
+                        s.mean_ms, s.median_ms, s.p95_ms, s.min_ms, s.max_ms, s.stddev_ms,
+                        s.cv_pct, s.ci_low_ms, s.ci_high_ms, s.outliers,
+                        b.iters, b.warmup, s.ops_per_sec, tags,
                     );
                 }
                 Some(s) => {
+                    let mut tags = String::new();
+                    if s.noisy {
+                        tags.push_str(" [NOISY]");
+                    }
+                    if s.bimodal {
+                        tags.push_str(" [BIMODAL]");
+                    }
                     println!(
-                        "bench {}::{} ... {} mean={:.4} ms ({} iters, {:.1} ops/s)",
+                        "bench {}::{} ... {} mean={:.4} ms ({} iters, {:.1} ops/s){}",
                         b.file, b.name, status_text,
-                        s.mean_ms, b.iters, s.ops_per_sec,
+                        s.mean_ms, b.iters, s.ops_per_sec, tags,
                     );
                 }
                 None => {
@@ -195,6 +288,32 @@ pub fn run(args: BenchArgs, global: &GlobalOpts) -> i32 {
                     }
                 }
             }
+        }
+    }
+
+    if !comparisons.is_empty() && (!global.quiet || has_regression) {
+        println!("\ncomparison vs baseline:");
+        for c in &comparisons {
+            let label = match c.verdict {
+                CompareVerdict::Improved     => c.verdict.as_label().green().to_string(),
+                CompareVerdict::Regressed    => c.verdict.as_label().red().bold().to_string(),
+                CompareVerdict::Unchanged    => c.verdict.as_label().to_string(),
+                CompareVerdict::Inconclusive => c.verdict.as_label().yellow().to_string(),
+            };
+            let detail = match c.reason {
+                Some(r) => format!(" ({})", r.as_label()),
+                None    => String::new(),
+            };
+            let t_text = match c.welch_t {
+                Some(t) => format!("t={t:.2}"),
+                None    => "t=n/a".to_string(),
+            };
+            println!(
+                "  {}::{} ... {}{} median {:+.2}% mean {:+.2}% ({:.4} -> {:.4} ms, {})",
+                c.file, c.name, label, detail,
+                c.median_delta_pct, c.mean_delta_pct,
+                c.baseline_median_ms, c.candidate_median_ms, t_text,
+            );
         }
     }
 

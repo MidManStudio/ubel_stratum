@@ -1,11 +1,12 @@
 // crates/cli/src/services/bench_runner.rs
-//! Isolated `@bench` runner backing `ubel bench` (TB2 MVP).
+//! Isolated `@bench` runner backing `ubel bench` (TB2/TB3/TB4).
 //!
 //! Each non-ignored benchmark constructs a fresh `Interpreter`, injects
 //! sema's `int_literal_types` and `trait_call_sites`, prepares the program
 //! without calling `main`, runs `warmup` untimed iterations, and times
 //! `iters` measured iterations.
 
+use std::fs;
 use std::path::Path;
 use std::time::Instant;
 
@@ -16,6 +17,9 @@ use ubel_stratum::interpreter::Interpreter;
 use ubel_stratum_rd::modules::compile_project;
 
 use crate::commands::CliError;
+use crate::services::bench_stats::{
+    self, BaselineEntry, BenchBaseline, CompareConfig, CompareEntry, BASELINE_SCHEMA_VERSION,
+};
 use crate::services::pipeline::{self, CheckOutcome, EntrySources};
 use crate::services::test_runner::TestFilter;
 
@@ -56,6 +60,15 @@ pub struct BenchStats {
     pub median_ms:   f64,
     pub stddev_ms:   f64,
     pub ops_per_sec: f64,
+    pub p95_ms:      f64,
+    pub cv_pct:      f64,
+    pub rel_mad_pct: f64,
+    pub rel_iqr_pct: f64,
+    pub ci_low_ms:   f64,
+    pub ci_high_ms:  f64,
+    pub outliers:    usize,
+    pub noisy:       bool,
+    pub bimodal:     bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -69,6 +82,8 @@ pub struct BenchCaseReport {
     pub stats:   Option<BenchStats>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub message: Option<String>,
+    #[serde(skip_serializing)]
+    pub samples_ns: Vec<u64>,
 }
 
 pub enum BenchFileOutcome {
@@ -90,6 +105,15 @@ pub fn summarize_samples(samples_ns: &[u64]) -> BenchStats {
             median_ms:   0.0,
             stddev_ms:   0.0,
             ops_per_sec: 0.0,
+            p95_ms:      0.0,
+            cv_pct:      0.0,
+            rel_mad_pct: 0.0,
+            rel_iqr_pct: 0.0,
+            ci_low_ms:   0.0,
+            ci_high_ms:  0.0,
+            outliers:    0,
+            noisy:       false,
+            bimodal:     false,
         };
     }
 
@@ -124,9 +148,11 @@ pub fn summarize_samples(samples_ns: &[u64]) -> BenchStats {
     };
     let stddev_ms = variance.sqrt();
     let ops_per_sec = if mean_ms > 0.0 { 1000.0 / mean_ms } else { 0.0 };
+    let sorted_ms: Vec<f64> = sorted.iter().map(|&ns| ns as f64 / 1_000_000.0).collect();
+    let spread = bench_stats::compute_spread_metrics(&sorted_ms, mean_ms, median_ms, stddev_ms);
 
     BenchStats {
-        iterations: sorted.len(),
+        iterations:  sorted.len(),
         total_ms,
         mean_ms,
         min_ms,
@@ -134,6 +160,15 @@ pub fn summarize_samples(samples_ns: &[u64]) -> BenchStats {
         median_ms,
         stddev_ms,
         ops_per_sec,
+        p95_ms:      spread.p95_ms,
+        cv_pct:      spread.cv_pct,
+        rel_mad_pct: spread.rel_mad_pct,
+        rel_iqr_pct: spread.rel_iqr_pct,
+        ci_low_ms:   spread.ci_low_ms,
+        ci_high_ms:  spread.ci_high_ms,
+        outliers:    spread.outliers,
+        noisy:       spread.noisy,
+        bimodal:     spread.bimodal,
     }
 }
 
@@ -178,8 +213,9 @@ pub fn run_bench_file(
                 result:  if meta.ignore { BenchStatus::Ignored } else { BenchStatus::Ok },
                 warmup,
                 iters,
-                stats:   None,
-                message: None,
+                stats:      None,
+                message:    None,
+                samples_ns: Vec::new(),
             }
         }).collect();
         return Ok(BenchFileOutcome::Done { benchmarks, warnings });
@@ -194,11 +230,12 @@ pub fn run_bench_file(
             benchmarks.push(BenchCaseReport {
                 name:    meta.name.clone(),
                 file:    file_display.clone(),
-                result:  BenchStatus::Ignored,
+                result:     BenchStatus::Ignored,
                 warmup,
                 iters,
-                stats:   None,
-                message: None,
+                stats:      None,
+                message:    None,
+                samples_ns: Vec::new(),
             });
             continue;
         }
@@ -214,11 +251,12 @@ pub fn run_bench_file(
             benchmarks.push(BenchCaseReport {
                 name:    meta.name.clone(),
                 file:    file_display.clone(),
-                result:  BenchStatus::Failed,
+                result:     BenchStatus::Failed,
                 warmup,
                 iters,
-                stats:   None,
-                message: Some(init_err),
+                stats:      None,
+                message:    Some(init_err),
+                samples_ns: Vec::new(),
             });
             continue;
         }
@@ -257,26 +295,139 @@ pub fn run_bench_file(
             benchmarks.push(BenchCaseReport {
                 name:    meta.name.clone(),
                 file:    file_display.clone(),
-                result:  BenchStatus::Failed,
+                result:     BenchStatus::Failed,
                 warmup,
                 iters,
-                stats:   None,
-                message: Some(msg),
+                stats:      None,
+                message:    Some(msg),
+                samples_ns: Vec::new(),
             });
         } else {
             benchmarks.push(BenchCaseReport {
                 name:    meta.name.clone(),
                 file:    file_display.clone(),
-                result:  BenchStatus::Ok,
+                result:     BenchStatus::Ok,
                 warmup,
                 iters,
-                stats:   Some(summarize_samples(&samples_ns)),
-                message: None,
+                stats:      Some(summarize_samples(&samples_ns)),
+                message:    None,
+                samples_ns,
             });
         }
     }
 
     Ok(BenchFileOutcome::Done { benchmarks, warnings })
+}
+
+pub fn save_baseline(path: &Path, benchmarks: &[BenchCaseReport]) -> Result<(), String> {
+    let entries: Vec<BaselineEntry> = benchmarks
+        .iter()
+        .filter_map(|b| {
+            if b.result != BenchStatus::Ok {
+                return None;
+            }
+            let stats = b.stats.as_ref()?;
+            Some(BaselineEntry {
+                name:       b.name.clone(),
+                file:       b.file.clone(),
+                samples_ns: b.samples_ns.clone(),
+                mean_ms:    stats.mean_ms,
+                median_ms:  stats.median_ms,
+                stddev_ms:  stats.stddev_ms,
+            })
+        })
+        .collect();
+    let baseline = BenchBaseline {
+        schema_version: BASELINE_SCHEMA_VERSION,
+        benchmarks:     entries,
+    };
+    let json = serde_json::to_string_pretty(&baseline)
+        .map_err(|e| format!("could not serialize baseline: {e}"))?;
+    fs::write(path, format!("{json}\n"))
+        .map_err(|e| format!("could not write baseline `{}`: {e}", path.display()))
+}
+
+pub fn load_baseline(path: &Path) -> Result<BenchBaseline, String> {
+    let raw = fs::read_to_string(path)
+        .map_err(|e| format!("could not read baseline `{}`: {e}", path.display()))?;
+    let baseline: BenchBaseline = serde_json::from_str(&raw)
+        .map_err(|e| format!("could not parse baseline `{}`: {e}", path.display()))?;
+    if baseline.schema_version != BASELINE_SCHEMA_VERSION {
+        return Err(format!(
+            "unsupported baseline schema version {} in `{}` (expected {})",
+            baseline.schema_version,
+            path.display(),
+            BASELINE_SCHEMA_VERSION
+        ));
+    }
+    Ok(baseline)
+}
+
+pub fn compare_against_baseline(
+    baseline:   &BenchBaseline,
+    benchmarks: &[BenchCaseReport],
+    cfg:        CompareConfig,
+) -> Vec<CompareEntry> {
+    let mut out = Vec::new();
+    for b in benchmarks {
+        if b.result != BenchStatus::Ok {
+            continue;
+        }
+        let matched = baseline
+            .benchmarks
+            .iter()
+            .find(|e| e.name == b.name && e.file == b.file)
+            .or_else(|| baseline.benchmarks.iter().find(|e| e.name == b.name));
+        if let Some(base_entry) = matched {
+            out.push(bench_stats::compare_samples(
+                &b.name,
+                &b.file,
+                &base_entry.samples_ns,
+                &b.samples_ns,
+                cfg,
+            ));
+        }
+    }
+    out
+}
+
+pub fn render_markdown(benchmarks: &[BenchCaseReport], comparisons: &[CompareEntry]) -> String {
+    let mut out = String::new();
+    out.push_str("| Benchmark | File | Median (ms) | Mean (ms) | p95 (ms) | CV (%) | 95% CI (ms) | Flags |\n");
+    out.push_str("| --- | --- | ---: | ---: | ---: | ---: | --- | --- |\n");
+    for b in benchmarks {
+        if let Some(s) = &b.stats {
+            let mut flags = Vec::new();
+            if s.noisy {
+                flags.push("NOISY");
+            }
+            if s.bimodal {
+                flags.push("BIMODAL");
+            }
+            let flag_text = if flags.is_empty() { "-".to_string() } else { flags.join(", ") };
+            out.push_str(&format!(
+                "| `{}` | `{}` | {:.4} | {:.4} | {:.4} | {:.1} | [{:.4}, {:.4}] | {} |\n",
+                b.name, b.file, s.median_ms, s.mean_ms, s.p95_ms, s.cv_pct,
+                s.ci_low_ms, s.ci_high_ms, flag_text
+            ));
+        }
+    }
+    if !comparisons.is_empty() {
+        out.push_str("\n| Benchmark | Baseline (ms) | Candidate (ms) | Median Delta | Mean Delta | Verdict |\n");
+        out.push_str("| --- | ---: | ---: | ---: | ---: | --- |\n");
+        for c in comparisons {
+            let verdict = match c.reason {
+                Some(r) => format!("{} ({})", c.verdict.as_label(), r.as_label()),
+                None    => c.verdict.as_label().to_string(),
+            };
+            out.push_str(&format!(
+                "| `{}` | {:.4} | {:.4} | {:+.2}% | {:+.2}% | {} |\n",
+                c.name, c.baseline_median_ms, c.candidate_median_ms,
+                c.median_delta_pct, c.mean_delta_pct, verdict
+            ));
+        }
+    }
+    out
 }
 
 #[cfg(test)]

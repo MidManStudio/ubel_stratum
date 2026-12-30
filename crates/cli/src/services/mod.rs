@@ -6,6 +6,7 @@
 //! Logic shared between commands.
 
 pub mod bench_runner;
+pub mod bench_stats;
 pub mod file_io;
 pub mod pipeline;
 pub mod test_runner;

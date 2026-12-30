@@ -1,20 +1,20 @@
 @CONFIG(
   version    -> "1.0.0"
-  generated  -> "2026-12-30T02:27:45Z"
+  generated  -> "2026-12-30T14:57:38Z"
   debug_mode -> "off"
 )
 
 @DATA(
   template      = ".mdix/patches/patch.mdix"
-  template_hash = "d593b84c2d6a"
-  last_run      = "2026-12-30T02:27:45Z"
+  template_hash = "29065ebcae4b"
+  last_run      = "2026-12-30T14:57:38Z"
   new_this_run  = 0
   overridden    = 0
   skipped       = 0
   deleted       = 0
   renamed       = 0
   moved         = 0
-  updated       = 5
+  updated       = 3
 
   created_files::
     ".mdix/replacements/replacements.mdix"
@@ -23,6 +23,7 @@
     "crates/cli/src/commands/bench.rs"
     "crates/cli/src/commands/test.rs"
     "crates/cli/src/services/bench_runner.rs"
+    "crates/cli/src/services/bench_stats.rs"
     "crates/cli/src/services/test_runner.rs"
     "crates/cli/tests/bench_cmd_tests.rs"
     "crates/cli/tests/test_cmd_tests.rs"
@@ -40,6 +41,8 @@
     "crates/rd_parser/tests/modules.rs"
     "crates/rd_parser/tests/type_names.rs"
     "crates/ubel_llvm"
+    "docs/BLOOD_STUDY.md"
+    "docs/RATTLE_STUDY.md"
     "tests/fixtures/err_bench_duplicate_attr.ubl"
     "tests/fixtures/err_bench_invalid_signature.ubl"
     "tests/fixtures/err_bench_unknown_arg.ubl"
