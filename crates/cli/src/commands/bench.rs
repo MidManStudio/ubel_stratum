@@ -1,5 +1,5 @@
 // crates/cli/src/commands/bench.rs
-//! `ubel bench <file>...` (TB2/TB3/TB4).
+//! `ubel bench <file>...` (TB2/TB3/TB4/TB5).
 
 use std::fs;
 use std::path::PathBuf;
@@ -13,7 +13,7 @@ use crate::commands::check::DiagnosticJson;
 use crate::commands::{check, handle_error, run as run_cmd, GlobalOpts, EXIT_DIAGNOSTICS, EXIT_OK, EXIT_USAGE};
 use crate::output::{json_output, printer};
 use crate::services::bench_runner::{
-    self, BenchCaseReport, BenchFileOutcome, BenchOverrides, BenchStatus,
+    self, BenchCaseReport, BenchFileOutcome, BenchOverrides, BenchStatus, DEFAULT_BATCH_TARGET_US,
 };
 use crate::services::bench_stats::{CompareConfig, CompareEntry, CompareVerdict, DEFAULT_MIN_EFFECT_PCT};
 use crate::services::pipeline;
@@ -69,6 +69,14 @@ pub struct BenchArgs {
     /// Write a Markdown summary table to PATH
     #[arg(long, value_name = "PATH")]
     pub markdown: Option<PathBuf>,
+
+    /// Enable adaptive batch sizing targeting 100 us per measured sample
+    #[arg(long)]
+    pub auto_batch: bool,
+
+    /// Target duration per measured sample in microseconds (implies adaptive batching; must be >= 1)
+    #[arg(long, value_name = "US")]
+    pub target_sample_us: Option<u64>,
 }
 
 #[derive(Serialize)]
@@ -136,9 +144,19 @@ pub fn run(args: BenchArgs, global: &GlobalOpts) -> i32 {
         filter: args.filter,
         exact:  args.exact,
     };
+    let target_sample_ns = match args.target_sample_us {
+        Some(0) => {
+            printer::error("`--target-sample-us` must be at least 1");
+            return EXIT_USAGE;
+        }
+        Some(us) => us.saturating_mul(1_000),
+        None if args.auto_batch => DEFAULT_BATCH_TARGET_US * 1_000,
+        None => 0,
+    };
     let overrides = BenchOverrides {
         warmup: args.warmup,
         iters:  args.iters,
+        target_sample_ns,
     };
 
     let started = Instant::now();
@@ -255,12 +273,20 @@ pub fn run(args: BenchArgs, global: &GlobalOpts) -> i32 {
                     if s.bimodal {
                         tags.push_str(" [BIMODAL]");
                     }
+                    let batch_tag = if b.batch_size > 1 {
+                        format!(", batch={}", b.batch_size)
+                    } else {
+                        String::new()
+                    };
+                    let tput_tag = bench_runner::format_throughput(s)
+                        .map(|t| format!(", {t}"))
+                        .unwrap_or_default();
                     println!(
-                        "bench {}::{} ... {} mean={:.4} ms median={:.4} ms p95={:.4} ms min={:.4} ms max={:.4} ms stddev={:.4} ms cv={:.1}% ci=[{:.4}, {:.4}] ms outliers={} ({} iters, {} warmup, {:.1} ops/s){}",
+                        "bench {}::{} ... {} mean={:.4} ms median={:.4} ms p95={:.4} ms min={:.4} ms max={:.4} ms stddev={:.4} ms cv={:.1}% ci=[{:.4}, {:.4}] ms outliers={} ({} iters, {} warmup, {:.1} ops/s{}{}){}",
                         b.file, b.name, status_text,
                         s.mean_ms, s.median_ms, s.p95_ms, s.min_ms, s.max_ms, s.stddev_ms,
                         s.cv_pct, s.ci_low_ms, s.ci_high_ms, s.outliers,
-                        b.iters, b.warmup, s.ops_per_sec, tags,
+                        b.iters, b.warmup, s.ops_per_sec, batch_tag, tput_tag, tags,
                     );
                 }
                 Some(s) => {
@@ -271,10 +297,18 @@ pub fn run(args: BenchArgs, global: &GlobalOpts) -> i32 {
                     if s.bimodal {
                         tags.push_str(" [BIMODAL]");
                     }
+                    let batch_tag = if b.batch_size > 1 {
+                        format!(", batch={}", b.batch_size)
+                    } else {
+                        String::new()
+                    };
+                    let tput_tag = bench_runner::format_throughput(s)
+                        .map(|t| format!(", {t}"))
+                        .unwrap_or_default();
                     println!(
-                        "bench {}::{} ... {} mean={:.4} ms ({} iters, {:.1} ops/s){}",
+                        "bench {}::{} ... {} mean={:.4} ms ({} iters, {:.1} ops/s{}{}){}",
                         b.file, b.name, status_text,
-                        s.mean_ms, b.iters, s.ops_per_sec, tags,
+                        s.mean_ms, b.iters, s.ops_per_sec, batch_tag, tput_tag, tags,
                     );
                 }
                 None => {

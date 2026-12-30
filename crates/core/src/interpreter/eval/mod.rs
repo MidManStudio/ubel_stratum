@@ -766,7 +766,7 @@ impl<'ast> Interpreter<'ast> {
     }
 
     /// Run a TB3 benchmark function that takes `b: Bencher` and return its
-    /// measured sample durations in nanoseconds.
+    /// measured sample durations in nanoseconds (without adaptive batching).
     pub fn run_prepared_bench(
         &mut self,
         program: &'ast Program<'ast>,
@@ -774,6 +774,21 @@ impl<'ast> Interpreter<'ast> {
         warmup:  usize,
         iters:   usize,
     ) -> Result<Vec<u64>, String> {
+        self.run_prepared_bench_with_target(program, name, warmup, iters, 0)
+            .map(|report| report.samples_ns)
+    }
+
+    /// Run a TB3/TB5 benchmark function that takes `b: Bencher`, optionally
+    /// sizing batches toward `target_sample_ns` when `> 0`, and return its
+    /// samples, effective batch size, and declared throughput metadata.
+    pub fn run_prepared_bench_with_target(
+        &mut self,
+        program:          &'ast Program<'ast>,
+        name:             &str,
+        warmup:           usize,
+        iters:            usize,
+        target_sample_ns: u64,
+    ) -> Result<crate::interpreter::value::BenchRunReport, String> {
         let _ = program;
         let entry_val = self.env.get(name).cloned()
             .ok_or_else(|| format!("no `{name}` function found"))?;
@@ -784,8 +799,13 @@ impl<'ast> Interpreter<'ast> {
             crate::interpreter::value::BencherState {
                 warmup,
                 iters,
-                samples_ns:  Vec::new(),
-                iter_called: false,
+                target_sample_ns,
+                fixed_batch:       None,
+                batch_size:        1,
+                bytes_per_iter:    None,
+                elements_per_iter: None,
+                samples_ns:        Vec::new(),
+                iter_called:       false,
             },
         ));
         match self.call_function(id, &[Value::Bencher(Rc::clone(&state))]) {
@@ -802,17 +822,104 @@ impl<'ast> Interpreter<'ast> {
                 "`{name}` did not call `b.iter(...)` or `b.iter_with_setup(...)`"
             ));
         }
-        Ok(borrowed.samples_ns.clone())
+        Ok(crate::interpreter::value::BenchRunReport {
+            samples_ns:        borrowed.samples_ns.clone(),
+            batch_size:        borrowed.batch_size.max(1),
+            bytes_per_iter:    borrowed.bytes_per_iter,
+            elements_per_iter: borrowed.elements_per_iter,
+        })
     }
 
-    /// Dispatch `Bencher.iter` and `Bencher.iter_with_setup` (TB3).
+    /// Dispatch `Bencher` methods (TB3/TB5).
     pub fn bencher_method(
         &mut self,
         cell:        &Rc<std::cell::RefCell<crate::interpreter::value::BencherState>>,
         method_name: &str,
         args:        &[Value],
     ) -> EvalResult {
+        use crate::interpreter::value::{choose_batch_size, per_iter_ns, MAX_BENCH_BATCH};
         match method_name {
+            "bytes" => {
+                if args.len() != 1 {
+                    return Err(Signal::Panic(format!(
+                        "Bencher.bytes() expects 1 argument, got {}",
+                        args.len()
+                    )));
+                }
+                let Value::Int(n) = args[0] else {
+                    return Err(Signal::Panic(format!(
+                        "Bencher.bytes() expects an int, got {}",
+                        args[0].type_name()
+                    )));
+                };
+                if n < 0 {
+                    return Err(Signal::Panic(format!(
+                        "Bencher.bytes() must be >= 0, got {n}"
+                    )));
+                }
+                let mut st = cell.borrow_mut();
+                if st.iter_called {
+                    return Err(Signal::Panic(
+                        "Bencher.bytes() must be called before iter() or iter_with_setup()".into()
+                    ));
+                }
+                st.bytes_per_iter = Some(n as u64);
+                Ok(Value::Void)
+            }
+            "elements" => {
+                if args.len() != 1 {
+                    return Err(Signal::Panic(format!(
+                        "Bencher.elements() expects 1 argument, got {}",
+                        args.len()
+                    )));
+                }
+                let Value::Int(n) = args[0] else {
+                    return Err(Signal::Panic(format!(
+                        "Bencher.elements() expects an int, got {}",
+                        args[0].type_name()
+                    )));
+                };
+                if n < 0 {
+                    return Err(Signal::Panic(format!(
+                        "Bencher.elements() must be >= 0, got {n}"
+                    )));
+                }
+                let mut st = cell.borrow_mut();
+                if st.iter_called {
+                    return Err(Signal::Panic(
+                        "Bencher.elements() must be called before iter() or iter_with_setup()".into()
+                    ));
+                }
+                st.elements_per_iter = Some(n as u64);
+                Ok(Value::Void)
+            }
+            "batch_size" => {
+                if args.len() != 1 {
+                    return Err(Signal::Panic(format!(
+                        "Bencher.batch_size() expects 1 argument, got {}",
+                        args.len()
+                    )));
+                }
+                let Value::Int(n) = args[0] else {
+                    return Err(Signal::Panic(format!(
+                        "Bencher.batch_size() expects an int, got {}",
+                        args[0].type_name()
+                    )));
+                };
+                if n < 1 || n > MAX_BENCH_BATCH as i64 {
+                    return Err(Signal::Panic(format!(
+                        "Bencher.batch_size() must be in 1..={MAX_BENCH_BATCH}, got {n}"
+                    )));
+                }
+                let mut st = cell.borrow_mut();
+                if st.iter_called {
+                    return Err(Signal::Panic(
+                        "Bencher.batch_size() must be called before iter() or iter_with_setup()".into()
+                    ));
+                }
+                st.fixed_batch = Some(n as usize);
+                Ok(Value::Void)
+            }
             "iter" => {
                 if args.len() != 1 {
                     return Err(Signal::Panic(format!(
@@ -826,7 +933,7 @@ impl<'ast> Interpreter<'ast> {
                         args[0].type_name()
                     )));
                 };
-                let (warmup, iters) = {
+                let (warmup, iters, target_sample_ns, fixed_batch) = {
                     let mut st = cell.borrow_mut();
                     if st.iter_called {
                         return Err(Signal::Panic(
@@ -834,7 +941,7 @@ impl<'ast> Interpreter<'ast> {
                         ));
                     }
                     st.iter_called = true;
-                    (st.warmup, st.iters)
+                    (st.warmup, st.iters, st.target_sample_ns, st.fixed_batch)
                 };
                 for _ in 0..warmup {
                     match self.call_function(*routine_id, &[]) {
@@ -842,16 +949,34 @@ impl<'ast> Interpreter<'ast> {
                         Err(e) => return Err(e),
                     }
                 }
+                let batch_size = match fixed_batch {
+                    Some(b) => b,
+                    None if target_sample_ns > 0 => {
+                        let probe_start = std::time::Instant::now();
+                        match self.call_function(*routine_id, &[]) {
+                            Ok(_) | Err(Signal::Return(_)) => {}
+                            Err(e) => return Err(e),
+                        }
+                        let probe_ns = probe_start.elapsed().as_nanos().min(u64::MAX as u128) as u64;
+                        choose_batch_size(probe_ns, target_sample_ns, MAX_BENCH_BATCH)
+                    }
+                    None => 1,
+                };
                 let mut samples = Vec::with_capacity(iters);
                 for _ in 0..iters {
                     let started = std::time::Instant::now();
-                    match self.call_function(*routine_id, &[]) {
-                        Ok(_) | Err(Signal::Return(_)) => {}
-                        Err(e) => return Err(e),
+                    for _ in 0..batch_size {
+                        match self.call_function(*routine_id, &[]) {
+                            Ok(_) | Err(Signal::Return(_)) => {}
+                            Err(e) => return Err(e),
+                        }
                     }
-                    samples.push(started.elapsed().as_nanos().min(u64::MAX as u128) as u64);
+                    let elapsed_ns = started.elapsed().as_nanos().min(u64::MAX as u128) as u64;
+                    samples.push(per_iter_ns(elapsed_ns, batch_size));
                 }
-                cell.borrow_mut().samples_ns = samples;
+                let mut st = cell.borrow_mut();
+                st.batch_size = batch_size;
+                st.samples_ns = samples;
                 Ok(Value::Void)
             }
             "iter_with_setup" => {
@@ -873,7 +998,7 @@ impl<'ast> Interpreter<'ast> {
                         args[1].type_name()
                     )));
                 };
-                let (warmup, iters) = {
+                let (warmup, iters, target_sample_ns, fixed_batch) = {
                     let mut st = cell.borrow_mut();
                     if st.iter_called {
                         return Err(Signal::Panic(
@@ -881,7 +1006,7 @@ impl<'ast> Interpreter<'ast> {
                         ));
                     }
                     st.iter_called = true;
-                    (st.warmup, st.iters)
+                    (st.warmup, st.iters, st.target_sample_ns, st.fixed_batch)
                 };
                 for _ in 0..warmup {
                     let input = match self.call_function(*setup_id, &[]) {
@@ -893,20 +1018,61 @@ impl<'ast> Interpreter<'ast> {
                         Err(e) => return Err(e),
                     }
                 }
-                let mut samples = Vec::with_capacity(iters);
-                for _ in 0..iters {
-                    let input = match self.call_function(*setup_id, &[]) {
-                        Ok(v) | Err(Signal::Return(v)) => v,
-                        Err(e) => return Err(e),
-                    };
-                    let started = std::time::Instant::now();
-                    match self.call_function(*routine_id, &[input]) {
-                        Ok(_) | Err(Signal::Return(_)) => {}
-                        Err(e) => return Err(e),
+                let batch_size = match fixed_batch {
+                    Some(b) => b,
+                    None if target_sample_ns > 0 => {
+                        let input = match self.call_function(*setup_id, &[]) {
+                            Ok(v) | Err(Signal::Return(v)) => v,
+                            Err(e) => return Err(e),
+                        };
+                        let probe_start = std::time::Instant::now();
+                        match self.call_function(*routine_id, &[input]) {
+                            Ok(_) | Err(Signal::Return(_)) => {}
+                            Err(e) => return Err(e),
+                        }
+                        let probe_ns = probe_start.elapsed().as_nanos().min(u64::MAX as u128) as u64;
+                        choose_batch_size(probe_ns, target_sample_ns, MAX_BENCH_BATCH)
                     }
-                    samples.push(started.elapsed().as_nanos().min(u64::MAX as u128) as u64);
+                    None => 1,
+                };
+                let mut samples = Vec::with_capacity(iters);
+                if batch_size == 1 {
+                    for _ in 0..iters {
+                        let input = match self.call_function(*setup_id, &[]) {
+                            Ok(v) | Err(Signal::Return(v)) => v,
+                            Err(e) => return Err(e),
+                        };
+                        let started = std::time::Instant::now();
+                        match self.call_function(*routine_id, &[input]) {
+                            Ok(_) | Err(Signal::Return(_)) => {}
+                            Err(e) => return Err(e),
+                        }
+                        samples.push(started.elapsed().as_nanos().min(u64::MAX as u128) as u64);
+                    }
+                } else {
+                    for _ in 0..iters {
+                        let mut inputs = Vec::with_capacity(batch_size);
+                        for _ in 0..batch_size {
+                            let input = match self.call_function(*setup_id, &[]) {
+                                Ok(v) | Err(Signal::Return(v)) => v,
+                                Err(e) => return Err(e),
+                            };
+                            inputs.push(input);
+                        }
+                        let started = std::time::Instant::now();
+                        for input in inputs {
+                            match self.call_function(*routine_id, &[input]) {
+                                Ok(_) | Err(Signal::Return(_)) => {}
+                                Err(e) => return Err(e),
+                            }
+                        }
+                        let elapsed_ns = started.elapsed().as_nanos().min(u64::MAX as u128) as u64;
+                        samples.push(per_iter_ns(elapsed_ns, batch_size));
+                    }
                 }
-                cell.borrow_mut().samples_ns = samples;
+                let mut st = cell.borrow_mut();
+                st.batch_size = batch_size;
+                st.samples_ns = samples;
                 Ok(Value::Void)
             }
             _ => Err(Signal::Panic(format!("no method `{method_name}` on Bencher"))),

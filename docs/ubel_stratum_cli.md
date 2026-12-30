@@ -91,14 +91,19 @@ one the backend refuses, a compiler that is not there, the guard against writing
 `ubel bench <file>...` discovers and runs `@bench` functions (plain zero-param and TB3
 `fn(b: Bencher)` forms). Flags added in TB4: `--save-baseline <PATH>`, `--compare <PATH>`,
 `--fail-on-regression <PCT>` (requires `--compare`), `--min-effect <PCT>` (default `1.0`), and
-`--markdown <PATH>`. Exit code `1` triggers on diagnostics, failed benchmarks, or a statistically
+`--markdown <PATH>`. Flags added in TB5: `--auto-batch` (targets `100` us per sample) and
+`--target-sample-us <US>` (must be `>= 1`), paired with `Bencher.batch_size(n)`, `Bencher.bytes(n)`,
+and `Bencher.elements(n)`. Exit code `1` triggers on diagnostics, failed benchmarks, or a statistically
 significant regression exceeding `--fail-on-regression`; usage and baseline I/O errors exit `2`.
 
 ### `services/bench_runner.rs`
 
 Runs each non-ignored `@bench` inside a fresh `Interpreter`, summarizes sample timings, reads and
 writes `schema_version = 1` baseline JSON files containing raw `samples_ns`, matches baseline
-entries by `(name, file)` with fallback to `name`, and renders Markdown summary tables.
+entries by `(name, file)` with fallback to `name`, attaches optional byte/element throughput,
+formats `batch=N` and throughput rates, and renders Markdown summary tables including `Batch` and
+`Throughput` columns. In `iter_with_setup` batching, setup inputs are generated outside the timed
+window before running the batch.
 
 ### `services/bench_stats.rs`
 

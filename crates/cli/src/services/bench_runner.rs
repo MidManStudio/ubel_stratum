@@ -1,5 +1,5 @@
 // crates/cli/src/services/bench_runner.rs
-//! Isolated `@bench` runner backing `ubel bench` (TB2/TB3/TB4).
+//! Isolated `@bench` runner backing `ubel bench` (TB2/TB3/TB4/TB5).
 //!
 //! Each non-ignored benchmark constructs a fresh `Interpreter`, injects
 //! sema's `int_literal_types` and `trait_call_sites`, prepares the program
@@ -13,6 +13,7 @@ use std::time::Instant;
 use serde::Serialize;
 use ubel_stratum::ast::arena::AstArena;
 use ubel_stratum::ast::root::Item;
+use ubel_stratum::interpreter::value::{choose_batch_size, per_iter_ns, MAX_BENCH_BATCH};
 use ubel_stratum::interpreter::Interpreter;
 use ubel_stratum_rd::modules::compile_project;
 
@@ -25,11 +26,13 @@ use crate::services::test_runner::TestFilter;
 
 pub const DEFAULT_WARMUP: usize = 3;
 pub const DEFAULT_ITERS: usize = 10;
+pub const DEFAULT_BATCH_TARGET_US: u64 = 100;
 
 #[derive(Debug, Clone, Copy, Default)]
 pub struct BenchOverrides {
-    pub warmup: Option<usize>,
-    pub iters:  Option<usize>,
+    pub warmup:           Option<usize>,
+    pub iters:            Option<usize>,
+    pub target_sample_ns: u64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -69,15 +72,24 @@ pub struct BenchStats {
     pub outliers:    usize,
     pub noisy:       bool,
     pub bimodal:     bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bytes_per_iter:    Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bytes_per_sec:     Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub elements_per_iter: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub elements_per_sec:  Option<f64>,
 }
 
 #[derive(Debug, Clone, Serialize)]
 pub struct BenchCaseReport {
-    pub name:   String,
-    pub file:   String,
-    pub result: BenchStatus,
-    pub warmup: usize,
-    pub iters:  usize,
+    pub name:       String,
+    pub file:       String,
+    pub result:     BenchStatus,
+    pub warmup:     usize,
+    pub iters:      usize,
+    pub batch_size: usize,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub stats:   Option<BenchStats>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -111,9 +123,13 @@ pub fn summarize_samples(samples_ns: &[u64]) -> BenchStats {
             rel_iqr_pct: 0.0,
             ci_low_ms:   0.0,
             ci_high_ms:  0.0,
-            outliers:    0,
-            noisy:       false,
-            bimodal:     false,
+            outliers:          0,
+            noisy:             false,
+            bimodal:           false,
+            bytes_per_iter:    None,
+            bytes_per_sec:     None,
+            elements_per_iter: None,
+            elements_per_sec:  None,
         };
     }
 
@@ -166,9 +182,72 @@ pub fn summarize_samples(samples_ns: &[u64]) -> BenchStats {
         rel_iqr_pct: spread.rel_iqr_pct,
         ci_low_ms:   spread.ci_low_ms,
         ci_high_ms:  spread.ci_high_ms,
-        outliers:    spread.outliers,
-        noisy:       spread.noisy,
-        bimodal:     spread.bimodal,
+        outliers:          spread.outliers,
+        noisy:             spread.noisy,
+        bimodal:           spread.bimodal,
+        bytes_per_iter:    None,
+        bytes_per_sec:     None,
+        elements_per_iter: None,
+        elements_per_sec:  None,
+    }
+}
+
+/// Populate per-second throughput fields from optional per-iteration counts.
+pub fn attach_throughput(
+    stats:             &mut BenchStats,
+    bytes_per_iter:    Option<u64>,
+    elements_per_iter: Option<u64>,
+) {
+    stats.bytes_per_iter = bytes_per_iter;
+    stats.bytes_per_sec = bytes_per_iter.map(|b| {
+        if stats.ops_per_sec > 0.0 { b as f64 * stats.ops_per_sec } else { 0.0 }
+    });
+    stats.elements_per_iter = elements_per_iter;
+    stats.elements_per_sec = elements_per_iter.map(|e| {
+        if stats.ops_per_sec > 0.0 { e as f64 * stats.ops_per_sec } else { 0.0 }
+    });
+}
+
+fn format_bytes_rate(bps: f64) -> String {
+    const KIB: f64 = 1024.0;
+    const MIB: f64 = KIB * 1024.0;
+    const GIB: f64 = MIB * 1024.0;
+    if bps >= GIB {
+        format!("{:.2} GiB/s", bps / GIB)
+    } else if bps >= MIB {
+        format!("{:.2} MiB/s", bps / MIB)
+    } else if bps >= KIB {
+        format!("{:.1} KiB/s", bps / KIB)
+    } else {
+        format!("{bps:.0} B/s")
+    }
+}
+
+fn format_elem_rate(eps: f64) -> String {
+    if eps >= 1_000_000_000.0 {
+        format!("{:.2} Gelem/s", eps / 1_000_000_000.0)
+    } else if eps >= 1_000_000.0 {
+        format!("{:.2} Melem/s", eps / 1_000_000.0)
+    } else if eps >= 1_000.0 {
+        format!("{:.1} kelem/s", eps / 1_000.0)
+    } else {
+        format!("{eps:.0} elem/s")
+    }
+}
+
+/// Format declared byte and/or element throughput for CLI and Markdown output.
+pub fn format_throughput(stats: &BenchStats) -> Option<String> {
+    let mut parts = Vec::new();
+    if let Some(bps) = stats.bytes_per_sec {
+        parts.push(format_bytes_rate(bps));
+    }
+    if let Some(eps) = stats.elements_per_sec {
+        parts.push(format_elem_rate(eps));
+    }
+    if parts.is_empty() {
+        None
+    } else {
+        Some(parts.join(", "))
     }
 }
 
@@ -208,11 +287,12 @@ pub fn run_bench_file(
             let warmup = overrides.warmup.or(meta.warmup).unwrap_or(DEFAULT_WARMUP);
             let iters = overrides.iters.or(meta.iters).unwrap_or(DEFAULT_ITERS);
             BenchCaseReport {
-                name:    meta.name.clone(),
-                file:    file_display.clone(),
-                result:  if meta.ignore { BenchStatus::Ignored } else { BenchStatus::Ok },
+                name:       meta.name.clone(),
+                file:       file_display.clone(),
+                result:     if meta.ignore { BenchStatus::Ignored } else { BenchStatus::Ok },
                 warmup,
                 iters,
+                batch_size: 1,
                 stats:      None,
                 message:    None,
                 samples_ns: Vec::new(),
@@ -228,11 +308,12 @@ pub fn run_bench_file(
 
         if meta.ignore {
             benchmarks.push(BenchCaseReport {
-                name:    meta.name.clone(),
-                file:    file_display.clone(),
+                name:       meta.name.clone(),
+                file:       file_display.clone(),
                 result:     BenchStatus::Ignored,
                 warmup,
                 iters,
+                batch_size: 1,
                 stats:      None,
                 message:    None,
                 samples_ns: Vec::new(),
@@ -249,11 +330,12 @@ pub fn run_bench_file(
 
         if let Err(init_err) = interp.prepare_program(&program) {
             benchmarks.push(BenchCaseReport {
-                name:    meta.name.clone(),
-                file:    file_display.clone(),
+                name:       meta.name.clone(),
+                file:       file_display.clone(),
                 result:     BenchStatus::Failed,
                 warmup,
                 iters,
+                batch_size: 1,
                 stats:      None,
                 message:    Some(init_err),
                 samples_ns: Vec::new(),
@@ -263,11 +345,25 @@ pub fn run_bench_file(
 
         let mut failure: Option<String> = None;
         let mut samples_ns = Vec::with_capacity(iters);
+        let mut batch_size: usize = 1;
+        let mut bytes_per_iter: Option<u64> = None;
+        let mut elements_per_iter: Option<u64> = None;
 
         if meta.has_bencher {
-            match interp.run_prepared_bench(&program, &meta.name, warmup, iters) {
-                Ok(samples) => samples_ns = samples,
-                Err(err)    => failure = Some(err),
+            match interp.run_prepared_bench_with_target(
+                &program,
+                &meta.name,
+                warmup,
+                iters,
+                overrides.target_sample_ns,
+            ) {
+                Ok(report) => {
+                    samples_ns = report.samples_ns;
+                    batch_size = report.batch_size;
+                    bytes_per_iter = report.bytes_per_iter;
+                    elements_per_iter = report.elements_per_iter;
+                }
+                Err(err) => failure = Some(err),
             }
         } else {
             for _ in 0..warmup {
@@ -277,39 +373,62 @@ pub fn run_bench_file(
                 }
             }
 
+            if failure.is_none() && overrides.target_sample_ns > 0 {
+                let probe_start = Instant::now();
+                match interp.run_prepared_entry(&program, &meta.name) {
+                    Ok(()) => {
+                        let probe_ns = probe_start.elapsed().as_nanos().min(u64::MAX as u128) as u64;
+                        batch_size = choose_batch_size(
+                            probe_ns,
+                            overrides.target_sample_ns,
+                            MAX_BENCH_BATCH,
+                        );
+                    }
+                    Err(err) => failure = Some(err),
+                }
+            }
+
             if failure.is_none() {
                 for _ in 0..iters {
                     let started = Instant::now();
-                    match interp.run_prepared_entry(&program, &meta.name) {
-                        Ok(()) => samples_ns.push(started.elapsed().as_nanos().min(u64::MAX as u128) as u64),
-                        Err(err) => {
+                    for _ in 0..batch_size {
+                        if let Err(err) = interp.run_prepared_entry(&program, &meta.name) {
                             failure = Some(err);
                             break;
                         }
                     }
+                    if failure.is_some() {
+                        break;
+                    }
+                    let elapsed_ns = started.elapsed().as_nanos().min(u64::MAX as u128) as u64;
+                    samples_ns.push(per_iter_ns(elapsed_ns, batch_size));
                 }
             }
         }
 
         if let Some(msg) = failure {
             benchmarks.push(BenchCaseReport {
-                name:    meta.name.clone(),
-                file:    file_display.clone(),
+                name:       meta.name.clone(),
+                file:       file_display.clone(),
                 result:     BenchStatus::Failed,
                 warmup,
                 iters,
+                batch_size,
                 stats:      None,
                 message:    Some(msg),
                 samples_ns: Vec::new(),
             });
         } else {
+            let mut stats = summarize_samples(&samples_ns);
+            attach_throughput(&mut stats, bytes_per_iter, elements_per_iter);
             benchmarks.push(BenchCaseReport {
-                name:    meta.name.clone(),
-                file:    file_display.clone(),
+                name:       meta.name.clone(),
+                file:       file_display.clone(),
                 result:     BenchStatus::Ok,
                 warmup,
                 iters,
-                stats:      Some(summarize_samples(&samples_ns)),
+                batch_size,
+                stats:      Some(stats),
                 message:    None,
                 samples_ns,
             });
@@ -393,8 +512,8 @@ pub fn compare_against_baseline(
 
 pub fn render_markdown(benchmarks: &[BenchCaseReport], comparisons: &[CompareEntry]) -> String {
     let mut out = String::new();
-    out.push_str("| Benchmark | File | Median (ms) | Mean (ms) | p95 (ms) | CV (%) | 95% CI (ms) | Flags |\n");
-    out.push_str("| --- | --- | ---: | ---: | ---: | ---: | --- | --- |\n");
+    out.push_str("| Benchmark | File | Median (ms) | Mean (ms) | p95 (ms) | CV (%) | 95% CI (ms) | Batch | Throughput | Flags |\n");
+    out.push_str("| --- | --- | ---: | ---: | ---: | ---: | --- | ---: | --- | --- |\n");
     for b in benchmarks {
         if let Some(s) = &b.stats {
             let mut flags = Vec::new();
@@ -405,10 +524,11 @@ pub fn render_markdown(benchmarks: &[BenchCaseReport], comparisons: &[CompareEnt
                 flags.push("BIMODAL");
             }
             let flag_text = if flags.is_empty() { "-".to_string() } else { flags.join(", ") };
+            let tput_text = format_throughput(s).unwrap_or_else(|| "-".to_string());
             out.push_str(&format!(
-                "| `{}` | `{}` | {:.4} | {:.4} | {:.4} | {:.1} | [{:.4}, {:.4}] | {} |\n",
+                "| `{}` | `{}` | {:.4} | {:.4} | {:.4} | {:.1} | [{:.4}, {:.4}] | {} | {} | {} |\n",
                 b.name, b.file, s.median_ms, s.mean_ms, s.p95_ms, s.cv_pct,
-                s.ci_low_ms, s.ci_high_ms, flag_text
+                s.ci_low_ms, s.ci_high_ms, b.batch_size, tput_text, flag_text
             ));
         }
     }
@@ -461,5 +581,41 @@ mod tests {
         assert!((stats.median_ms - 2.5).abs() < 1e-9);
         assert!((stats.stddev_ms - 1.25_f64.sqrt()).abs() < 1e-9);
         assert!((stats.ops_per_sec - 400.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn throughput_computation_and_formatting() {
+        let mut stats = summarize_samples(&[1_000_000]); // 1 ms -> 1000 ops/s
+        assert_eq!(format_throughput(&stats), None);
+
+        attach_throughput(&mut stats, Some(1024), Some(2000));
+        assert_eq!(stats.bytes_per_iter, Some(1024));
+        assert_eq!(stats.elements_per_iter, Some(2000));
+        assert!((stats.bytes_per_sec.unwrap() - 1_024_000.0).abs() < 1e-6);
+        assert!((stats.elements_per_sec.unwrap() - 2_000_000.0).abs() < 1e-6);
+        assert_eq!(
+            format_throughput(&stats).as_deref(),
+            Some("1000.0 KiB/s, 2.00 Melem/s")
+        );
+    }
+
+    #[test]
+    fn render_markdown_includes_batch_and_throughput() {
+        let mut stats = summarize_samples(&[1_000_000]);
+        attach_throughput(&mut stats, Some(1024 * 1024), None);
+        let report = BenchCaseReport {
+            name:       "copy_buf".into(),
+            file:       "b.ubl".into(),
+            result:     BenchStatus::Ok,
+            warmup:     1,
+            iters:      1,
+            batch_size: 8,
+            stats:      Some(stats),
+            message:    None,
+            samples_ns: vec![1_000_000],
+        };
+        let md = render_markdown(&[report], &[]);
+        assert!(md.contains("| Batch | Throughput |"));
+        assert!(md.contains("| 8 | 1000.00 MiB/s |"));
     }
 }

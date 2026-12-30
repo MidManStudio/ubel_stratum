@@ -312,6 +312,113 @@ fn steady() void {
 }
 
 #[test]
+fn bench_supports_batch_size_auto_batch_and_throughput() {
+    let src = r#"
+@bench(warmup = 0, iters = 3)
+fn explicit_batch(b: Bencher) void {
+    b.batch_size(4)
+    b.bytes(64)
+    b.elements(8)
+    b.iter(fn() {
+        let mut i = 0
+        let mut acc = 0
+        while i < 8 {
+            acc += black_box(i)
+            i += 1
+        }
+        assert.eq(black_box(acc), 28)
+    })
+}
+
+@bench(warmup = 0, iters = 3)
+fn setup_batch(b: Bencher) void {
+    b.iter_with_setup(
+        fn() { return black_box(21) },
+        fn(n: int) {
+            assert.eq(black_box(n * 2), 42)
+        }
+    )
+}
+
+@bench(warmup = 0, iters = 2)
+fn plain_auto() void {
+    assert.eq(black_box(2 + 2), 4)
+}
+"#;
+    let f = ubl(src);
+    let dir = tempfile::tempdir().unwrap();
+    let md_path = dir.path().join("tb5.md");
+
+    ubel()
+        .arg("bench").arg(f.path())
+        .arg("--exact").arg("explicit_batch")
+        .arg("--verbose")
+        .arg("--markdown").arg(&md_path)
+        .assert()
+        .success()
+        .stdout(contains("batch=4"))
+        .stdout(contains("elem/s"));
+
+    let md = std::fs::read_to_string(&md_path).unwrap();
+    assert!(md.contains("| Batch | Throughput |"));
+    assert!(md.contains("| 4 |"));
+
+    ubel()
+        .arg("bench").arg(f.path())
+        .arg("--exact").arg("explicit_batch")
+        .arg("--json")
+        .assert()
+        .success()
+        .stdout(contains("\"batch_size\": 4"))
+        .stdout(contains("\"bytes_per_iter\": 64"))
+        .stdout(contains("\"elements_per_iter\": 8"))
+        .stdout(contains("\"bytes_per_sec\":"))
+        .stdout(contains("\"elements_per_sec\":"));
+
+    ubel()
+        .arg("bench").arg(f.path())
+        .arg("--auto-batch")
+        .assert()
+        .success()
+        .stdout(contains("setup_batch ... ok"))
+        .stdout(contains("plain_auto ... ok"));
+
+    ubel()
+        .arg("bench").arg(f.path())
+        .arg("--exact").arg("plain_auto")
+        .arg("--target-sample-us").arg("50")
+        .assert()
+        .success()
+        .stdout(contains("plain_auto ... ok"));
+
+    ubel()
+        .arg("bench").arg(f.path())
+        .arg("--target-sample-us").arg("0")
+        .assert()
+        .code(2);
+
+    let bad_batch = ubl("@bench\nfn z(b: Bencher) void {\n    b.batch_size(0)\n    b.iter(fn() {})\n}\n");
+    ubel()
+        .arg("bench").arg(bad_batch.path())
+        .assert()
+        .code(1)
+        .stderr(contains("batch_size"));
+
+    let bad_bytes = ubl("@bench\nfn neg(b: Bencher) void {\n    b.bytes(-1)\n    b.iter(fn() {})\n}\n");
+    ubel()
+        .arg("bench").arg(bad_bytes.path())
+        .assert()
+        .code(1)
+        .stderr(contains("bytes"));
+
+    let bad_type = ubl("@bench\nfn s(b: Bencher) void {\n    b.bytes(\"bad\")\n    b.iter(fn() {})\n}\n");
+    ubel()
+        .arg("bench").arg(bad_type.path())
+        .assert()
+        .code(1);
+}
+
+#[test]
 fn bench_discovers_across_multiple_explicit_files() {
     let a = ubl("@bench(warmup = 0, iters = 1)\nfn from_a() void { assert.eq(1, 1) }\n");
     let b = ubl("@bench(warmup = 0, iters = 1)\nfn from_b() void { assert.eq(2, 2) }\n");

@@ -171,7 +171,7 @@ impl<'a> InferCtx<'a> {
         result
     }
 
-    /// Type-check `b.iter(routine)` and `b.iter_with_setup(setup, routine)` on `Bencher` (TB3).
+    /// Type-check `Bencher` methods (`iter`, `iter_with_setup`, `bytes`, `elements`, `batch_size`) (TB3/TB5).
     fn infer_bencher_method<'ast>(
         &mut self,
         method: &str,
@@ -269,6 +269,21 @@ impl<'a> InferCtx<'a> {
                         });
                     }
                 }
+                self.void_ty()
+            }
+            "bytes" | "elements" | "batch_size" => {
+                if exprs.len() != 1 {
+                    self.errors.add_type_error(TypeError::ArgumentCountMismatch {
+                        expected: 1,
+                        found:    exprs.len(),
+                        span,
+                    });
+                    for e in &exprs { self.infer_expr(e); }
+                    return self.void_ty();
+                }
+                let arg_ty = self.infer_expr(exprs[0]);
+                let int_ty = self.int_ty();
+                self.unify(arg_ty, int_ty, exprs[0].span);
                 self.void_ty()
             }
             _ => {

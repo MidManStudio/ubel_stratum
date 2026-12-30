@@ -243,13 +243,51 @@ pub enum Value {
     Bencher(Rc<RefCell<BencherState>>),
 }
 
-/// Runtime state recorded by a `Bencher` handle during one benchmark run (TB3).
+/// Maximum iterations executed per sample during adaptive or explicit batching (TB5).
+pub const MAX_BENCH_BATCH: usize = 10_000;
+
+/// Compute a bounded batch size so one sample runs for roughly `target_sample_ns`.
+/// Returns `1` when batching is disabled or when `probe_ns` already meets the target.
+pub fn choose_batch_size(probe_ns: u64, target_sample_ns: u64, max_batch: usize) -> usize {
+    if target_sample_ns == 0 || max_batch <= 1 {
+        return 1;
+    }
+    if probe_ns == 0 {
+        return max_batch;
+    }
+    let needed = target_sample_ns.saturating_add(probe_ns - 1) / probe_ns;
+    usize::try_from(needed).unwrap_or(max_batch).clamp(1, max_batch)
+}
+
+/// Convert total elapsed nanoseconds for a batch into rounded per-iteration nanoseconds.
+pub fn per_iter_ns(elapsed_ns: u64, batch_size: usize) -> u64 {
+    if batch_size <= 1 {
+        return elapsed_ns;
+    }
+    ((elapsed_ns as f64) / (batch_size as f64)).round() as u64
+}
+
+/// Result returned by `Interpreter::run_prepared_bench_with_target` (TB5).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BenchRunReport {
+    pub samples_ns:        Vec<u64>,
+    pub batch_size:        usize,
+    pub bytes_per_iter:    Option<u64>,
+    pub elements_per_iter: Option<u64>,
+}
+
+/// Runtime state recorded by a `Bencher` handle during one benchmark run (TB3/TB5).
 #[derive(Debug, Clone)]
 pub struct BencherState {
-    pub warmup:      usize,
-    pub iters:       usize,
-    pub samples_ns:  Vec<u64>,
-    pub iter_called: bool,
+    pub warmup:            usize,
+    pub iters:             usize,
+    pub target_sample_ns:  u64,
+    pub fixed_batch:       Option<usize>,
+    pub batch_size:        usize,
+    pub bytes_per_iter:    Option<u64>,
+    pub elements_per_iter: Option<u64>,
+    pub samples_ns:        Vec<u64>,
+    pub iter_called:       bool,
 }
 
 /// Backing storage for `Value::Linqerizer`. Immutable once built (see
@@ -1645,5 +1683,24 @@ mod tests {
             _ => panic!("expected a Struct"),
         };
         assert!(Rc::ptr_eq(&shared, &cloned_rc), "deep_clone: Shared field must alias, not copy");
+    }
+
+    #[test]
+    fn choose_batch_size_bounds_and_handles_zero() {
+        assert_eq!(choose_batch_size(500, 0, MAX_BENCH_BATCH), 1);
+        assert_eq!(choose_batch_size(500, 100_000, 1), 1);
+        assert_eq!(choose_batch_size(0, 100_000, 512), 512);
+        assert_eq!(choose_batch_size(250_000, 100_000, MAX_BENCH_BATCH), 1);
+        assert_eq!(choose_batch_size(10_000, 100_000, MAX_BENCH_BATCH), 10);
+        assert_eq!(choose_batch_size(15_000, 100_000, MAX_BENCH_BATCH), 7);
+        assert_eq!(choose_batch_size(1, 100_000, 64), 64);
+    }
+
+    #[test]
+    fn per_iter_ns_divides_and_rounds() {
+        assert_eq!(per_iter_ns(1_234, 1), 1_234);
+        assert_eq!(per_iter_ns(1_000, 4), 250);
+        assert_eq!(per_iter_ns(1_002, 4), 251);
+        assert_eq!(per_iter_ns(0, 10), 0);
     }
 }
