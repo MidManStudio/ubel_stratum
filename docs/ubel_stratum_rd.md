@@ -998,6 +998,7 @@ for a program of one or more files; `check_source` stays the entry for a single 
 - `link.rs`: per-module scopes and the AST rewrite to qualified names. Its matches over expression,
   statement, type and pattern kinds are exhaustive: a new node kind fails to compile until it is
   handled.
-- `visibility.rs`: `pub` on fields and methods, after sema. The parser gives every step of a dotted
+- `visibility.rs`: `pub` on fields and methods, and trait methods only where the trait is in
+  scope, after sema. The parser gives every step of a dotted
   name the same span, so a receiver's type comes from its definition and the declared field types,
   not from the expression type table.

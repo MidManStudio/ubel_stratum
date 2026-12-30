@@ -1,20 +1,20 @@
 @CONFIG(
   version    -> "1.0.0"
-  generated  -> "2026-12-29T15:25:13Z"
+  generated  -> "2026-12-30T02:27:45Z"
   debug_mode -> "off"
 )
 
 @DATA(
   template      = ".mdix/patches/patch.mdix"
-  template_hash = "b9d8a81240d6"
-  last_run      = "2026-12-29T15:25:13Z"
+  template_hash = "d593b84c2d6a"
+  last_run      = "2026-12-30T02:27:45Z"
   new_this_run  = 0
   overridden    = 0
   skipped       = 0
   deleted       = 0
   renamed       = 0
   moved         = 0
-  updated       = 2
+  updated       = 5
 
   created_files::
     ".mdix/replacements/replacements.mdix"
@@ -66,6 +66,8 @@
     "tests/modules/err_combined/main.ubl"
     "tests/modules/err_private_members/lib.ubl"
     "tests/modules/err_private_members/main.ubl"
+    "tests/modules/err_trait_scope/main.ubl"
+    "tests/modules/err_trait_scope/shapes.ubl"
     "tests/modules/ok_combined/facade.ubl"
     "tests/modules/ok_combined/main.ubl"
     "tests/modules/ok_combined/mine.ubl"
@@ -74,5 +76,8 @@
     "tests/modules/ok_import_forms/game/physics.ubl"
     "tests/modules/ok_import_forms/game/shapes.ubl"
     "tests/modules/ok_import_forms/main.ubl"
+    "tests/modules/ok_trait_scope/facade.ubl"
+    "tests/modules/ok_trait_scope/main.ubl"
+    "tests/modules/ok_trait_scope/shapes.ubl"
     "web/site/src/guide/modules.md"
 )

@@ -197,6 +197,7 @@ family in `TierError`.
 | NAME-011 | PackageMismatch |
 | NAME-012 | AmbiguousImport |
 | NAME-013 | ModuleNotAnItem |
+| NAME-014 | TraitNotInScope |
 
 ### TYPE-1xx — ordinary type checking, `errors/types/mod.rs`
 
@@ -446,6 +447,7 @@ larger effort, not started.
 - `NAME-011` `PackageMismatch` — *Error*. A `package` line that differs from the module named by the file's path. Checked by `ubel check`, `run` and `build`; a single buffer with no path (language server, playground) is not checked.
 - `NAME-012` `AmbiguousImport` — *Error*. A dotted `summon a.b.c` where `a.b.c` is a module and `a.b` declares an item `c`.
 - `NAME-013` `ModuleNotAnItem` — *Error*. A summoned module used where a value or type is needed.
+- `NAME-014` `TraitNotInScope` — *Error*. "`m` is a method of trait `T`, which is not summoned here". Suggestion: the `from .. summon` line to add. Reported by the pass that runs after sema over a linked program. A type's own methods, prelude traits, `dyn` receivers, bounded type parameters and calls that name the trait need no summon. Two traits supplying one name are `TYPE-127` whether or not both are summoned.
 
 **TYPE-1xx**
 - `TYPE-101` `TypeMismatch` — *Error*. "type mismatch: expected `x`, found `y`". No suggestion; carries a secondary span at where the expected type was established, when known.

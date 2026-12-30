@@ -25,7 +25,7 @@ use ubel_stratum::{
 };
 
 use crate::check::{drain, Stage};
-use link::{Linker, Unit};
+use link::{Linker, Scopes, Unit};
 
 /// What checking a program of one or more files produced.
 pub struct ProjectReport {
@@ -132,6 +132,7 @@ pub fn compile_project<'ast>(
         }
     }
 
+    let mut scopes = Scopes::new();
     let mut program = if linked {
         let units: Vec<Unit<'ast>> = loader
             .modules
@@ -142,7 +143,8 @@ pub fn compile_project<'ast>(
             })
             .collect();
         let entry_program = units[0].program.clone();
-        let items = Linker::new(arena, units).link(&mut errors);
+        let (items, in_scope) = Linker::new(arena, units).link(&mut errors);
+        scopes = in_scope;
         Program { package: None, imports: &[], items: arena.alloc_slice_clone(&items), span: entry_program.span }
     } else {
         match loader.modules[0].program.clone() {
@@ -164,8 +166,10 @@ pub fn compile_project<'ast>(
         }
     };
     if linked {
-        let private: Vec<Diagnostic> =
-            visibility::check(&program, &sema, &loader.map).iter().map(|e| e.to_diagnostic()).collect();
+        let private: Vec<Diagnostic> = visibility::check(&program, &sema, &loader.map, &scopes)
+            .iter()
+            .map(|e| e.to_diagnostic())
+            .collect();
         if !private.is_empty() {
             return loader.failed(Stage::Sema, private, linked);
         }

@@ -1,0 +1,21 @@
+// tests/modules/err_trait_scope/shapes.ubl
+pub trait Area {
+    fn area(self) int
+    fn describe(self) string { return $"area {self.area()}" }
+}
+
+pub trait Job { async fn work(self) Task<int> }
+
+pub struct Square { side: int
+    pub fn side(self) int { return self.side }
+}
+
+impl Send for Square { }
+impl Area for Square { fn area(self) int { return self.side * self.side } }
+impl Area for int { fn area(self) int { return self } }
+impl Job for Square { async fn work(self) Task<int> { return self.area() * 10 } }
+impl Display for Square { fn to_string(self) string { return "square" } }
+
+pub fn square(n: int) Square { return Square { side = n } }
+pub fn boxed(n: int) dyn Area { return Square { side = n } }
+pub fn total<T: Area>(a: T, b: T) int { return a.area() + b.area() }

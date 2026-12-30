@@ -278,4 +278,20 @@ A summoned module was used on its own.
 
 *Needs two files.*
 
-**Fix:** Name one of its items, as in `m.item`.
+**Fix:** Name one of its items, as in `m.item`, or summon that item by name.
+
+### NAME-014
+
+**TraitNotInScope** — `` `m` is a method of trait `T`, which is not summoned here ``
+
+A method a type has from a trait was called with dot syntax in a module where the trait is not in scope. Summoning the module that declares the trait is not enough.
+
+*Needs two files.*
+
+```text
+>>> error[NAME-014]: `area` is a method of trait `Area`, which is not summoned here
+  --> main.ubl:4:23
+  ~> help: add `from lib summon Area`
+```
+
+**Fix:** Summon the trait by name, or call the method through the trait, as in `lib.Area.area(value)`.

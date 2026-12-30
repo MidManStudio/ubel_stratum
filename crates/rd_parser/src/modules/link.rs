@@ -58,6 +58,10 @@ struct Binding<'ast> {
     span:   Span,
 }
 
+/// The qualified names each module has in scope: its own items and what it
+/// summons by name.
+pub(crate) type Scopes<'ast> = HashMap<String, HashSet<&'ast str>>;
+
 /// One parsed module. `included` is false for a file that was only read to
 /// see whether a dotted path is ambiguous.
 pub(crate) struct Unit<'ast> {
@@ -134,15 +138,21 @@ impl<'ast> Linker<'ast> {
 
     /// Resolve every import and rewrite every module. Modules come out in
     /// name order, which fixes the order independent initializers run in.
-    pub(crate) fn link(mut self, errors: &mut ErrorManager) -> Vec<Item<'ast>> {
+    pub(crate) fn link(mut self, errors: &mut ErrorManager) -> (Vec<Item<'ast>>, Scopes<'ast>) {
         let mut order: Vec<usize> = (0..self.units.len()).filter(|&i| self.units[i].included).collect();
         order.sort_by(|&a, &b| self.units[a].name.cmp(&self.units[b].name));
         for &i in &order {
             self.bind_imports(i, errors);
         }
         let mut items = Vec::new();
+        let mut scopes = Scopes::new();
         for &i in &order {
             let targets = self.targets(i, errors);
+            let in_scope = targets.values().filter_map(|t| match t {
+                Target::Item(qualified) => Some(*qualified),
+                _ => None,
+            });
+            scopes.insert(self.units[i].name.clone(), in_scope.collect());
             let mut rewriter = Rewriter {
                 linker: &self,
                 targets,
@@ -154,7 +164,7 @@ impl<'ast> Linker<'ast> {
                 items.push(rewriter.item(item));
             }
         }
-        items
+        (items, scopes)
     }
 
     // ── Imports ──────────────────────────────────────────────────────────────

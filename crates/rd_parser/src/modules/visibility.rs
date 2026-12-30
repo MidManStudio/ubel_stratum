@@ -1,4 +1,6 @@
-//! `pub` on struct fields and methods across modules (MODULE_DESIGN.md 2.3).
+//! What a module may reach through a value (MODULE_DESIGN.md 2.3 and 2.4):
+//! `pub` on struct fields and methods, and a trait's methods only where the
+//! trait is in scope.
 //!
 //! Whether a module may name an item is decided while linking. Fields and
 //! methods are reached through a value, so they are checked here, after sema
@@ -10,7 +12,7 @@ use ubel_stratum::{
     ast::{
         common::Visibility,
         declarations::{MethodDecl, StructMember, TraitItem},
-        expressions::{Expr, ExprKind, OptionalAccess},
+        expressions::{ArgKind, Expr, ExprKind, OptionalAccess},
         literals::{InterpolationPart, Literal},
         patterns::{DestructurePattern, FieldPattern, Pattern, PatternKind, EnumPatternPayload},
         root::{Item, Program},
@@ -26,7 +28,7 @@ use ubel_stratum::{
     },
 };
 
-use super::source::SourceMap;
+use super::{link::Scopes, source::SourceMap};
 
 #[derive(Clone, Copy)]
 struct Member<'m> {
@@ -35,13 +37,29 @@ struct Member<'m> {
     span:   Span,
 }
 
+/// One place a method of a type comes from.
+#[derive(Clone, Copy)]
+struct Method<'a, 'm> {
+    member: Member<'m>,
+    /// The trait, for a method the type has by implementing one.
+    via:    Option<&'a str>,
+}
+
+struct Trait<'a, 'm> {
+    public:  bool,
+    /// `None` for a prelude trait, which is in scope everywhere.
+    module:  Option<&'m str>,
+    span:    Span,
+    methods: Vec<&'a str>,
+}
+
 #[derive(Default)]
 struct Shape<'a, 'm> {
     module:  Option<&'m str>,
     /// In declaration order, each with the name its own type's members are
     /// filed under.
     fields:  Vec<(&'a str, Member<'m>, Option<&'a str>)>,
-    methods: HashMap<&'a str, Member<'m>>,
+    methods: HashMap<&'a str, Vec<Method<'a, 'm>>>,
 }
 
 /// The name methods are filed under, for a type as written.
@@ -72,12 +90,21 @@ struct Check<'a, 'c, 'm> {
     ctx:    &'c SemaContext,
     map:    &'m SourceMap,
     shapes: HashMap<&'a str, Shape<'a, 'm>>,
+    traits: HashMap<&'a str, Trait<'a, 'm>>,
+    scopes: &'c Scopes<'a>,
     errors: Vec<NameError>,
 }
 
-/// Every use of a private field or method from outside its module.
-pub(crate) fn check<'a>(program: &Program<'a>, ctx: &SemaContext, map: &SourceMap) -> Vec<NameError> {
-    let mut check = Check { ctx, map, shapes: HashMap::new(), errors: Vec::new() };
+/// Every use of a private field or method from outside its module, and of a
+/// trait's method where the trait is not in scope.
+pub(crate) fn check<'a>(
+    program: &Program<'a>,
+    ctx:     &SemaContext,
+    map:     &SourceMap,
+    scopes:  &Scopes<'a>,
+) -> Vec<NameError> {
+    let mut check =
+        Check { ctx, map, shapes: HashMap::new(), traits: HashMap::new(), scopes, errors: Vec::new() };
     check.collect(program);
     for item in program.items {
         check.visit_item(item);
@@ -91,25 +118,50 @@ impl<'a, 'c, 'm> Check<'a, 'c, 'm> {
         map.file_of(span).map(|f| f.module.as_str())
     }
 
-    fn method(&mut self, owner: &'a str, m: &MethodDecl<'a>, public: bool) {
-        let Some(module) = self.module(m.span) else { return };
-        self.shapes
-            .entry(owner)
-            .or_default()
-            .methods
-            .insert(m.name, Member { public, module, span: m.span });
+    fn method(&mut self, owner: &'a str, name: &'a str, method: Method<'a, 'm>) {
+        self.shapes.entry(owner).or_default().methods.entry(name).or_default().push(method);
+    }
+
+    /// A method of the type itself, written in `decl`.
+    fn inherent(&mut self, owner: &'a str, decl: &MethodDecl<'a>, public: bool) {
+        let Some(module) = self.module(decl.span) else { return };
+        let member = Member { public, module, span: decl.span };
+        self.method(owner, decl.name, Method { member, via: None });
+    }
+
+    /// The methods `owner` has by implementing the trait `name`: those the
+    /// implementation writes and the defaults it leaves. They are as visible
+    /// as the trait.
+    fn implemented(&mut self, owner: &'a str, name: &'a str, written: &[MethodDecl<'a>], at: Span) {
+        let Some(found) = self.traits.get(name) else { return };
+        // A private trait is only visible in its own module.
+        let Some(module) = found.module.or_else(|| self.module(at)) else { return };
+        let (public, span) = (found.public, found.span);
+        let mut names = found.methods.clone();
+        names.extend(written.iter().map(|m| m.name).filter(|n| !found.methods.contains(n)));
+        for method in names {
+            let span = written.iter().find(|m| m.name == method).map_or(span, |m| m.span);
+            let member = Member { public, module, span };
+            self.method(owner, method, Method { member, via: Some(name) });
+        }
     }
 
     fn collect(&mut self, program: &Program<'a>) {
-        // Methods of a trait implementation are as visible as the trait.
-        let traits: HashMap<&str, bool> = program
-            .items
-            .iter()
-            .filter_map(|i| match i {
-                Item::Trait(t) => Some((t.name, t.visibility == Visibility::Public || t.span.is_prelude())),
-                _ => None,
-            })
-            .collect();
+        for item in program.items {
+            let Item::Trait(t) = item else { continue };
+            let module = self.module(t.span);
+            let methods = t
+                .items
+                .iter()
+                .filter_map(|i| match i {
+                    TraitItem::MethodSig(s) => Some(s.name),
+                    TraitItem::DefaultMethod(m) => Some(m.name),
+                    TraitItem::AssociatedType { .. } => None,
+                })
+                .collect();
+            let public = t.visibility == Visibility::Public || module.is_none();
+            self.traits.insert(t.name, Trait { public, module, span: t.span, methods });
+        }
         for item in program.items {
             match item {
                 Item::Struct(s) => {
@@ -120,7 +172,7 @@ impl<'a, 'c, 'm> Check<'a, 'c, 'm> {
                             StructMember::Field(f) => (f.name, f.visibility, f.span, f.ty),
                             StructMember::Property(p) => (p.name, p.visibility, p.span, p.ty),
                             StructMember::Method(m) => {
-                                self.method(s.name, m, m.visibility == Visibility::Public);
+                                self.inherent(s.name, m, m.visibility == Visibility::Public);
                                 continue;
                             }
                         };
@@ -130,25 +182,27 @@ impl<'a, 'c, 'm> Check<'a, 'c, 'm> {
                 }
                 Item::Impl(i) => {
                     let Some(owner) = key_of_type(i.target_type) else { continue };
-                    let of_trait = i
-                        .trait_path
-                        .and_then(|p| p.last())
-                        .map(|name| traits.get(name).copied().unwrap_or(true));
-                    for m in i.methods {
-                        self.method(owner, m, of_trait.unwrap_or(m.visibility == Visibility::Public));
+                    match i.trait_path.and_then(|p| p.last().copied()) {
+                        Some(name) => self.implemented(owner, name, i.methods, i.span),
+                        None => {
+                            for m in i.methods {
+                                self.inherent(owner, m, m.visibility == Visibility::Public);
+                            }
+                        }
                     }
                 }
                 Item::Extend(x) => {
                     let Some(owner) = key_of_type(x.target_type) else { continue };
                     for m in x.methods {
-                        self.method(owner, m, m.visibility == Visibility::Public);
+                        self.inherent(owner, m, m.visibility == Visibility::Public);
                     }
                 }
+                // `Trait.method(x)` names the trait itself.
                 Item::Trait(t) => {
-                    let public = traits.get(t.name).copied().unwrap_or(true);
+                    let public = self.traits.get(t.name).is_some_and(|found| found.public);
                     for i in t.items {
                         if let TraitItem::DefaultMethod(m) = i {
-                            self.method(t.name, m, public);
+                            self.inherent(t.name, m, public);
                         }
                     }
                 }
@@ -240,17 +294,49 @@ impl<'a, 'c, 'm> Check<'a, 'c, 'm> {
         });
     }
 
-    fn member(&mut self, owner: &'a str, name: &str, at: Span) {
+    /// `owner.name`, or with `called` `owner.name(..)`. A type may have a
+    /// field and a method of one name: a call reaches the method, anything
+    /// else the field.
+    fn member(&mut self, owner: &'a str, name: &str, called: bool, at: Span) {
         let Some(shape) = self.shapes.get(owner) else { return };
-        let found = shape
-            .fields
-            .iter()
-            .find(|(n, _, _)| *n == name)
-            .map(|(_, m, _)| *m)
-            .or_else(|| shape.methods.get(name).copied());
-        if let Some(member) = found {
-            self.report(owner, name, member, at);
+        let providers = shape.methods.get(name);
+        if let Some(&(_, field, _)) = shape.fields.iter().find(|(n, _, _)| *n == name) {
+            if !called || providers.is_none() {
+                self.report(owner, name, field, at);
+                return;
+            }
         }
+        let Some(providers) = providers else { return };
+        let Some(here) = self.module(at) else { return };
+        let visible = |m: &Method<'a, 'm>| m.member.public || m.member.module == here;
+        // A method of the type itself comes before any trait's.
+        let own: Vec<Method<'a, 'm>> = providers.iter().filter(|m| m.via.is_none()).copied().collect();
+        let providers = if own.is_empty() { providers.clone() } else { own };
+        let Some(first) = providers.iter().find(|m| visible(m)).copied() else {
+            self.report(owner, name, providers[0].member, at);
+            return;
+        };
+        let reachable = providers.iter().filter(|m| visible(m)).any(|m| self.in_scope(m.via, here));
+        if !reachable {
+            self.not_summoned(name, first.via, at);
+        }
+    }
+
+    fn in_scope(&self, via: Option<&'a str>, module: &str) -> bool {
+        let Some(name) = via else { return true };
+        let prelude = self.traits.get(name).is_some_and(|t| t.module.is_none());
+        prelude || self.scopes.get(module).is_some_and(|names| names.contains(name))
+    }
+
+    fn not_summoned(&mut self, method: &str, via: Option<&str>, at: Span) {
+        let Some(name) = via else { return };
+        let Some(module) = self.traits.get(name).and_then(|t| t.module) else { return };
+        self.errors.push(NameError::TraitNotInScope {
+            method: method.to_string(),
+            trait_name: name.rsplit("::").next().unwrap_or(name).to_string(),
+            module: module.to_string(),
+            span: at,
+        });
     }
 
     /// A struct literal sets or defaults every field, so one private field
@@ -270,7 +356,7 @@ impl<'a, 'c, 'm> Check<'a, 'c, 'm> {
     fn field_patterns(&mut self, owner: Option<&'a str>, fields: &[FieldPattern<'a>], at: Span) {
         for f in fields {
             if let Some(owner) = owner {
-                self.member(owner, f.field, at);
+                self.member(owner, f.field, false, at);
             }
             if let Some(p) = &f.pattern {
                 self.pattern(p, None);
@@ -320,7 +406,7 @@ impl<'a, 'c, 'm> Check<'a, 'c, 'm> {
         if let DestructurePattern::Struct(s) = pattern {
             if let Some(owner) = self.key_of_receiver(value) {
                 for f in s.fields {
-                    self.member(owner, f.field, value.span);
+                    self.member(owner, f.field, false, value.span);
                 }
             }
         }
@@ -349,16 +435,32 @@ impl<'a, 'c, 'm> AstVisitor<'a> for Check<'a, 'c, 'm> {
         match e.kind {
             ExprKind::Field { target, field } => {
                 if let Some(owner) = self.key_of_receiver(target) {
-                    self.member(owner, field, e.span);
+                    self.member(owner, field, false, e.span);
+                }
+            }
+            // A method call. The callee is judged here as a call, so it is not
+            // walked as a field access as well.
+            ExprKind::Call { callee, args } => {
+                if let ExprKind::Field { target, field } = callee.kind {
+                    if let Some(owner) = self.key_of_receiver(target) {
+                        self.member(owner, field, true, callee.span);
+                    }
+                    self.visit_expr(target);
+                    for arg in args {
+                        match arg.kind {
+                            ArgKind::Positional(value) | ArgKind::Named { value, .. } => self.visit_expr(value),
+                        }
+                    }
+                    return;
                 }
             }
             ExprKind::OptionalChain { target, access } => {
-                let name = match access {
-                    OptionalAccess::Field(f) => f,
-                    OptionalAccess::Method { name, .. } => name,
+                let (name, called) = match access {
+                    OptionalAccess::Field(f) => (f, false),
+                    OptionalAccess::Method { name, .. } => (name, true),
                 };
                 if let Some(owner) = self.key_of_receiver(target) {
-                    self.member(owner, name, e.span);
+                    self.member(owner, name, called, e.span);
                 }
             }
             ExprKind::StructLit { path, .. } => self.literal(path, e.span),

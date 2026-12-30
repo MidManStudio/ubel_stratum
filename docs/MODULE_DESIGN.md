@@ -1,6 +1,6 @@
 # Modules (`summon`): Design Record
 
-> **Status: MS1, MS2, MS3 and MS5 are built; see section 7.** Decisions of 2026-11-15 and
+> **Status: MS1 to MS5 are built; see section 7.** Decisions of 2026-11-15 and
 > 2026-12-23. Section 1 describes the compiler as it was before MS2.
 > This document records what the compiler and interpreter do with `summon`, `package` and `pub`
 > today (read from source and confirmed by running programs), the decisions taken, a verdict on
@@ -308,7 +308,7 @@ for traits.
 | **MS1** | **Done 2026-11-16.** Single-file groundwork that fixed bugs which existed: `as` inside an import list, `summon std.*` validated (`NAME-003`) and a builtin rename that works, a compile-time initialization-cycle error for constants and statics (`NAME-009`), `pub const` and `pub type` recorded. Attributes on the package line moved to MS5, because parsing `@tier(low) package a.b` without applying it would add a new accept-and-ignore gap. | MS0 |
 | **MS2** | **Done 2026-12-25.** The source map, the loader with a source provider, the module graph, per-module name resolution, visibility checks, import conflicts. `ubel check` on several files. | MS1 |
 | **MS3** | **Done 2026-12-25**, by linking (2.8). Canonical names, so a multi-module program runs. | MS2 |
-| **MS4** | Impls and trait scope across modules (M2), initialization order across modules. **Impls and initialization order work; requiring a trait to be summoned before its methods are called is not built.** | MS3 |
+| **MS4** | Impls and trait scope across modules (M2), initialization order across modules. **Done.** Impls apply program-wide, initializers order across modules, and a trait's methods need the trait in scope (NAME-014). | MS3 |
 | **MS5** | **Done 2026-12-25.** The module default tier (M5) and attributes on the package line (`@tier`, `@cfg`). | MS1 |
 | **MS6** | CLI, LSP and playground with several files, and the self-hosted compiler split into modules as the first user. **`ubel check` and `ubel run` take several files; `ubel build` refuses them.** | MS3 |
 | **MS7** | Packages: the manifest, dependencies, the orphan rule between packages. A separate design. | MS6 |

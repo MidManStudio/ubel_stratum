@@ -1,0 +1,21 @@
+// tests/modules/err_trait_scope/main.ubl
+// A trait's methods called where the trait is not in scope. Summoning the
+// module is not enough, and neither is implementing the trait by a path.
+// expect: NAME-014 main.ubl 16
+// expect: NAME-014 main.ubl 17
+// expect: NAME-014 main.ubl 18
+// expect: NAME-014 main.ubl 19
+// expect: NAME-014 main.ubl 20
+
+summon shapes
+
+struct Dot { }
+impl shapes.Area for Dot { fn area(self) int { return 1 } }
+
+fn main() void {
+    let a = shapes.square(3).area()
+    let d = shapes.square(3).describe()
+    let n = 4.area()
+    let t = shapes.square(3).work()
+    let own = Dot { }.area()
+}

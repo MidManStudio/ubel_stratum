@@ -106,6 +106,15 @@ pub enum NameError {
         name: String,
         span: Span,
     },
+
+    /// A trait's method called in a module that does not have the trait in scope.
+    TraitNotInScope {
+        method:     String,
+        trait_name: String,
+        /// The module that declares the trait.
+        module:     String,
+        span:       Span,
+    },
 }
 
 impl NameError {
@@ -124,6 +133,7 @@ impl NameError {
             NameError::PackageMismatch        { span, .. } => *span,
             NameError::AmbiguousImport        { span, .. } => *span,
             NameError::ModuleNotAnItem        { span, .. } => *span,
+            NameError::TraitNotInScope        { span, .. } => *span,
         }
     }
 
@@ -175,6 +185,9 @@ impl NameError {
 
             NameError::ModuleNotAnItem { name, .. } =>
                 format!("`{}` is a module, not a value or a type", name),
+
+            NameError::TraitNotInScope { method, trait_name, .. } =>
+                format!("`{}` is a method of trait `{}`, which is not summoned here", method, trait_name),
         }
     }
 
@@ -207,6 +220,9 @@ impl NameError {
             NameError::ModuleNotAnItem { name, .. } =>
                 Some(format!("name one of its items: `{}.item`", name)),
 
+            NameError::TraitNotInScope { trait_name, module, .. } =>
+                Some(format!("add `from {} summon {}`", module, trait_name)),
+
             _ => None,
         }
     }
@@ -237,6 +253,7 @@ impl crate::error_management::render::Diagnosable for NameError {
             NameError::PackageMismatch { .. }        => "NAME-011",
             NameError::AmbiguousImport { .. }        => "NAME-012",
             NameError::ModuleNotAnItem { .. }        => "NAME-013",
+            NameError::TraitNotInScope { .. }        => "NAME-014",
         }
     }
     fn span(&self) -> Span { self.span() }

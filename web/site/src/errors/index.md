@@ -73,6 +73,7 @@ written. `TIER-002`, `TIER-003` and `TIER-007` are retired and their numbers are
 | [NAME-011](./name.md#name-011) | PackageMismatch |
 | [NAME-012](./name.md#name-012) | AmbiguousImport \* |
 | [NAME-013](./name.md#name-013) | ModuleNotAnItem \* |
+| [NAME-014](./name.md#name-014) | TraitNotInScope \* |
 | [PARSE-001](./parse.md#parse-001) | UnexpectedToken |
 | [PARSE-002](./parse.md#parse-002) | UnexpectedEof |
 | [PARSE-003](./parse.md#parse-003) | UnclosedDelimiter |

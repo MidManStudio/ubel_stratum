@@ -1,0 +1,2 @@
+// tests/modules/ok_trait_scope/facade.ubl
+pub from shapes summon [Area, Job]

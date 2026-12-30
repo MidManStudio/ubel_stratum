@@ -103,6 +103,27 @@ trait.
 - Two modules may declare the same name. Diagnostics then write it as
   `module::Name`.
 
+## Traits
+
+A method a type has from a trait can be called with dot syntax only where the
+trait is in scope: declared in the module, or summoned by name. Summoning the
+module is not enough
+([NAME-014](../errors/name.md#name-014)):
+
+<!-- ubel-test: skip -->
+```ubel
+summon shapes                    // the module
+from shapes summon Area          // the trait: its methods can now be called
+
+fn main() {
+    println(shapes.square(3).area())
+}
+```
+
+No `summon` is needed for a type's own methods, for the prelude traits, on a
+`dyn` value, on a value of a bounded type parameter, or for a call that names
+the trait (`shapes.Area.area(s)`).
+
 ## The `package` line
 
 The line is optional. When present it must name the module the file is
@@ -134,5 +155,4 @@ fn step() { }                 // MID
 - `ubel build` compiles one file. A program of several files is refused.
 - The language server and the playground check one buffer at a time, so they
   report a module summoned from another file as unresolved.
-- A method of a trait can be called without summoning the trait.
 - There are no packages: every module lives under the entry file's directory.

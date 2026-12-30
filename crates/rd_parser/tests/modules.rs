@@ -369,8 +369,137 @@ fn private_members_of_impl_and_extend_blocks_are_private() {
 #[test]
 fn a_public_trait_makes_its_methods_public() {
     run(&[
-        ("main.ubl", "summon a.S\nfn main() void { assert(S { n = 5 }.say() == 5, \"trait\") }\n"),
+        ("main.ubl", "summon a.S\nsummon a.Say\nfn main() void { assert(S { n = 5 }.say() == 5, \"trait\") }\n"),
         ("a.ubl", "pub trait Say { fn say(self) int }\npub struct S { pub n: int }\nimpl Say for S { fn say(self) int { return self.n } }\n"),
+    ]);
+}
+
+#[test]
+fn a_call_reaches_the_method_and_anything_else_the_field() {
+    let lib = (
+        "a.ubl",
+        "pub struct S { side: int\n pub width: int\n pub fn side(self) int { return self.side }\n \
+         fn width(self) int { return 0 } }\npub fn make() S { return S { side = 3, width = 4 } }\n",
+    );
+    run(&[
+        ("main.ubl", "summon a\nfn main() void { assert(a.make().side() + a.make().width == 7, \"n\") }\n"),
+        lib,
+    ]);
+    for (used, member) in [
+        ("a.make().side", "S.side"),
+        ("a.make().width()", "S.width"),
+        ("{ let s: a.S? = a.make()\n let w = s?.width()\n 0 }", "S.width"),
+    ] {
+        let main = format!("summon a\nfn main() void {{ let x = {used} }}\n");
+        let report = check_project("main.ubl", &MemorySources::new(&[("main.ubl", &main), lib]));
+        assert_eq!(report.diagnostics.len(), 1, "{used}: {}", report.render());
+        assert_eq!(report.diagnostics[0].message, format!("`{member}` is private to module `a`"), "{used}");
+    }
+}
+
+#[test]
+fn private_members_are_found_inside_a_method_call() {
+    let lib = (
+        "a.ubl",
+        "pub struct S { side: int }\npub fn make() S { return S { side = 3 } }\n",
+    );
+    for body in [
+        "let l: List<int> = List.new() l.push(a.make().side)",
+        "let text = a.make().side.to_string()",
+    ] {
+        let main = format!("summon a\nfn main() void {{ {body} }}\n");
+        assert_eq!(codes(&[("main.ubl", &main), lib]), vec!["NAME-010"], "{body}");
+    }
+}
+
+#[test]
+fn a_private_method_of_the_type_is_not_reached_through_a_trait() {
+    let got = codes(&[
+        ("main.ubl", "summon a.make\nsummon a.Named\nfn main() void { let n = make().name() }\n"),
+        (
+            "a.ubl",
+            "pub struct R { }\nimpl R { fn name(self) string { return \"own\" } }\n\
+             pub trait Named { fn name(self) string }\nimpl Named for R { fn name(self) string { return \"trait\" } }\n\
+             pub fn make() R { return R { } }\n",
+        ),
+    ]);
+    assert_eq!(got, vec!["NAME-010"]);
+}
+
+// -- Traits in scope ------------------------------------------------------
+
+const AREA: (&str, &str) = (
+    "lib.ubl",
+    "pub trait Area { fn area(self) int\n fn twice(self) int { return self.area() * 2 } }\n\
+     pub struct R { pub w: int }\n\
+     impl Area for R { fn area(self) int { return self.w } }\n\
+     impl Area for int { fn area(self) int { return self } }\n\
+     pub fn make() R { return R { w = 3 } }\n\
+     pub fn hidden() dyn Area { return R { w = 4 } }\n\
+     pub fn bound<T: Area>(x: T) int { return x.area() }\n",
+);
+
+#[test]
+fn a_traits_method_needs_the_trait_in_scope() {
+    for call in [
+        "lib.make().area()",
+        "lib.make().twice()",
+        "5.area()",
+        "match 1 { _ => lib.make().area(), }",
+        "{ let s = $\"{lib.make().area()}\" 0 }",
+    ] {
+        let main = format!("summon lib\nfn main() void {{ let x = {call} }}\n");
+        assert_eq!(codes(&[("main.ubl", &main), AREA]), vec!["NAME-014"], "{call}");
+    }
+    let report = check_project(
+        "main.ubl",
+        &MemorySources::new(&[("main.ubl", "summon lib\nfn main() void { lib.make().area() }\n"), AREA]),
+    );
+    assert_eq!(report.diagnostics[0].message, "`area` is a method of trait `Area`, which is not summoned here");
+    assert_eq!(report.diagnostics[0].suggestion.as_deref(), Some("add `from lib summon Area`"));
+}
+
+#[test]
+fn a_trait_summoned_by_name_is_in_scope() {
+    for import in [
+        "summon lib.Area",
+        "from lib summon Area",
+        "from lib summon Area as Shape",
+        "from facade summon Area",
+    ] {
+        let main = format!(
+            "summon lib\n{import}\nfn main() void {{ assert(lib.make().twice() + 5.area() == 11, \"n\") }}\n"
+        );
+        run(&[("main.ubl", &main), AREA, ("facade.ubl", "pub from lib summon Area\n")]);
+    }
+}
+
+#[test]
+fn a_dyn_value_a_bound_and_a_named_call_need_no_summon() {
+    run(&[
+        (
+            "main.ubl",
+            "summon lib\nfn main() void {\n  assert(lib.hidden().area() == 4, \"dyn\")\n  \
+             assert(lib.bound(lib.make()) == 3, \"bound\")\n  assert(lib.Area.area(lib.make()) == 3, \"named\")\n}\n",
+        ),
+        AREA,
+    ]);
+}
+
+#[test]
+fn prelude_traits_and_a_types_own_methods_need_no_summon() {
+    run(&[
+        (
+            "main.ubl",
+            "summon lib\nfn main() void {\n  assert(lib.make().to_string() == \"R!\", \"prelude\")\n  \
+             assert(lib.make().name() == \"own\", \"the type's own method comes first\")\n}\n",
+        ),
+        (
+            "lib.ubl",
+            "pub struct R { }\nimpl Display for R { fn to_string(self) string { return \"R!\" } }\n\
+             pub trait Named { fn name(self) string }\nimpl Named for R { fn name(self) string { return \"trait\" } }\n\
+             impl R { pub fn name(self) string { return \"own\" } }\npub fn make() R { return R { } }\n",
+        ),
     ]);
 }
 

@@ -1,0 +1,21 @@
+// tests/modules/ok_trait_scope/main.ubl
+// A trait's methods, reached with the trait summoned directly, renamed, through
+// a re-export, and where no summon is needed: `dyn`, a bound, a call that
+// names the trait, a prelude trait and a type's own method.
+// Expected: clean, all assertions pass.
+
+summon shapes
+from facade summon [Area as Shaped, Job]
+
+fn main() void {
+    let s = shapes.square(3)
+    assert(s.area() == 9, "a method of a summoned trait")
+    assert(s.describe() == "area 9", "a default method")
+    assert(4.area() == 4, "an implementation for a built-in type")
+    assert(Task.spawn(s.work()).join() == 90, "an async method")
+    assert(shapes.boxed(2).area() == 4, "a dyn value")
+    assert(shapes.total(s, s) == 18, "a bound")
+    assert(shapes.Area.area(s) == 9, "a call that names the trait")
+    assert(s.to_string() == "square", "a prelude trait")
+    assert(s.side() == 3, "a method of the type itself")
+}

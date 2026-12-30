@@ -220,8 +220,8 @@ verified safe.
 - Modules (`summon`) load from several files under `ubel check` and `ubel run` (2026-12-25): a
   module is a file named by its path, everything is private unless marked `pub`, modules may summon
   each other in a cycle, and `@tier` on the `package` line sets a file's default tier. Not built:
-  native builds of several files, the language server and playground over several files, needing a
-  trait summoned to call its methods, and packages. See [Modules and imports](./guide/modules.md)
+  native builds of several files, the language server and playground over several files, and
+  packages. See [Modules and imports](./guide/modules.md)
 - Still to decide: whether struct fields get default values. The literal
   typing it depended on has landed, so it can be taken up next
 - The language server publishes diagnostics only; hover, go to
