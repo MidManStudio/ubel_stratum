@@ -72,9 +72,9 @@ Blood splits statistics from process execution:
 | Fixed-seed SplitMix64 bootstrap CI | Added in TB4 (`services/bench_stats.rs`) | Done for `ubel bench` |
 | `InconclusiveReason` + noise/bimodality flags | Added in TB4 (`services/bench_stats.rs`) | Done (`p95`, `cv`, `rel_mad`, `rel_iqr`, `outliers`, `noisy`, `bimodal`) |
 | `--save-baseline`, `--compare`, `--fail-on-regression`, `--markdown` | Added in TB4 (`commands/bench.rs`) | Done using pure `std` + `serde_json` |
-| Exact Student-t p-value | Deferred | TB4 uses a conservative `t_crit_95(df)` table for `alpha = 0.05`; exact p-value can be added later if needed |
+| Exact Student-t p-value | Added in TB6 (`services/bench_stats.rs`) | Lanczos + incomplete beta `student_t_p_value(t, df)` drives `welch_p_value` and `alpha = 0.05` decisions |
 | Adaptive batch sizing inside `Bencher` | Added in TB5 (`value.rs`, `eval/mod.rs`, `bench_runner.rs`) | Supports `--auto-batch`, `--target-sample-us`, `b.batch_size(n)`, `b.bytes(n)`, and `b.elements(n)` |
-| ABBA interleaved scheduling across two binaries | Not done yet | Useful when comparing `ubel run` against `ubel build` outputs |
+| ABBA interleaved scheduling across two binaries | Added in TB6 (`bench_stats.rs`, `bench_runner.rs`, `commands/bench.rs`) | Supports `--abba-a`, `--abba-b`, `--abba-a-arg`, `--abba-b-arg`, `--abba-rounds`, and `--abba-warmup` |
 | Linux PMU counters (`--hw`), `--pin`, `--max-load`, `--lock` | Skip for now | Platform-specific and unnecessary for interpreter-first benchmarks |
 
 ## 3. Framed test-runner assertion output

@@ -93,7 +93,10 @@ one the backend refuses, a compiler that is not there, the guard against writing
 `--fail-on-regression <PCT>` (requires `--compare`), `--min-effect <PCT>` (default `1.0`), and
 `--markdown <PATH>`. Flags added in TB5: `--auto-batch` (targets `100` us per sample) and
 `--target-sample-us <US>` (must be `>= 1`), paired with `Bencher.batch_size(n)`, `Bencher.bytes(n)`,
-and `Bencher.elements(n)`. Exit code `1` triggers on diagnostics, failed benchmarks, or a statistically
+and `Bencher.elements(n)`. Flags added in TB6: `--abba-a <BIN>`, `--abba-b <BIN>`,
+`--abba-a-arg <ARG>`, `--abba-b-arg <ARG>`, `--abba-rounds <N>` (default `3`), and
+`--abba-warmup <N>` (default `1`) for interleaved `A, B, B, A` comparison across two executables
+with exact Student-t p-values (`p=...` in text and `p-value` in Markdown). Exit code `1` triggers on diagnostics, failed benchmarks, or a statistically
 significant regression exceeding `--fail-on-regression`; usage and baseline I/O errors exit `2`.
 
 ### `services/bench_runner.rs`
@@ -110,9 +113,10 @@ window before running the batch.
 Pure deterministic statistics helpers adapted from `docs/BLOOD_STUDY.md`: fixed-seed SplitMix64
 bootstrap (`0xb100_d000_5eed_7777`, 2,000 resamples) for 95% median and ratio confidence
 intervals, `p95`, `CV%`, relative MAD/IQR, `3 * IQR` extreme-outlier counts, bimodality checks,
-explicit `InconclusiveReason` labels, and two-sided Welch's t-test. We chose a conservative
-`t_crit_95(df)` lookup table (rounding `df` down) instead of a numerical incomplete-beta solver so
-`crates/cli` keeps zero extra dependencies and deterministic `alpha = 0.05` decisions.
+explicit `InconclusiveReason` labels, and two-sided Welch's t-test. TB6 added a pure-`std` `student_t_p_value(t, df)` (Lanczos
+`ln_gamma` plus modified Lentz incomplete beta) exposed as `CompareEntry.welch_p_value` and used
+for `alpha = 0.05` significance, while keeping `t_crit_95(df)` as a fallback and helper. TB6 also
+added `AbbaSide` and `abba_schedule(rounds)` for drift-balanced `A, B, B, A` comparisons.
 
 ### `tests/bench_cmd_tests.rs`
 

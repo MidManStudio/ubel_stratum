@@ -1,5 +1,5 @@
 // crates/cli/src/commands/bench.rs
-//! `ubel bench <file>...` (TB2/TB3/TB4/TB5).
+//! `ubel bench <file>...` (TB2/TB3/TB4/TB5/TB6).
 
 use std::fs;
 use std::path::PathBuf;
@@ -13,7 +13,8 @@ use crate::commands::check::DiagnosticJson;
 use crate::commands::{check, handle_error, run as run_cmd, GlobalOpts, EXIT_DIAGNOSTICS, EXIT_OK, EXIT_USAGE};
 use crate::output::{json_output, printer};
 use crate::services::bench_runner::{
-    self, BenchCaseReport, BenchFileOutcome, BenchOverrides, BenchStatus, DEFAULT_BATCH_TARGET_US,
+    self, AbbaReport, BenchCaseReport, BenchFileOutcome, BenchOverrides, BenchStatus,
+    DEFAULT_BATCH_TARGET_US,
 };
 use crate::services::bench_stats::{CompareConfig, CompareEntry, CompareVerdict, DEFAULT_MIN_EFFECT_PCT};
 use crate::services::pipeline;
@@ -22,7 +23,7 @@ use crate::services::test_runner::TestFilter;
 #[derive(Args)]
 pub struct BenchArgs {
     /// One or more .ubl files to discover `@bench` functions in
-    #[arg(required = true)]
+    #[arg(required_unless_present_all = ["abba_a", "abba_b"])]
     pub files: Vec<PathBuf>,
 
     /// Run only benchmarks whose name contains SUBSTR
@@ -77,6 +78,37 @@ pub struct BenchArgs {
     /// Target duration per measured sample in microseconds (implies adaptive batching; must be >= 1)
     #[arg(long, value_name = "US")]
     pub target_sample_us: Option<u64>,
+
+    /// Command A executable for interleaved ABBA comparison (requires --abba-b)
+    #[arg(long, value_name = "BIN")]
+    pub abba_a: Option<PathBuf>,
+
+    /// Argument passed to --abba-a (repeatable)
+    #[arg(long = "abba-a-arg", value_name = "ARG", allow_hyphen_values = true)]
+    pub abba_a_args: Vec<String>,
+
+    /// Command B executable for interleaved ABBA comparison (requires --abba-a)
+    #[arg(long, value_name = "BIN")]
+    pub abba_b: Option<PathBuf>,
+
+    /// Argument passed to --abba-b (repeatable)
+    #[arg(long = "abba-b-arg", value_name = "ARG", allow_hyphen_values = true)]
+    pub abba_b_args: Vec<String>,
+
+    /// Number of ABBA rounds (`A, B, B, A` per round; must be >= 1)
+    #[arg(long, value_name = "N", default_value_t = 3)]
+    pub abba_rounds: usize,
+
+    /// Warmup pairs run before ABBA timing starts
+    #[arg(long, value_name = "N", default_value_t = 1)]
+    pub abba_warmup: usize,
+}
+
+#[derive(Serialize)]
+struct AbbaOutput {
+    ok:          bool,
+    abba:        AbbaReport,
+    duration_ms: f64,
 }
 
 #[derive(Serialize)]
@@ -101,13 +133,18 @@ struct BenchOutput {
 }
 
 pub fn run(args: BenchArgs, global: &GlobalOpts) -> i32 {
+    let abba_mode = args.abba_a.is_some() || args.abba_b.is_some();
+    if abba_mode && (args.abba_a.is_none() || args.abba_b.is_none()) {
+        printer::error("`--abba-a` and `--abba-b` must be provided together");
+        return EXIT_USAGE;
+    }
     if args.iters == Some(0) {
         printer::error("`--iters` must be at least 1");
         return EXIT_USAGE;
     }
     if let Some(pct) = args.fail_on_regression {
-        if args.compare.is_none() {
-            printer::error("`--fail-on-regression` requires `--compare`");
+        if args.compare.is_none() && !abba_mode {
+            printer::error("`--fail-on-regression` requires `--compare` or `--abba-a`/`--abba-b`");
             return EXIT_USAGE;
         }
         if !pct.is_finite() || pct < 0.0 {
@@ -118,6 +155,98 @@ pub fn run(args: BenchArgs, global: &GlobalOpts) -> i32 {
     if !args.min_effect.is_finite() || args.min_effect < 0.0 {
         printer::error("`--min-effect` must be a finite number >= 0");
         return EXIT_USAGE;
+    }
+    if abba_mode {
+        if !args.files.is_empty() {
+            printer::error("positional `.ubl` files cannot be combined with `--abba-a`/`--abba-b`");
+            return EXIT_USAGE;
+        }
+        if args.compare.is_some() || args.save_baseline.is_some() || args.list {
+            printer::error("`--compare`, `--save-baseline`, and `--list` cannot be combined with ABBA mode");
+            return EXIT_USAGE;
+        }
+        if args.abba_rounds == 0 {
+            printer::error("`--abba-rounds` must be at least 1");
+            return EXIT_USAGE;
+        }
+        let cfg = CompareConfig {
+            max_regression_pct: args.fail_on_regression.unwrap_or(0.0),
+            min_effect_pct:     args.min_effect,
+            ..CompareConfig::default()
+        };
+        let cmd_a = args.abba_a.as_ref().unwrap();
+        let cmd_b = args.abba_b.as_ref().unwrap();
+        let started = Instant::now();
+        let report = match bench_runner::run_abba_comparison(
+            cmd_a,
+            &args.abba_a_args,
+            cmd_b,
+            &args.abba_b_args,
+            args.abba_rounds,
+            args.abba_warmup,
+            cfg,
+        ) {
+            Ok(r)    => r,
+            Err(msg) => {
+                printer::error(&msg);
+                return EXIT_USAGE;
+            }
+        };
+        let duration_ms = started.elapsed().as_secs_f64() * 1000.0;
+        if let Some(path) = &args.markdown {
+            let md = bench_runner::render_abba_markdown(&report);
+            if let Err(e) = fs::write(path, md) {
+                printer::error(&format!("could not write markdown report `{}`: {e}", path.display()));
+                return EXIT_USAGE;
+            }
+        }
+        let has_regression = args.fail_on_regression.is_some()
+            && report.comparison.verdict == CompareVerdict::Regressed;
+        let ok = !has_regression;
+        if global.json {
+            json_output::print_result(AbbaOutput {
+                ok,
+                abba: report,
+                duration_ms,
+            });
+            return if ok { EXIT_OK } else { EXIT_DIAGNOSTICS };
+        }
+        if !global.quiet || !ok {
+            let c = &report.comparison;
+            let label = match c.verdict {
+                CompareVerdict::Improved     => c.verdict.as_label().green().to_string(),
+                CompareVerdict::Regressed    => c.verdict.as_label().red().bold().to_string(),
+                CompareVerdict::Unchanged    => c.verdict.as_label().to_string(),
+                CompareVerdict::Inconclusive => c.verdict.as_label().yellow().to_string(),
+            };
+            let detail = match c.reason {
+                Some(r) => format!(" ({})", r.as_label()),
+                None    => String::new(),
+            };
+            let t_text = match c.welch_t {
+                Some(t) => format!("t={t:.2}"),
+                None    => "t=n/a".to_string(),
+            };
+            let p_text = match c.welch_p_value {
+                Some(p) => bench_runner::format_p_value(p),
+                None    => "p=n/a".to_string(),
+            };
+            println!(
+                "abba A ({}) median={:.4} ms mean={:.4} ms ({} samples)",
+                report.cmd_a, report.stats_a.median_ms, report.stats_a.mean_ms, report.stats_a.iterations
+            );
+            println!(
+                "abba B ({}) median={:.4} ms mean={:.4} ms ({} samples)",
+                report.cmd_b, report.stats_b.median_ms, report.stats_b.mean_ms, report.stats_b.iterations
+            );
+            println!(
+                "abba B vs A ... {}{} median {:+.2}% mean {:+.2}% ({:.4} -> {:.4} ms, {}, {})",
+                label, detail, c.median_delta_pct, c.mean_delta_pct,
+                c.baseline_median_ms, c.candidate_median_ms, t_text, p_text
+            );
+            println!("abba finished in {duration_ms:.2} ms ({} rounds, {} warmup)", report.rounds, report.warmup);
+        }
+        return if ok { EXIT_OK } else { EXIT_DIAGNOSTICS };
     }
     let baseline = match &args.compare {
         Some(path) => match bench_runner::load_baseline(path) {
@@ -342,11 +471,15 @@ pub fn run(args: BenchArgs, global: &GlobalOpts) -> i32 {
                 Some(t) => format!("t={t:.2}"),
                 None    => "t=n/a".to_string(),
             };
+            let p_text = match c.welch_p_value {
+                Some(p) => bench_runner::format_p_value(p),
+                None    => "p=n/a".to_string(),
+            };
             println!(
-                "  {}::{} ... {}{} median {:+.2}% mean {:+.2}% ({:.4} -> {:.4} ms, {})",
+                "  {}::{} ... {}{} median {:+.2}% mean {:+.2}% ({:.4} -> {:.4} ms, {}, {})",
                 c.file, c.name, label, detail,
                 c.median_delta_pct, c.mean_delta_pct,
-                c.baseline_median_ms, c.candidate_median_ms, t_text,
+                c.baseline_median_ms, c.candidate_median_ms, t_text, p_text,
             );
         }
     }

@@ -419,6 +419,73 @@ fn plain_auto() void {
 }
 
 #[test]
+fn bench_abba_and_exact_p_value_end_to_end() {
+    let prog_a = ubl("fn main() void {\n    let mut i = 0\n    let mut acc = 0\n    while i < 50 {\n        acc += i\n        i += 1\n    }\n    assert.eq(acc, 1225)\n}\n");
+    let prog_b = ubl("fn main() void {\n    let mut i = 0\n    let mut acc = 0\n    while i < 50 {\n        acc += i\n        i += 1\n    }\n    assert.eq(acc, 1225)\n}\n");
+    let bin = env!("CARGO_BIN_EXE_ubel");
+    let dir = tempfile::tempdir().unwrap();
+    let md_path = dir.path().join("abba.md");
+
+    ubel()
+        .arg("bench")
+        .arg("--abba-a").arg(bin)
+        .arg("--abba-a-arg").arg("run")
+        .arg("--abba-a-arg").arg(prog_a.path())
+        .arg("--abba-b").arg(bin)
+        .arg("--abba-b-arg").arg("run")
+        .arg("--abba-b-arg").arg(prog_b.path())
+        .arg("--abba-rounds").arg("3")
+        .arg("--abba-warmup").arg("0")
+        .arg("--markdown").arg(&md_path)
+        .arg("--json")
+        .assert()
+        .success()
+        .stdout(contains("\"abba\""))
+        .stdout(contains("\"schedule\""))
+        .stdout(contains("\"iterations\": 6"))
+        .stdout(contains("\"welch_p_value\""));
+
+    let md = std::fs::read_to_string(&md_path).unwrap();
+    assert!(md.contains("| Side | Command |"));
+    assert!(md.contains("| p-value | Verdict |"));
+
+    // Validation errors exit with usage code 2.
+    ubel()
+        .arg("bench")
+        .arg("--abba-a").arg(bin)
+        .assert()
+        .code(2);
+
+    ubel()
+        .arg("bench")
+        .arg("--abba-a").arg(bin)
+        .arg("--abba-b").arg(bin)
+        .arg("--abba-rounds").arg("0")
+        .assert()
+        .code(2);
+
+    ubel()
+        .arg("bench")
+        .arg(prog_a.path())
+        .arg("--abba-a").arg(bin)
+        .arg("--abba-b").arg(bin)
+        .assert()
+        .code(2);
+
+    ubel()
+        .arg("bench")
+        .arg("--abba-a").arg(bin)
+        .arg("--abba-a-arg").arg("nonexistent-subcommand-tb6")
+        .arg("--abba-b").arg(bin)
+        .arg("--abba-b-arg").arg("run")
+        .arg("--abba-b-arg").arg(prog_b.path())
+        .arg("--abba-rounds").arg("1")
+        .arg("--abba-warmup").arg("0")
+        .assert()
+        .code(2);
+}
+
+#[test]
 fn bench_discovers_across_multiple_explicit_files() {
     let a = ubl("@bench(warmup = 0, iters = 1)\nfn from_a() void { assert.eq(1, 1) }\n");
     let b = ubl("@bench(warmup = 0, iters = 1)\nfn from_b() void { assert.eq(2, 2) }\n");

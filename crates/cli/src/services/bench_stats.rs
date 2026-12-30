@@ -4,7 +4,7 @@
 // ============================================================================
 
 // crates/cli/src/services/bench_stats.rs
-//! Deterministic statistical helpers and baseline comparison for `ubel bench` (TB4).
+//! Deterministic statistical helpers and baseline comparison for `ubel bench` (TB4/TB6).
 //!
 //! Pure functions only: no filesystem access, no wall-clock calls, and no global
 //! RNG state. The bootstrap uses a fixed-seed SplitMix64 generator so identical
@@ -17,6 +17,7 @@ pub const BOOTSTRAP_SEED: u64 = 0xb100_d000_5eed_7777;
 pub const DEFAULT_BOOTSTRAP_RESAMPLES: usize = 2_000;
 pub const DEFAULT_MIN_SAMPLES: usize = 6;
 pub const DEFAULT_MIN_EFFECT_PCT: f64 = 1.0;
+pub const DEFAULT_ALPHA: f64 = 0.05;
 pub const MAX_RELATIVE_IQR_PCT: f64 = 10.0;
 pub const MAX_RELATIVE_MAD_PCT: f64 = 8.0;
 pub const MAX_CV_PCT: f64 = 10.0;
@@ -124,6 +125,26 @@ impl Default for CompareConfig {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AbbaSide {
+    A,
+    B,
+}
+
+/// Deterministic ABBA schedule (`A, B, B, A` repeated `rounds` times).
+/// Each round collects two samples for A and two samples for B while canceling linear drift.
+pub fn abba_schedule(rounds: usize) -> Vec<AbbaSide> {
+    let mut out = Vec::with_capacity(rounds.saturating_mul(4));
+    for _ in 0..rounds {
+        out.push(AbbaSide::A);
+        out.push(AbbaSide::B);
+        out.push(AbbaSide::B);
+        out.push(AbbaSide::A);
+    }
+    out
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct CompareEntry {
     pub name:               String,
@@ -138,6 +159,8 @@ pub struct CompareEntry {
     pub welch_t:            Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub welch_df:           Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub welch_p_value:      Option<f64>,
     pub welch_significant:  bool,
     pub ci_ratio_low:       f64,
     pub ci_ratio_high:      f64,
@@ -421,11 +444,122 @@ fn pop_stddev(xs: &[f64], mean: f64) -> f64 {
     (ss / (xs.len() as f64)).sqrt()
 }
 
-/// Returns `(Some((t, df)), significant)` when combined variance is positive.
-/// When both samples are constant (`v1 + v2 == 0`), returns `(None, means_differ)`.
-fn welch_test(baseline_ms: &[f64], candidate_ms: &[f64]) -> (Option<(f64, f64)>, bool) {
+/// Lanczos approximation of `ln(Gamma(x))` for positive `x`.
+fn ln_gamma(x: f64) -> f64 {
+    const COEFFS: [f64; 9] = [
+        0.999_999_999_999_809_93,
+        676.520_368_121_885_1,
+        -1_259.139_216_722_402_8,
+        771.323_428_777_653_13,
+        -176.615_029_162_140_59,
+        12.507_343_278_686_905,
+        -0.138_571_095_265_720_12,
+        9.984_369_578_019_571_6e-6,
+        1.505_632_735_149_311_6e-7,
+    ];
+    if x < 0.5 {
+        return (std::f64::consts::PI / (std::f64::consts::PI * x).sin()).ln() - ln_gamma(1.0 - x);
+    }
+    let z = x - 1.0;
+    let mut acc = COEFFS[0];
+    for (i, &c) in COEFFS.iter().enumerate().skip(1) {
+        acc += c / (z + (i as f64));
+    }
+    let t = z + 7.5;
+    0.5 * (2.0 * std::f64::consts::PI).ln() + (z + 0.5) * t.ln() - t + acc.ln()
+}
+
+/// Modified Lentz continued fraction for the regularized incomplete beta function `I_x(a, b)`.
+fn betacf(a: f64, b: f64, x: f64) -> f64 {
+    const FPMIN: f64 = 1e-300;
+    const EPS: f64 = 3e-14;
+    const MAX_ITER: usize = 200;
+
+    let qab = a + b;
+    let qap = a + 1.0;
+    let qam = a - 1.0;
+    let mut c = 1.0;
+    let mut d = 1.0 - qab * x / qap;
+    if d.abs() < FPMIN {
+        d = FPMIN;
+    }
+    d = 1.0 / d;
+    let mut h = d;
+    for m in 1..=MAX_ITER {
+        let mf = m as f64;
+        let m2 = 2.0 * mf;
+        let aa = mf * (b - mf) * x / ((qam + m2) * (a + m2));
+        d = 1.0 + aa * d;
+        if d.abs() < FPMIN {
+            d = FPMIN;
+        }
+        c = 1.0 + aa / c;
+        if c.abs() < FPMIN {
+            c = FPMIN;
+        }
+        d = 1.0 / d;
+        h *= d * c;
+
+        let aa = -(a + mf) * (qab + mf) * x / ((a + m2) * (qap + m2));
+        d = 1.0 + aa * d;
+        if d.abs() < FPMIN {
+            d = FPMIN;
+        }
+        c = 1.0 + aa / c;
+        if c.abs() < FPMIN {
+            c = FPMIN;
+        }
+        d = 1.0 / d;
+        let delta = d * c;
+        h *= delta;
+        if (delta - 1.0).abs() <= EPS {
+            break;
+        }
+    }
+    h
+}
+
+/// Regularized incomplete beta function `I_x(a, b)` for `a > 0`, `b > 0`, `x in [0, 1]`.
+fn reg_incomplete_beta(a: f64, b: f64, x: f64) -> f64 {
+    if x <= 0.0 {
+        return 0.0;
+    }
+    if x >= 1.0 {
+        return 1.0;
+    }
+    let bt = (ln_gamma(a + b) - ln_gamma(a) - ln_gamma(b) + a * x.ln() + b * (1.0 - x).ln()).exp();
+    if !bt.is_finite() {
+        return 0.0;
+    }
+    if x < (a + 1.0) / (a + b + 2.0) {
+        bt * betacf(a, b, x) / a
+    } else {
+        1.0 - bt * betacf(b, a, 1.0 - x) / b
+    }
+}
+
+/// Exact two-sided Student-t p-value for statistic `t` with `df` degrees of freedom.
+/// Returns `None` for non-finite inputs or `df <= 0`.
+pub fn student_t_p_value(t: f64, df: f64) -> Option<f64> {
+    if !t.is_finite() || !df.is_finite() || df <= 0.0 {
+        return None;
+    }
+    let x = df / (df + t * t);
+    let p = reg_incomplete_beta(0.5 * df, 0.5, x);
+    if p.is_finite() {
+        Some(p.clamp(0.0, 1.0))
+    } else {
+        None
+    }
+}
+
+/// Returns `(Some((t, df)), p_value, significant)` when combined variance is positive.
+/// Uses the exact two-sided Student-t p-value against `DEFAULT_ALPHA`, falling back to
+/// `t_crit_95(df)` only if the p-value is unavailable.
+/// When both samples are constant (`v1 + v2 == 0`), returns `(None, None, means_differ)`.
+fn welch_test(baseline_ms: &[f64], candidate_ms: &[f64]) -> (Option<(f64, f64)>, Option<f64>, bool) {
     if baseline_ms.len() < 2 || candidate_ms.len() < 2 {
-        return (None, false);
+        return (None, None, false);
     }
     let (mb, vb) = mean_and_sample_var(baseline_ms);
     let (mc, vc) = mean_and_sample_var(candidate_ms);
@@ -435,19 +569,23 @@ fn welch_test(baseline_ms: &[f64], candidate_ms: &[f64]) -> (Option<(f64, f64)>,
     let term_c = vc / nc;
     let denom_var = term_b + term_c;
     if denom_var <= 0.0 {
-        return (None, (mc - mb).abs() > 0.0);
+        return (None, None, (mc - mb).abs() > 0.0);
     }
     let t = (mc - mb) / denom_var.sqrt();
     let df_denom = (term_b * term_b) / (nb - 1.0) + (term_c * term_c) / (nc - 1.0);
     if df_denom <= 0.0 || !t.is_finite() {
-        return (None, false);
+        return (None, None, false);
     }
     let df = (denom_var * denom_var) / df_denom;
     if !df.is_finite() || df < 1.0 {
-        return (None, false);
+        return (None, None, false);
     }
-    let sig = t.abs() > t_crit_95(df);
-    (Some((t, df)), sig)
+    let p_value = student_t_p_value(t, df);
+    let sig = match p_value {
+        Some(p) => p < DEFAULT_ALPHA,
+        None    => t.abs() > t_crit_95(df),
+    };
+    (Some((t, df)), p_value, sig)
 }
 
 pub fn compare_samples(
@@ -485,6 +623,7 @@ pub fn compare_samples(
             median_delta_pct:    0.0,
             welch_t:             None,
             welch_df:            None,
+            welch_p_value:       None,
             welch_significant:   false,
             ci_ratio_low:        1.0,
             ci_ratio_high:       1.0,
@@ -510,6 +649,7 @@ pub fn compare_samples(
             median_delta_pct:    0.0,
             welch_t:             None,
             welch_df:            None,
+            welch_p_value:       None,
             welch_significant:   false,
             ci_ratio_low:        1.0,
             ci_ratio_high:       1.0,
@@ -521,7 +661,7 @@ pub fn compare_samples(
     let mean_delta_pct = ((cand_mean - base_mean) / base_mean) * 100.0;
     let median_delta_pct = ((cand_med - base_med) / base_med) * 100.0;
     let (ci_ratio_low, ci_ratio_high) = bootstrap_ratio_ci(&base_ms, &cand_ms, cfg.bootstrap_resamples);
-    let (welch_pair, welch_significant) = welch_test(&base_ms, &cand_ms);
+    let (welch_pair, welch_p_value, welch_significant) = welch_test(&base_ms, &cand_ms);
     let (welch_t, welch_df) = match welch_pair {
         Some((t, df)) => (Some(t), Some(df)),
         None          => (None, None),
@@ -576,6 +716,7 @@ pub fn compare_samples(
         median_delta_pct,
         welch_t,
         welch_df,
+        welch_p_value,
         welch_significant,
         ci_ratio_low,
         ci_ratio_high,
@@ -680,5 +821,45 @@ mod tests {
         let mixed = compare_samples("m", "a.ubl", &base, &skewed, cfg);
         assert_eq!(mixed.verdict, CompareVerdict::Inconclusive);
         assert_eq!(mixed.reason, Some(InconclusiveReason::MeanMedianDisagree));
+    }
+
+    #[test]
+    fn student_t_p_value_matches_known_critical_points() {
+        assert_eq!(student_t_p_value(f64::NAN, 5.0), None);
+        assert_eq!(student_t_p_value(1.0, 0.0), None);
+        assert!((student_t_p_value(0.0, 5.0).unwrap() - 1.0).abs() < 1e-12);
+        // Exact closed form for df = 2: p = 1 - |t| / sqrt(t^2 + 2)
+        let exact_df2 = 1.0 - 2.0 / 6.0_f64.sqrt();
+        assert!((student_t_p_value(2.0, 2.0).unwrap() - exact_df2).abs() < 1e-10);
+        for &(t, df) in &[
+            (12.706_204_736_432_095, 1.0),
+            (4.302_652_729_911_275, 2.0),
+            (2.228_138_851_964_938_5, 10.0),
+            (2.042_272_456_301_237_3, 30.0),
+            (1.979_930_405_052_776_8, 120.0),
+        ] {
+            let p = student_t_p_value(t, df).unwrap();
+            assert!((p - 0.05).abs() < 1e-6, "t={t}, df={df}, got p={p}");
+        }
+        assert!(student_t_p_value(10.0, 10.0).unwrap() < 1e-5);
+        assert_eq!(student_t_p_value(1e9, 10.0).unwrap(), 0.0);
+    }
+
+    #[test]
+    fn abba_schedule_alternates_in_balanced_blocks() {
+        assert!(abba_schedule(0).is_empty());
+        assert_eq!(
+            abba_schedule(2),
+            vec![
+                AbbaSide::A,
+                AbbaSide::B,
+                AbbaSide::B,
+                AbbaSide::A,
+                AbbaSide::A,
+                AbbaSide::B,
+                AbbaSide::B,
+                AbbaSide::A,
+            ]
+        );
     }
 }

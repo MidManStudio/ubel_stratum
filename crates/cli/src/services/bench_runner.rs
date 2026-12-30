@@ -1,5 +1,5 @@
 // crates/cli/src/services/bench_runner.rs
-//! Isolated `@bench` runner backing `ubel bench` (TB2/TB3/TB4/TB5).
+//! Isolated `@bench` runner backing `ubel bench` (TB2/TB3/TB4/TB5/TB6).
 //!
 //! Each non-ignored benchmark constructs a fresh `Interpreter`, injects
 //! sema's `int_literal_types` and `trait_call_sites`, prepares the program
@@ -8,6 +8,7 @@
 
 use std::fs;
 use std::path::Path;
+use std::process::{Command, Stdio};
 use std::time::Instant;
 
 use serde::Serialize;
@@ -19,7 +20,8 @@ use ubel_stratum_rd::modules::compile_project;
 
 use crate::commands::CliError;
 use crate::services::bench_stats::{
-    self, BaselineEntry, BenchBaseline, CompareConfig, CompareEntry, BASELINE_SCHEMA_VERSION,
+    self, AbbaSide, BaselineEntry, BenchBaseline, CompareConfig, CompareEntry,
+    BASELINE_SCHEMA_VERSION,
 };
 use crate::services::pipeline::{self, CheckOutcome, EntrySources};
 use crate::services::test_runner::TestFilter;
@@ -96,6 +98,96 @@ pub struct BenchCaseReport {
     pub message: Option<String>,
     #[serde(skip_serializing)]
     pub samples_ns: Vec<u64>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct AbbaReport {
+    pub cmd_a:      String,
+    pub args_a:     Vec<String>,
+    pub cmd_b:      String,
+    pub args_b:     Vec<String>,
+    pub rounds:     usize,
+    pub warmup:     usize,
+    pub schedule:   Vec<AbbaSide>,
+    pub stats_a:    BenchStats,
+    pub stats_b:    BenchStats,
+    pub comparison: CompareEntry,
+    #[serde(skip_serializing)]
+    pub samples_a_ns: Vec<u64>,
+    #[serde(skip_serializing)]
+    pub samples_b_ns: Vec<u64>,
+}
+
+/// Format a Student-t p-value compactly for terminal and Markdown tables.
+pub fn format_p_value(p: f64) -> String {
+    if p < 0.0001 {
+        "p<0.0001".to_string()
+    } else {
+        format!("p={p:.4}")
+    }
+}
+
+fn time_command_once(cmd: &Path, args: &[String], label: &str) -> Result<u64, String> {
+    let started = Instant::now();
+    let status = Command::new(cmd)
+        .args(args)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .map_err(|e| format!("could not run {label} `{}`: {e}", cmd.display()))?;
+    let elapsed_ns = started.elapsed().as_nanos().min(u64::MAX as u128) as u64;
+    if !status.success() {
+        return Err(format!(
+            "{label} `{}` exited with status {status}",
+            cmd.display()
+        ));
+    }
+    Ok(elapsed_ns)
+}
+
+/// Run two commands in interleaved `A, B, B, A` order and compare B against A.
+pub fn run_abba_comparison(
+    cmd_a:  &Path,
+    args_a: &[String],
+    cmd_b:  &Path,
+    args_b: &[String],
+    rounds: usize,
+    warmup: usize,
+    cfg:    CompareConfig,
+) -> Result<AbbaReport, String> {
+    if rounds == 0 {
+        return Err("`--abba-rounds` must be at least 1".into());
+    }
+    for _ in 0..warmup {
+        let _ = time_command_once(cmd_a, args_a, "ABBA side A")?;
+        let _ = time_command_once(cmd_b, args_b, "ABBA side B")?;
+    }
+    let schedule = bench_stats::abba_schedule(rounds);
+    let mut samples_a_ns = Vec::with_capacity(rounds * 2);
+    let mut samples_b_ns = Vec::with_capacity(rounds * 2);
+    for &side in &schedule {
+        match side {
+            AbbaSide::A => samples_a_ns.push(time_command_once(cmd_a, args_a, "ABBA side A")?),
+            AbbaSide::B => samples_b_ns.push(time_command_once(cmd_b, args_b, "ABBA side B")?),
+        }
+    }
+    let stats_a = summarize_samples(&samples_a_ns);
+    let stats_b = summarize_samples(&samples_b_ns);
+    let comparison = bench_stats::compare_samples("abba", "B vs A", &samples_a_ns, &samples_b_ns, cfg);
+    Ok(AbbaReport {
+        cmd_a: cmd_a.display().to_string(),
+        args_a: args_a.to_vec(),
+        cmd_b: cmd_b.display().to_string(),
+        args_b: args_b.to_vec(),
+        rounds,
+        warmup,
+        schedule,
+        stats_a,
+        stats_b,
+        comparison,
+        samples_a_ns,
+        samples_b_ns,
+    })
 }
 
 pub enum BenchFileOutcome {
@@ -533,20 +625,61 @@ pub fn render_markdown(benchmarks: &[BenchCaseReport], comparisons: &[CompareEnt
         }
     }
     if !comparisons.is_empty() {
-        out.push_str("\n| Benchmark | Baseline (ms) | Candidate (ms) | Median Delta | Mean Delta | Verdict |\n");
-        out.push_str("| --- | ---: | ---: | ---: | ---: | --- |\n");
+        out.push_str("\n| Benchmark | Baseline (ms) | Candidate (ms) | Median Delta | Mean Delta | p-value | Verdict |\n");
+        out.push_str("| --- | ---: | ---: | ---: | ---: | ---: | --- |\n");
         for c in comparisons {
             let verdict = match c.reason {
                 Some(r) => format!("{} ({})", c.verdict.as_label(), r.as_label()),
                 None    => c.verdict.as_label().to_string(),
             };
+            let p_text = c
+                .welch_p_value
+                .map(|p| if p < 0.0001 { "<0.0001".to_string() } else { format!("{p:.4}") })
+                .unwrap_or_else(|| "n/a".to_string());
             out.push_str(&format!(
-                "| `{}` | {:.4} | {:.4} | {:+.2}% | {:+.2}% | {} |\n",
+                "| `{}` | {:.4} | {:.4} | {:+.2}% | {:+.2}% | {} | {} |\n",
                 c.name, c.baseline_median_ms, c.candidate_median_ms,
-                c.median_delta_pct, c.mean_delta_pct, verdict
+                c.median_delta_pct, c.mean_delta_pct, p_text, verdict
             ));
         }
     }
+    out
+}
+
+pub fn render_abba_markdown(report: &AbbaReport) -> String {
+    let mut out = String::new();
+    out.push_str("| Side | Command | Samples | Median (ms) | Mean (ms) | p95 (ms) | CV (%) | 95% CI (ms) |\n");
+    out.push_str("| --- | --- | ---: | ---: | ---: | ---: | ---: | --- |\n");
+    for (side, cmd, args, s) in [
+        ("A", &report.cmd_a, &report.args_a, &report.stats_a),
+        ("B", &report.cmd_b, &report.args_b, &report.stats_b),
+    ] {
+        let full = if args.is_empty() {
+            cmd.clone()
+        } else {
+            format!("{cmd} {}", args.join(" "))
+        };
+        out.push_str(&format!(
+            "| {side} | `{full}` | {} | {:.4} | {:.4} | {:.4} | {:.1} | [{:.4}, {:.4}] |\n",
+            s.iterations, s.median_ms, s.mean_ms, s.p95_ms, s.cv_pct, s.ci_low_ms, s.ci_high_ms
+        ));
+    }
+    let c = &report.comparison;
+    let verdict = match c.reason {
+        Some(r) => format!("{} ({})", c.verdict.as_label(), r.as_label()),
+        None    => c.verdict.as_label().to_string(),
+    };
+    let p_text = c
+        .welch_p_value
+        .map(|p| if p < 0.0001 { "<0.0001".to_string() } else { format!("{p:.4}") })
+        .unwrap_or_else(|| "n/a".to_string());
+    out.push_str("\n| Comparison | A Median (ms) | B Median (ms) | Median Delta | Mean Delta | p-value | Verdict |\n");
+    out.push_str("| --- | ---: | ---: | ---: | ---: | ---: | --- |\n");
+    out.push_str(&format!(
+        "| B vs A | {:.4} | {:.4} | {:+.2}% | {:+.2}% | {} | {} |\n",
+        c.baseline_median_ms, c.candidate_median_ms, c.median_delta_pct, c.mean_delta_pct,
+        p_text, verdict
+    ));
     out
 }
 
@@ -617,5 +750,32 @@ mod tests {
         let md = render_markdown(&[report], &[]);
         assert!(md.contains("| Batch | Throughput |"));
         assert!(md.contains("| 8 | 1000.00 MiB/s |"));
+    }
+
+    #[test]
+    fn format_p_value_and_render_abba_markdown() {
+        assert_eq!(format_p_value(0.00001), "p<0.0001");
+        assert_eq!(format_p_value(0.03421), "p=0.0342");
+        let base = [10_000_000, 10_050_000, 9_950_000, 10_020_000, 9_980_000, 10_010_000];
+        let cand = [12_000_000, 12_050_000, 11_950_000, 12_020_000, 11_980_000, 12_010_000];
+        let cmp = bench_stats::compare_samples("abba", "B vs A", &base, &cand, CompareConfig::default());
+        let report = AbbaReport {
+            cmd_a: "ubel".into(),
+            args_a: vec!["run".into(), "a.ubl".into()],
+            cmd_b: "./a".into(),
+            args_b: Vec::new(),
+            rounds: 3,
+            warmup: 1,
+            schedule: bench_stats::abba_schedule(3),
+            stats_a: summarize_samples(&base),
+            stats_b: summarize_samples(&cand),
+            comparison: cmp,
+            samples_a_ns: base.to_vec(),
+            samples_b_ns: cand.to_vec(),
+        };
+        let md = render_abba_markdown(&report);
+        assert!(md.contains("| Side | Command |"));
+        assert!(md.contains("| p-value | Verdict |"));
+        assert!(md.contains("<0.0001"));
     }
 }
