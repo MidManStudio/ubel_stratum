@@ -8,7 +8,7 @@ Self-hosting (bootstrapping) is the process of writing the Ubel Stratum compiler
        |  [ Source Code (.ubl) ]                               |
        |           |                                           |
        |           v                                           |
-       |    Tokenizer (tokenizer.ubl)                          |
+       |    Tokenizer (tokenizer/)                             |
        |           |                                           |
        |           v                                           |
        |    Parser & AST Builder (parser.ubl)                  |
@@ -35,4 +35,4 @@ Bootstrap Strategy & Phased Rollout
 | Phase 1 | Lexical Analyzer | Tokenizing ASCII streams into Token variants using explicit type casts and boundary checks. | Active |
 | Phase 2 | Syntax Parser & AST | Parsing tokens into structured nodes (JsonProperty, ParseResult) and verifying control structures. | Active |
 | Phase 3 | Type Checker | Validating type consistency, enforcing explicit casts (as double), and symbol table resolution. | Planned |
-| Phase 4 | Self-Compilation | Compiling tokenizer.ubl and parser.ubl using the self-hosted executable itself. | Planned |
+| Phase 4 | Self-Compilation | Compiling the tokenizer and parser using the self-hosted executable itself. | Planned |

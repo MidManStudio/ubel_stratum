@@ -254,7 +254,7 @@ In `crates/rd_parser/src/modules`.
 | Scope-local `summon` | Parked | Imports are file-level in the grammar, and the gain is small. |
 | Tier ceiling on a `summon` | Parked | It needs a transitive tier check. The module default tier (M5) is the cheap useful piece. |
 | `with [..]` features, `with (..)` parameters | Parked | `with` is the allocator block, `@cfg(feature = ..)` exists, and parametric modules are a type-system feature. |
-| `grimoire.ubl` manifest in Ubel syntax | Later | It belongs to the package design. The rejection of `.mdix` for the manifest stands. |
+| `grimoire.ubl` manifest in Ubel syntax | Rejected | The manifest is a `.mdix` file (decided 2026-12-31). Its name and the name of a package are open (section 6, item 6). |
 | `grim.ubl` directory entry point | Changed | A facade is an ordinary file with `pub summon`. |
 | Content-addressed caching | Parked | A build subsystem of its own. |
 
@@ -296,8 +296,18 @@ recommendation, if there is an objection.
 5. **Tooling.** The `--json` output gains a file field. The language server takes open buffers as
    sources and finds each file's program (section 5, item 7). The playground gains a multi-file
    source provider later.
-6. **Packages.** The manifest, the dependency graph, the name of a distributable unit, and the
-   package-level orphan rule are a separate design.
+6. **Packages.** The manifest is a `.mdix` file (decided 2026-12-31). Its name, the name of a
+   package, the name of the registry, the dependency graph and the package-level orphan rule are a
+   separate design (MS7).
+   A probe of the published `dixscript` 1.0.0 crate (2026-12-31) found, for that design:
+   - `DixLoader::new()` returns `Ok` with no data for a file with a syntax error, and logs to
+     stderr. `DixLoader::new_silent()` with `throw_on_missing_sections` set rejects such a file.
+   - A broken `@CONFIG` beside a sound `@DATA` is still accepted.
+   - It needs Rust 1.85, and brings about 115 crates with default features off (the tree of the
+     `ubel` binary is about 70 today).
+   - Recommended, not decided: a manifest accepts `@DATA` only. `@QUICKFUNCS` can call random and
+     date functions, so two loads could disagree, and `@IMPORTS from_cloud` reaches the network
+     when the `cloud-import` feature is on.
 
 ---
 
@@ -314,5 +324,5 @@ for traits.
 | **MS3** | **Done 2026-12-25**, by linking (2.8). Canonical names, so a multi-module program runs. | MS2 |
 | **MS4** | Impls and trait scope across modules (M2), initialization order across modules. **Done.** Impls apply program-wide, initializers order across modules, and a trait's methods need the trait in scope (NAME-014). | MS3 |
 | **MS5** | **Done 2026-12-25.** The module default tier (M5) and attributes on the package line (`@tier`, `@cfg`). | MS1 |
-| **MS6** | CLI, LSP and playground with several files, and the self-hosted compiler split into modules as the first user. **`ubel check`, `ubel run` and the language server take several files; `ubel build` refuses them. The playground and the split are not done.** | MS3 |
+| **MS6** | CLI, LSP and playground with several files, and the self-hosted compiler split into modules as the first user. **`ubel check`, `ubel run` and the language server take several files, and the self-hosted tokenizer is split into modules under `self-hosted/`; `ubel build` refuses several files. The playground is not done.** | MS3 |
 | **MS7** | Packages: the manifest, dependencies, the orphan rule between packages. A separate design. | MS6 |

@@ -131,6 +131,9 @@ naturally with `summon`. No real objection to it.
 
 ## 6. The manifest — one real correction
 
+> **Superseded (2026-12-31):** the manifest is a `.mdix` file. See `MODULE_DESIGN.md`, section 6,
+> item 6. The argument below is kept as a record.
+
 The brainstorm's manifest design is sound in shape (separate the
 **package manifest** — metadata, dependencies, features, default tier —
 from the **module entry point** — what a directory re-exports when

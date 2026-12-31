@@ -1,0 +1,26 @@
+// self-hosted/tokenizer/token.ubl
+// What the lexer produces.
+
+package tokenizer.token
+
+pub enum TokenKind {
+    LBrace,
+    RBrace,
+    LBracket,
+    RBracket,
+    Colon,
+    Comma,
+    StringLit,
+    NumberLit,
+    TrueLit,
+    FalseLit,
+    NullLit,
+    Eof,
+    Invalid
+}
+
+pub struct Token {
+    pub kind: TokenKind,
+    pub str_val: Str,
+    pub num_val: double
+}

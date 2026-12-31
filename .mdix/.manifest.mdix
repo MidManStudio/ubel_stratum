@@ -1,20 +1,20 @@
 @CONFIG(
   version    -> "1.0.0"
-  generated  -> "2026-12-31T15:57:43Z"
+  generated  -> "2026-12-31T23:03:35Z"
   debug_mode -> "off"
 )
 
 @DATA(
   template      = ".mdix/patches/patch.mdix"
-  template_hash = "0a417ded5a0e"
-  last_run      = "2026-12-31T15:57:43Z"
+  template_hash = "5872c47644de"
+  last_run      = "2026-12-31T23:03:35Z"
   new_this_run  = 0
   overridden    = 0
   skipped       = 0
-  deleted       = 0
+  deleted       = 1
   renamed       = 0
   moved         = 0
-  updated       = 8
+  updated       = 5
 
   created_files::
     ".mdix/replacements/replacements.mdix"
@@ -57,6 +57,11 @@
     "docs/BLOOD_STUDY.md"
     "docs/RATTLE_STUDY.md"
     "docs/ubel_stratum_lsp.md"
+    "self-hosted/main.ubl"
+    "self-hosted/tokenizer/README.md"
+    "self-hosted/tokenizer/chars.ubl"
+    "self-hosted/tokenizer/lexer.ubl"
+    "self-hosted/tokenizer/token.ubl"
     "tests/fixtures/err_bench_duplicate_attr.ubl"
     "tests/fixtures/err_bench_invalid_signature.ubl"
     "tests/fixtures/err_bench_unknown_arg.ubl"

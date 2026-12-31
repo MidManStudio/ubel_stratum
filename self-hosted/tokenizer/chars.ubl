@@ -1,0 +1,12 @@
+// self-hosted/tokenizer/chars.ubl
+// Character classes, over ASCII codes.
+
+package tokenizer.chars
+
+pub fn is_digit(ch: int) bool {
+    return (ch >= 48) and (ch <= 57)
+}
+
+pub fn is_whitespace(ch: int) bool {
+    return (ch == 32) or (ch == 9) or (ch == 10) or (ch == 13)
+}

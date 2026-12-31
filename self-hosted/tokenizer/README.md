@@ -1,6 +1,26 @@
-# Ubel Stratum Self-Hosted Tokenizer (`tokenizer.ubl`)
+# Ubel Stratum Self-Hosted Tokenizer
 
 The foundational lexical analyzer for the self-hosted Ubel Stratum compiler pipeline. It converts raw byte streams (ASCII integer buffers) into typed lexical token streams.
+
+## Layout
+
+| File | Module | Holds |
+| :--- | :--- | :--- |
+| `token.ubl` | `tokenizer.token` | `TokenKind` and `Token` |
+| `chars.ubl` | `tokenizer.chars` | `is_digit`, `is_whitespace` |
+| `lexer.ubl` | `tokenizer.lexer` | `tokenize` |
+| `../main.ubl` | entry | a driver that asserts on the tokens of a few inputs |
+
+The entry is one directory up, so that a later parser can summon
+`tokenizer.lexer`. Run it from the repository root:
+
+```
+ubel run self-hosted/main.ubl
+```
+
+Check the program through `main.ubl`. Module paths start at the entry's
+directory, so `ubel check` on a single module file here does not resolve them.
+The native backend (`ubel build`) does not take programs of several files yet.
 
 ## API Specification
 

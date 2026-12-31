@@ -1,34 +1,12 @@
-enum TokenKind {
-    LBrace,
-    RBrace,
-    LBracket,
-    RBracket,
-    Colon,
-    Comma,
-    StringLit,
-    NumberLit,
-    TrueLit,
-    FalseLit,
-    NullLit,
-    Eof,
-    Invalid
-}
+// self-hosted/tokenizer/lexer.ubl
+// ASCII codes in, tokens out, ended by `Eof`.
 
-struct Token {
-    kind: TokenKind,
-    str_val: Str,
-    num_val: double
-}
+package tokenizer.lexer
 
-fn is_digit(ch: int) bool {
-    return (ch >= 48) and (ch <= 57)
-}
+from tokenizer.token summon [Token, TokenKind]
+from tokenizer.chars summon [is_digit, is_whitespace]
 
-fn is_whitespace(ch: int) bool {
-    return (ch == 32) or (ch == 9) or (ch == 10) or (ch == 13)
-}
-
-fn tokenize(raw_ascii: List<int>) List<Token> {
+pub fn tokenize(raw_ascii: List<int>) List<Token> {
     let mut tokens: List<Token> = List.new()
     let len = raw_ascii.len()
     let mut i = 0

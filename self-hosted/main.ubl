@@ -1,0 +1,63 @@
+// self-hosted/main.ubl
+// The self-hosted compiler, which so far is its tokenizer. `ubel run
+// self-hosted/main.ubl` runs it over a few inputs and checks the tokens.
+
+from tokenizer.token summon [Token, TokenKind]
+from tokenizer.lexer summon tokenize
+
+fn count(tokens: List<Token>, kind: TokenKind) int {
+    let mut n = 0
+    for i in 0 .. tokens.len() {
+        if tokens[i].kind == kind { n += 1 }
+    }
+    return n
+}
+
+// The inputs are lists of ASCII codes: there is no call yet that turns a
+// string into them.
+
+// {"a": [12, -3]}
+fn object_source() List<int> {
+    let code: List<int> = List.new()
+    code.push(123)
+    code.push(34)
+    code.push(97)
+    code.push(34)
+    code.push(58)
+    code.push(32)
+    code.push(91)
+    code.push(49)
+    code.push(50)
+    code.push(44)
+    code.push(32)
+    code.push(45)
+    code.push(51)
+    code.push(93)
+    code.push(125)
+    return code
+}
+
+fn main() void {
+    let tokens = tokenize(object_source())
+    assert(tokens.len() == 10, "ten tokens, Eof included")
+    assert(count(tokens, TokenKind.LBrace) == 1, "one brace")
+    assert(count(tokens, TokenKind.StringLit) == 1, "one string")
+    assert(count(tokens, TokenKind.NumberLit) == 2, "two numbers")
+    assert(tokens[4].num_val == 12.0, "the first number")
+    assert(tokens[6].num_val == 0.0 - 3.0, "the negative number")
+    assert(tokens[9].kind == TokenKind.Eof, "Eof ends the list")
+
+    // "ab, never closed
+    let open: List<int> = List.new()
+    open.push(34)
+    open.push(97)
+    open.push(98)
+    let unterminated = tokenize(open)
+    assert(unterminated.len() == 1, "an unterminated string ends the scan")
+    assert(unterminated[0].kind == TokenKind.Invalid, "and is reported")
+
+    let empty: List<int> = List.new()
+    assert(tokenize(empty).len() == 1, "no input gives only Eof")
+
+    println("tokenizer: all checks passed")
+}

@@ -643,6 +643,16 @@ fn an_outline_lists_the_files_of_a_program_without_checking_it() {
 }
 
 #[test]
+fn the_self_hosted_compiler_runs() {
+    // `self-hosted/` is the first real program of several files. Its `main`
+    // asserts on the tokens it produces.
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../self-hosted");
+    if let Err(e) = run_sources(&DiskSources { root }) {
+        panic!("{e}");
+    }
+}
+
+#[test]
 fn disk_sources_match_the_case_of_a_name() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/modules/ok_import_forms");
     let sources = DiskSources { root };
