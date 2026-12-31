@@ -27,7 +27,7 @@ ubel_stratum_rd = { path = "../rd_parser" }
 # tokio as its runtime, dashmap for the shared per-document map, tracing
 # for logging (stderr only: stdout is the LSP channel).
 tower-lsp          = "0.20"
-tokio              = { version = "1", features = ["rt-multi-thread", "macros", "io-std", "time"] }
+tokio              = { version = "1", features = ["rt-multi-thread", "macros", "io-std", "sync", "time"] }
 dashmap            = "6"
 tracing            = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }

@@ -855,9 +855,9 @@ output capture. Three helpers (`type_error_messages`, `recorded_widths`,
 **What it does:** `check_source(&str) -> CheckReport` runs lex, parse and
 sema over a source string and returns every diagnostic as data, together
 with the stage it stopped at (`Stage::Lex`, `Parse`, `Sema`, or `Clean`).
-It is the one entry point both `ubel` (the command line) and `ubel-lsp`
-(the language server) call, so the two report identical diagnostics for
-the same text.
+It is the entry for a single buffer with no file behind it. `ubel` and
+`ubel-lsp` check files through `modules::check_project`, which gives a program
+of one file the same diagnostics.
 
 **Decisions:**
 - Stops at the first stage that reports errors, since later stages have
@@ -990,6 +990,14 @@ expression parser; `parse_stmt.rs` is statement parsing (`if`/`while`/
 
 `check_project(entry, sources)` and `compile_project(arena, entry, sources)` are the entry points
 for a program of one or more files; `check_source` stays the entry for a single buffer.
+
+`entry` is a path below the root, and the entry module is named from all of it: `game/physics.ubl`
+is `game.physics`. A module can therefore be checked as an entry from its program's root, and
+summoning it back reaches the same module. `ubel` passes a bare file name.
+
+`outline_project(entry, sources)` loads and parses a program without linking or checking it, and
+returns the paths of its files and whether the entry declares `main`. The language server uses it
+to find which program a file belongs to.
 
 - `source.rs`: `SourceProvider` (`DiskSources`, `MemorySources`) and `SourceMap`, which gives each
   file its own span offsets.

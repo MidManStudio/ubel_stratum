@@ -219,9 +219,10 @@ verified safe.
   (2026-12-18), and a method of a trait may be `async`, called on a type, through a bound or through a `dyn` (2026-12-22). Next: the native backend for async code
 - Modules (`summon`) load from several files under `ubel check` and `ubel run` (2026-12-25): a
   module is a file named by its path, everything is private unless marked `pub`, modules may summon
-  each other in a cycle, and `@tier` on the `package` line sets a file's default tier. Not built:
-  native builds of several files, the language server and playground over several files, and
-  packages. See [Modules and imports](./guide/modules.md)
+  each other in a cycle, and `@tier` on the `package` line sets a file's default tier. The
+  language server checks programs of several files too (2026-12-30). Not built: native builds
+  of several files, the playground over several files, and packages. See
+  [Modules and imports](./guide/modules.md)
 - Still to decide: whether struct fields get default values. The literal
   typing it depended on has landed, so it can be taken up next
 - The language server publishes diagnostics only; hover, go to
@@ -253,8 +254,6 @@ verified safe.
   `undefined name` when the program runs, with no cycle involved. Pass the constant to the
   function as an argument. A cycle through a method, a function value or a trait object passes
   the check and stops the program at startup
-- The interpreter ignores imports except to rename a builtin, and a path outside `std` is an
-  error until several files can be loaded
 - `low`, `mid`, `high`, `with`, `using` and `Task` are reserved, so they
   cannot be used as a function, field, method or struct name
 - A range used as an index (`a[1 .. 3]`) is not a slice, and a fixed-size

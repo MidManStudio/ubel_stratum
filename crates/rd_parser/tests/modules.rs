@@ -12,7 +12,7 @@ use ubel_stratum::ast::common::TierAnnotation;
 use ubel_stratum::ast::root::Item;
 use ubel_stratum::interpreter::Interpreter;
 use ubel_stratum_rd::modules::{compile_project, DiskSources, MemorySources, SourceProvider};
-use ubel_stratum_rd::{check_project, ProjectReport};
+use ubel_stratum_rd::{check_project, outline_project, ProjectReport};
 
 /// The code, file and line of every diagnostic.
 fn found(report: &ProjectReport) -> Vec<(&'static str, String, usize)> {
@@ -594,6 +594,52 @@ fn an_initialization_cycle_across_modules_is_found() {
     assert_eq!(report.diagnostics[0].code, "NAME-009");
     // The entry module's items read as written.
     assert_eq!(report.diagnostics[0].message, "initialization cycle among `X`, `a::Y`");
+}
+
+// -- Entry files and outlines -------------------------------------
+
+#[test]
+fn an_entry_in_a_directory_is_named_by_its_path() {
+    let files = [
+        (
+            "game/physics.ubl",
+            "package game.physics\nsummon game.vec\npub fn step() int { return vec.length() }\n",
+        ),
+        // Summoning the entry back reaches the same module, not a second copy.
+        (
+            "game/vec.ubl",
+            "package game.vec\nfrom game.physics summon step\npub fn length() int { return 1 }\n",
+        ),
+    ];
+    let report = check_project("game/physics.ubl", &MemorySources::new(&files));
+    assert!(report.is_clean(), "{}", report.render());
+    assert_eq!(report.map.files().len(), 2);
+}
+
+#[test]
+fn an_outline_lists_the_files_of_a_program_without_checking_it() {
+    let sources = MemorySources::new(&[
+        (
+            "main.ubl",
+            "summon game.physics\n@cfg(build.test)\nsummon other\nfn main() void { let x: int = \"not checked\" }\n",
+        ),
+        ("game/physics.ubl", "from game.vec summon length\npub fn step() { }\n"),
+        ("game/vec.ubl", "pub fn length() int { return 1 }\n"),
+        // Read to see whether `game.physics` is ambiguous, but not summoned.
+        ("game.ubl", "pub fn unused() { }\n"),
+        ("other.ubl", "fn main() void { }\n"),
+    ]);
+    let outline = outline_project("main.ubl", &sources);
+    assert_eq!(outline.files, vec!["main.ubl", "game/physics.ubl", "game/vec.ubl"]);
+    assert!(outline.entry_has_main);
+
+    let outline = outline_project("game/vec.ubl", &sources);
+    assert_eq!(outline.files, vec!["game/vec.ubl"]);
+    assert!(!outline.entry_has_main);
+
+    let outline = outline_project("missing.ubl", &sources);
+    assert!(outline.files.is_empty());
+    assert!(!outline.entry_has_main);
 }
 
 #[test]

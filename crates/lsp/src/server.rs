@@ -4,61 +4,121 @@
 // ============================================================================
 // crates/lsp/src/server.rs
 //! The tower-lsp `Backend`.
+//!
+//! Every open, change and close checks the programs of all open documents
+//! again (`project.rs`) and publishes what differs from the last time.
 
-use std::sync::Arc;
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, RwLock};
 
 use dashmap::DashMap;
+use tokio::sync::Mutex;
 use tower_lsp::jsonrpc::Result as LspResult;
 use tower_lsp::lsp_types::*;
 use tower_lsp::{Client, LanguageServer};
 
-use crate::analyzer;
 use crate::capabilities::server_capabilities;
-use crate::converters::to_diagnostics;
 use crate::document::Document;
+use crate::project;
+
+/// What was last published for a file.
+#[derive(PartialEq)]
+struct Sent {
+    diagnostics: Vec<Diagnostic>,
+    /// The version of the document, when the file was open.
+    version:     Option<i32>,
+}
 
 pub struct Backend {
     client:    Client,
     documents: Arc<DashMap<Url, Document>>,
+    /// The directories the editor has open.
+    folders:   RwLock<Vec<PathBuf>>,
+    /// Counts the changes to `documents`, to drop a check that a newer change
+    /// has overtaken.
+    revision:  AtomicU64,
+    /// Every file the editor has been told about and not yet cleared.
+    sent:      Mutex<HashMap<Url, Sent>>,
 }
 
 impl Backend {
     pub fn new(client: Client) -> Self {
-        Backend { client, documents: Arc::new(DashMap::new()) }
+        Backend {
+            client,
+            documents: Arc::new(DashMap::new()),
+            folders:   RwLock::new(Vec::new()),
+            revision:  AtomicU64::new(0),
+            sent:      Mutex::new(HashMap::new()),
+        }
     }
 
-    /// Check the stored text of `uri` and publish the result, unless a newer
-    /// edit arrived while the check ran, in which case the newer edit's own
-    /// check publishes instead.
-    async fn analyze_and_publish(&self, uri: Url, version: i32) {
-        let source = match self.documents.get(&uri).map(|d| d.source.clone()) {
-            Some(s) => s,
-            None    => return,
-        };
+    /// Note that `documents` changed. Call after the change, never before it.
+    fn changed(&self) {
+        self.revision.fetch_add(1, Ordering::SeqCst);
+    }
 
-        let for_check = source.clone();
-        let diags = match tokio::task::spawn_blocking(move || analyzer::analyze(&for_check)).await {
-            Ok(d)  => d,
+    /// Check the open documents and publish what changed, unless a newer change
+    /// arrived while the check ran, in which case that change's own check
+    /// publishes instead.
+    async fn refresh(&self) {
+        let revision = self.revision.load(Ordering::SeqCst);
+        let documents: Vec<Document> = self.documents.iter().map(|d| d.value().clone()).collect();
+        let folders = self.folders.read().map(|f| f.clone()).unwrap_or_default();
+        let versions: HashMap<Url, i32> =
+            documents.iter().map(|d| (d.uri.clone(), d.version)).collect();
+
+        let check = move || project::analyze_workspace(&documents, &folders);
+        let mut report = match tokio::task::spawn_blocking(check).await {
+            Ok(report) => report,
             Err(e) => {
-                tracing::error!("analysis task failed for {uri}: {e}");
+                tracing::error!("analysis task failed: {e}");
                 return;
             }
         };
 
-        let current = self.documents.get(&uri).map(|d| d.version);
-        if current != Some(version) {
-            tracing::debug!("dropping stale analysis for {uri} (v{version})");
+        // Held while publishing, so that two checks cannot interleave.
+        let mut sent = self.sent.lock().await;
+        if self.revision.load(Ordering::SeqCst) != revision {
+            tracing::debug!("dropping stale analysis (revision {revision})");
             return;
         }
 
-        let lsp_diags = to_diagnostics(&diags, &source, &uri);
-        self.client.publish_diagnostics(uri, lsp_diags, Some(version)).await;
+        // An open file is told about even when it is clean. Any other file is
+        // told about only while there is something wrong in it.
+        for uri in versions.keys() {
+            report.entry(uri.clone()).or_default();
+        }
+        report.retain(|uri, list| !list.is_empty() || versions.contains_key(uri));
+
+        let gone: Vec<Url> = sent.keys().filter(|uri| !report.contains_key(uri)).cloned().collect();
+        for uri in gone {
+            sent.remove(&uri);
+            self.client.publish_diagnostics(uri, Vec::new(), None).await;
+        }
+        for (uri, diagnostics) in report {
+            let next = Sent { version: versions.get(&uri).copied(), diagnostics };
+            if sent.get(&uri) == Some(&next) {
+                continue;
+            }
+            self.client.publish_diagnostics(uri.clone(), next.diagnostics.clone(), next.version).await;
+            sent.insert(uri, next);
+        }
     }
 }
 
 #[tower_lsp::async_trait]
 impl LanguageServer for Backend {
-    async fn initialize(&self, _: InitializeParams) -> LspResult<InitializeResult> {
+    async fn initialize(&self, params: InitializeParams) -> LspResult<InitializeResult> {
+        #[allow(deprecated)]
+        let folders: Vec<PathBuf> = match params.workspace_folders {
+            Some(folders) => folders.iter().filter_map(|f| f.uri.to_file_path().ok()).collect(),
+            None => params.root_uri.iter().filter_map(|u| u.to_file_path().ok()).collect(),
+        };
+        if let Ok(mut held) = self.folders.write() {
+            *held = folders;
+        }
         Ok(InitializeResult {
             capabilities: server_capabilities(),
             server_info: Some(ServerInfo {
@@ -78,8 +138,13 @@ impl LanguageServer for Backend {
 
     async fn did_open(&self, params: DidOpenTextDocumentParams) {
         let doc = params.text_document;
-        self.documents.insert(doc.uri.clone(), Document::new(doc.uri.clone(), doc.text, doc.version));
-        self.analyze_and_publish(doc.uri, doc.version).await;
+        // A file that is opened again is published again, whatever its version.
+        if let Some(sent) = self.sent.lock().await.get_mut(&doc.uri) {
+            sent.version = None;
+        }
+        self.documents.insert(doc.uri.clone(), Document::new(doc.uri, doc.text, doc.version));
+        self.changed();
+        self.refresh().await;
     }
 
     async fn did_change(&self, params: DidChangeTextDocumentParams) {
@@ -87,14 +152,14 @@ impl LanguageServer for Backend {
         let Some(change) = params.content_changes.into_iter().last() else { return };
         let uri     = params.text_document.uri;
         let version = params.text_document.version;
-        self.documents.insert(uri.clone(), Document::new(uri.clone(), change.text, version));
-        self.analyze_and_publish(uri, version).await;
+        self.documents.insert(uri.clone(), Document::new(uri, change.text, version));
+        self.changed();
+        self.refresh().await;
     }
 
     async fn did_close(&self, params: DidCloseTextDocumentParams) {
-        let uri = params.text_document.uri;
-        self.documents.remove(&uri);
-        // Clear what this server published for the closed file.
-        self.client.publish_diagnostics(uri, Vec::new(), None).await;
+        self.documents.remove(&params.text_document.uri);
+        self.changed();
+        self.refresh().await;
     }
 }

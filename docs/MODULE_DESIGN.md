@@ -272,6 +272,9 @@ recommendation, if there is an objection.
 4. `pub const` and `pub type` take effect (2.3).
 5. A name conflict between an import and a local item is an error (2.2).
 6. The precedence of the module default tier (2.7).
+7. How the language server finds the program of the file being edited: a `main.ubl` at or above it
+   that summons it, else the file itself (the full rule is in `docs/ubel_stratum_lsp.md`,
+   "project.rs").
 
 ---
 
@@ -290,8 +293,9 @@ recommendation, if there is an objection.
 4. **Initialization order between independent modules.** Dependency order is fixed by the
    initializers; the order among unrelated modules should be deterministic (recommended: by
    module name).
-5. **Tooling.** The `--json` output gains a file field. The LSP needs a workspace notion and open
-   buffers as sources. The playground gains a multi-file source provider later.
+5. **Tooling.** The `--json` output gains a file field. The language server takes open buffers as
+   sources and finds each file's program (section 5, item 7). The playground gains a multi-file
+   source provider later.
 6. **Packages.** The manifest, the dependency graph, the name of a distributable unit, and the
    package-level orphan rule are a separate design.
 
@@ -310,5 +314,5 @@ for traits.
 | **MS3** | **Done 2026-12-25**, by linking (2.8). Canonical names, so a multi-module program runs. | MS2 |
 | **MS4** | Impls and trait scope across modules (M2), initialization order across modules. **Done.** Impls apply program-wide, initializers order across modules, and a trait's methods need the trait in scope (NAME-014). | MS3 |
 | **MS5** | **Done 2026-12-25.** The module default tier (M5) and attributes on the package line (`@tier`, `@cfg`). | MS1 |
-| **MS6** | CLI, LSP and playground with several files, and the self-hosted compiler split into modules as the first user. **`ubel check` and `ubel run` take several files; `ubel build` refuses them.** | MS3 |
+| **MS6** | CLI, LSP and playground with several files, and the self-hosted compiler split into modules as the first user. **`ubel check`, `ubel run` and the language server take several files; `ubel build` refuses them. The playground and the split are not done.** | MS3 |
 | **MS7** | Packages: the manifest, dependencies, the orphan rule between packages. A separate design. | MS6 |

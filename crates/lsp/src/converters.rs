@@ -45,9 +45,23 @@ pub fn range_for(span: &Span, source: &str) -> Range {
     Range::new(Position::new(line, col), Position::new(line, col + 1))
 }
 
-/// Convert one compiler diagnostic. A suggestion becomes a `help:` line
-/// after the message, and secondary spans become related information.
+/// Where a compiler span is for the editor: the file's URI and text, and the
+/// span counted from the start of that text.
+pub struct Place<'a> {
+    pub uri:    Url,
+    pub source: &'a str,
+    pub span:   Span,
+}
+
+/// Convert one compiler diagnostic of a single file.
 pub fn to_diagnostic(d: &Diagnostic, source: &str, uri: &Url) -> LspDiagnostic {
+    to_diagnostic_at(d, &|span| Place { uri: uri.clone(), source, span })
+}
+
+/// Convert one compiler diagnostic, asking `locate` where each of its spans is.
+/// A suggestion becomes a `help:` line after the message, and secondary spans
+/// become related information.
+pub fn to_diagnostic_at<'a>(d: &Diagnostic, locate: &dyn Fn(Span) -> Place<'a>) -> LspDiagnostic {
     let mut message = d.message.clone();
     if let Some(s) = &d.suggestion {
         message.push_str("\nhelp: ");
@@ -55,14 +69,19 @@ pub fn to_diagnostic(d: &Diagnostic, source: &str, uri: &Url) -> LspDiagnostic {
     }
 
     let related: Vec<DiagnosticRelatedInformation> = d.secondary.iter()
-        .map(|(span, label)| DiagnosticRelatedInformation {
-            location: Location::new(uri.clone(), range_for(span, source)),
-            message:  label.clone(),
+        .map(|(span, label)| {
+            let place = locate(*span);
+            DiagnosticRelatedInformation {
+                location: Location::new(place.uri, range_for(&place.span, place.source)),
+                message:  label.clone(),
+            }
         })
         .collect();
 
+    let primary = locate(d.primary_span);
+
     LspDiagnostic {
-        range:               range_for(&d.primary_span, source),
+        range:               range_for(&primary.span, primary.source),
         severity:            Some(DiagnosticSeverity::ERROR),
         code:                Some(NumberOrString::String(d.code.to_string())),
         source:              Some("ubel".to_string()),
@@ -120,6 +139,31 @@ mod tests {
         let r = range_for(&span, "short");
         assert_eq!(r.start, Position::new(2, 3));
         assert_eq!(r.end, Position::new(2, 4));
+    }
+
+    #[test]
+    fn a_related_span_can_be_in_another_file() {
+        let diagnostic = Diagnostic {
+            code:          "TYPE-101",
+            message:       "mismatch".into(),
+            primary_span:  Span { start: 0, end: 1, line: 1, column: 1 },
+            primary_label: None,
+            secondary:     vec![(Span { start: 100, end: 102, line: 2, column: 1 }, "here".into())],
+            suggestion:    None,
+        };
+        let other = Url::parse("file:///other.ubl").unwrap();
+        let locate = |span: Span| {
+            if span.start < 100 {
+                Place { uri: uri(), source: "a", span }
+            } else {
+                let local = Span { start: span.start - 97, end: span.end - 97, ..span };
+                Place { uri: other.clone(), source: "x\nyzw", span: local }
+            }
+        };
+        let lsp = to_diagnostic_at(&diagnostic, &locate);
+        let related = &lsp.related_information.unwrap()[0];
+        assert_eq!(related.location.uri, other);
+        assert_eq!(related.location.range.start, Position::new(1, 1));
     }
 
     #[test]

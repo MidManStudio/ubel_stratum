@@ -153,6 +153,7 @@ fn step() { }                 // MID
 ## Not yet
 
 - `ubel build` compiles one file. A program of several files is refused.
-- The language server and the playground check one buffer at a time, so they
-  report a module summoned from another file as unresolved.
+- The playground checks one buffer at a time, so it reports a module summoned
+  from another file as unresolved. The [language server](../tooling/lsp.md)
+  reads several files.
 - There are no packages: every module lives under the entry file's directory.

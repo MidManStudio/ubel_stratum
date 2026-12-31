@@ -17,7 +17,7 @@ use ubel_stratum::{
     ast::{
         arena::AstArena,
         cfg_filter::filter_program_build_test,
-        root::{ImportKind, Program},
+        root::{ImportKind, Item, Program},
     },
     builtins::std_modules::STD_ROOT,
     error_management::{errors::NameError, render_located, Diagnosable, Diagnostic, ErrorManager},
@@ -98,6 +98,47 @@ pub fn check_project_with_cfg(
     })
 }
 
+/// What loading a program says about it, without checking it.
+pub struct ProgramOutline {
+    /// The path of every file that is part of the program, the entry file
+    /// first. Empty when there is no entry file.
+    pub files: Vec<String>,
+    /// Whether the entry file declares a top-level function named `main`.
+    pub entry_has_main: bool,
+}
+
+/// Read the program that starts at `entry` and follow its imports, stopping
+/// short of linking and sema. Tools use it to find which program a file
+/// belongs to.
+pub fn outline_project(entry: &str, sources: &(dyn SourceProvider + Sync)) -> ProgramOutline {
+    ubel_stratum::stack::with_big_stack(|| {
+        let arena = AstArena::new();
+        // As `ubel check` reads it: `@cfg(build.test)` items are left out.
+        let mut loader = Loader::new(&arena, sources, false);
+        if loader.read(&module_name(entry), entry).is_none() {
+            return ProgramOutline { files: Vec::new(), entry_has_main: false };
+        }
+        loader.load_imports();
+        let entry_has_main = loader.modules[0].program.as_ref().is_some_and(|program| {
+            program.items.iter().any(|item| matches!(item, Item::Function(f) if f.name == "main"))
+        });
+        let files = loader
+            .modules
+            .iter()
+            .zip(loader.map.files())
+            .filter(|(module, _)| module.included)
+            .map(|(_, file)| file.path.clone())
+            .collect();
+        ProgramOutline { files, entry_has_main }
+    })
+}
+
+/// The module a file is, from its path below the root: `game/physics.ubl` is
+/// `game.physics`.
+fn module_name(path: &str) -> String {
+    path.strip_suffix(".ubl").unwrap_or(path).replace('/', ".")
+}
+
 /// [`check_project`], keeping the program and what sema learned about it.
 pub fn compile_project<'ast>(
     arena: &'ast AstArena,
@@ -114,18 +155,8 @@ pub fn compile_project_with_cfg<'ast>(
     sources: &dyn SourceProvider,
     build_test: bool,
 ) -> Project<'ast> {
-    let mut loader = Loader {
-        arena,
-        sources,
-        map: SourceMap::default(),
-        modules: Vec::new(),
-        by_name: HashMap::new(),
-        build_test,
-    };
-    let stem = entry.rsplit('/').next().unwrap_or(entry);
-    let stem = stem.strip_suffix(".ubl").unwrap_or(stem);
-
-    if loader.read(stem, entry).is_none() {
+    let mut loader = Loader::new(arena, sources, build_test);
+    if loader.read(&module_name(entry), entry).is_none() {
         let diagnostic = NameError::UnresolvedImport { path: entry.to_string(), span: Span::new(0, 0, 1, 1) }.to_diagnostic();
         return loader.failed(Stage::Parse, vec![diagnostic], false);
     }
@@ -228,6 +259,11 @@ struct Loader<'ast, 's> {
 }
 
 impl<'ast, 's> Loader<'ast, 's> {
+    fn new(arena: &'ast AstArena, sources: &'s dyn SourceProvider, build_test: bool) -> Self {
+        let (map, modules, by_name) = (SourceMap::default(), Vec::new(), HashMap::new());
+        Loader { arena, sources, map, modules, by_name, build_test }
+    }
+
     /// Read and parse `path` as module `name`; `None` when there is no file.
     fn read(&mut self, name: &str, path: &str) -> Option<usize> {
         if let Some(&at) = self.by_name.get(name) {

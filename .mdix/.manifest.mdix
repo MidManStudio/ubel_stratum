@@ -1,20 +1,20 @@
 @CONFIG(
   version    -> "1.0.0"
-  generated  -> "2026-12-30T18:39:29Z"
+  generated  -> "2026-12-31T02:02:26Z"
   debug_mode -> "off"
 )
 
 @DATA(
   template      = ".mdix/patches/patch.mdix"
-  template_hash = "de8749d38e67"
-  last_run      = "2026-12-30T18:39:29Z"
+  template_hash = "f62bda3261d7"
+  last_run      = "2026-12-31T02:02:26Z"
   new_this_run  = 0
   overridden    = 0
   skipped       = 0
   deleted       = 0
   renamed       = 0
   moved         = 0
-  updated       = 0
+  updated       = 9
 
   created_files::
     ".mdix/replacements/replacements.mdix"
@@ -33,6 +33,12 @@
     "crates/core/src/sema/test_check.rs"
     "crates/core/src/sema/type_names.rs"
     "crates/lsp/Cargo.toml"
+    "crates/lsp/src/analyzer.rs"
+    "crates/lsp/src/converters.rs"
+    "crates/lsp/src/lib.rs"
+    "crates/lsp/src/project.rs"
+    "crates/lsp/src/server.rs"
+    "crates/lsp/tests/lsp_stdio.rs"
     "crates/rd_parser/src/modules/link.rs"
     "crates/rd_parser/src/modules/mod.rs"
     "crates/rd_parser/src/modules/source.rs"
@@ -44,6 +50,7 @@
     "crates/ubel_llvm"
     "docs/BLOOD_STUDY.md"
     "docs/RATTLE_STUDY.md"
+    "docs/ubel_stratum_lsp.md"
     "tests/fixtures/err_bench_duplicate_attr.ubl"
     "tests/fixtures/err_bench_invalid_signature.ubl"
     "tests/fixtures/err_bench_unknown_arg.ubl"
@@ -85,4 +92,5 @@
     "tests/modules/ok_trait_scope/main.ubl"
     "tests/modules/ok_trait_scope/shapes.ubl"
     "web/site/src/guide/modules.md"
+    "web/site/src/tooling/lsp.md"
 )

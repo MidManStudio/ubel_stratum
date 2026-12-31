@@ -12,7 +12,7 @@ pub(crate) mod parser;
 pub(crate) mod parsers;
 
 pub use check::{check_source, CheckReport, Stage};
-pub use modules::{check_project, compile_project, ProjectReport};
+pub use modules::{check_project, compile_project, outline_project, ProgramOutline, ProjectReport};
 pub use parser::{Parser, MAX_NESTING};
 
 use ubel_stratum::{

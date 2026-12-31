@@ -4,9 +4,9 @@
 
 `crates/lsp` builds the `ubel-lsp` binary and the `ubel_stratum_lsp`
 library: a language server for `.ubl` files. It is a stub in that it does one
-thing, publish the compiler's diagnostics as the document changes, but the
-protocol plumbing, document store, position conversion and end-to-end test
-are the real foundation the features will be added onto.
+thing, publish the compiler's diagnostics for the programs the open documents
+belong to, but the protocol plumbing, document store, position conversion and
+end-to-end test are the real foundation the features will be added onto.
 
 It is modeled on `mdix-lsp` in DixScript-Rust.
 
@@ -21,7 +21,7 @@ It is modeled on `mdix-lsp` in DixScript-Rust.
   `LanguageServer`.
 - Analysis on `spawn_blocking`, guarded with `catch_unwind` so a compiler
   panic cannot take the server down, and dropped when a newer edit arrived
-  while it ran (a version check before publishing).
+  while it ran (a revision check before publishing).
 - Logging to stderr only (stdout is the protocol channel), `RUST_LOG` for the
   level, and an env var (`UBEL_LSP_LOG`, `MDIX_LSP_LOG` there) to also write a
   file.
@@ -36,8 +36,9 @@ It is modeled on `mdix-lsp` in DixScript-Rust.
 - Capabilities advertise only what is built. `mdix-lsp` advertises a long
   list; a client calls anything advertised, so here each capability is added
   in the same change as its handler.
-- Diagnostics come from `ubel_stratum_rd::check_source`, shared with the
-  command line, instead of a pipeline private to the server.
+- Diagnostics come from `ubel_stratum_rd::check_project` (`check_source` for a
+  document that is not a file), shared with the command line, instead of a
+  pipeline private to the server.
 - No `extensions` module (`mdix-lsp` has one for dialects built on `.mdix`).
   There is no Ubel dialect story.
 
@@ -50,15 +51,72 @@ tracing. `main` is `#[tokio::main]` plus those two calls.
 
 ### `server.rs`
 
-`Backend`. `initialize` returns the capabilities and server info,
-`did_open`, `did_change` and `did_close` maintain the document map and trigger
-analysis, and `did_close` publishes an empty list to clear the file.
-`analyze_and_publish` reads the text, checks it on a blocking thread, and
-publishes only if the stored version still matches.
+`Backend`. `initialize` returns the capabilities and server info and records the
+editor's workspace folders (or `rootUri`). `did_open`, `did_change` and
+`did_close` maintain the document map and call `refresh`, which checks every
+open document's program on a blocking thread and publishes what changed.
+
+**What gets published.** The server keeps what it last sent for every file.
+
+- An open file is told about its diagnostics, or an empty list, whenever they or
+  its version change. Opening a file is always answered.
+- A file that is not open is told only while something is wrong in it, and is
+  cleared when that stops being true.
+- A file that drops out of every checked program, because the last document
+  using it was closed or an import was removed, is cleared.
+
+**Decisions:**
+- Every change checks all open programs again. Programs are small, and a cache
+  would need to know which edit can change which program's membership: an
+  import added to any file can.
+- A revision counter replaces the per-document version check, since one edit
+  can change what is true of other files.
+
+**Tests:** `tests/lsp_stdio.rs`. The revision check itself has no test: removing
+it changes nothing unless two checks finish out of order, which the tests cannot
+arrange.
+
+### `project.rs`
+
+Which program each open document belongs to. A module's name, and the directory
+its imports start from, depend on the entry file of the program, and an editor
+names only the file being edited.
+
+The rule, in order:
+
+1. A `main.ubl` in the file's directory or above it, up to the workspace folder,
+   whose program summons the file (directly or not). The outermost one wins, so
+   an `app/main.ubl` that is a module of the program is not taken for a program.
+2. Otherwise, a file that declares `main` is its own entry, with its own
+   directory as the root, exactly as `ubel check` on it.
+3. Otherwise the file is a module nothing summons yet. It is checked as an entry
+   whose root is the nearest directory above with a `main.ubl`, so its imports
+   resolve and its `package` line matches. With no such directory, its own
+   directory is the root.
+
+Outside every workspace folder only the file's own directory is searched, so a
+stray `main.ubl` higher up the disk is never picked up.
+
+Open buffers take the place of the files on disk. A diagnostic is converted
+against the text of the file it is in, with the span's offset counted from that
+file's start. When two programs share a file, a diagnostic at a place and code
+already reported is not repeated.
+
+**Decisions:**
+- No configuration and no project file: the rule reads only the files. A list of
+  entry files in the client's `initializationOptions` is the way to extend it if
+  a program has an entry with another name that the rule cannot find.
+- Membership uses `outline_project`, which loads and parses a program without
+  checking it.
+
+**Tests:** unit tests in `project.rs` over open buffers, one for each step of the
+rule and each bound on it.
 
 ### `analyzer.rs`
 
-`analyze(&str) -> Vec<Diagnostic>` over `check_source`, panic-guarded.
+`analyze(&str) -> Vec<Diagnostic>` over `check_source`, for a document that is
+not a file, and `guard`, which every run of the compiler goes through: a panic
+is logged and gives an empty result.
 
 ### `converters.rs`
 
@@ -69,7 +127,9 @@ characters gets the right column. `range_for` falls back to the span's own
 line and column when its offsets do not fit the text. The diagnostic code
 (`TYPE-101`) becomes the LSP `code`, source is `ubel`, a suggestion becomes a
 `help:` line after the message, and secondary spans become related
-information.
+information. `to_diagnostic_at` asks its caller where each span is (URI, text
+and local span), so a secondary span can be in another file. No diagnostic the
+compiler produces today has one there; a unit test covers the path.
 
 ### `capabilities.rs`
 
@@ -83,10 +143,11 @@ name resolution already records per identifier, semantic tokens from the
 lexer's token kinds).
 
 **Tests:** unit tests in `analyzer.rs`, `converters.rs`, `capabilities.rs`,
-and `tests/lsp_stdio.rs`, which spawns the binary, drives it with
+`project.rs`, and `tests/lsp_stdio.rs`, which spawns the binary, drives it with
 `Content-Length` framed JSON-RPC using only `std` and `serde_json`, and
 asserts the diagnostics an editor would see (code, source, position, version,
-and that a fix or a close clears them).
+and that a fix or a close clears them), including over a project written to a
+temporary directory.
 
 ## CI and Workflows
 
@@ -126,7 +187,19 @@ itself. This crate declares none.
 
 ### Known limitations
 
-- Full-document sync only; every edit re-checks the whole file.
+- Full-document sync only; every edit re-checks every open program in full.
+- A file changed on disk by another program is picked up at the next edit in the
+  editor, not at once: the server does not watch files.
+- Workspace folders are read at startup. A folder added later is not seen.
+- A module of a program whose entry is not named `main.ubl` is checked without
+  that program. Its own imports resolve when the entry is in the same directory.
+- `@cfg(build.test)` items are left out, as `ubel check` leaves them out, so the
+  editor reports only syntax errors inside them.
+- As with `ubel check`, a program stops at the first stage with errors, so a
+  syntax error in one file hides the type errors of the others until fixed.
+- The unterminated-interpolation error (`LEX-006`) carries byte offsets at the
+  end of the file beside the line of the literal, and the offsets are what the
+  converter uses, so the editor underlines the end of the file.
 - Spans from a string-interpolation hole can be relative to the hole. The
   converter falls back to line and column for those, which is right to within
   a character but not a full range.

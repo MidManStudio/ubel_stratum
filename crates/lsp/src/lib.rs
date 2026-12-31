@@ -15,6 +15,7 @@ mod capabilities;
 mod converters;
 mod document;
 mod features;
+mod project;
 mod server;
 
 pub use document::Document;

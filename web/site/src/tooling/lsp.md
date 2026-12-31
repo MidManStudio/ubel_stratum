@@ -18,6 +18,30 @@ Hover, go to definition and completion are **not built yet**. The server
 advertises only the capabilities that exist, so an editor never offers a
 feature that would do nothing.
 
+## Programs of several files
+
+The server checks whole programs, with [`summon`](../guide/modules.md) followed
+as `ubel check` follows it. Unsaved text in the editor is used in place of the
+file on disk, and errors appear in the file they are in, open or not.
+
+The editor names only the file being edited, so the server works out which
+program that file belongs to:
+
+1. A `main.ubl` in the same directory or above it, inside the folder open in the
+   editor, that summons the file directly or through other modules.
+2. Otherwise, a file with its own `fn main` is a program of its own.
+3. Otherwise, the file is treated as a new module of the nearest `main.ubl`
+   above it, so that its imports already resolve.
+
+Without an open folder, only the file's own directory is searched for
+`main.ubl`. A program whose entry file has another name is found when that file
+is the one open; its modules are otherwise checked without it.
+
+Two limits follow from checking as `ubel check` does. Items marked
+`@cfg(build.test)` are left out, so only syntax errors are reported inside
+them. A syntax error in one file of a program hides the type errors of the
+others until it is fixed.
+
 ## Build and run
 
 ```text

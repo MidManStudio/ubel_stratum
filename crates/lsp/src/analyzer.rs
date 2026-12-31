@@ -3,12 +3,12 @@
 // live in docs/ubel_stratum_lsp.md, section "analyzer.rs"
 // ============================================================================
 // crates/lsp/src/analyzer.rs
-//! Runs the compiler pipeline over one document.
+//! Runs the compiler over one buffer, and guards every run of it.
 //!
-//! Goes through `ubel_stratum_rd::check_source`, the same entry the `ubel`
-//! command line uses, so the editor and `ubel check` report the same
-//! diagnostics for the same text. A compiler panic must not take the
-//! server down, so the call is guarded, as `mdix-lsp`'s `run_pipeline` does.
+//! A document that is a file is checked with its program (`project.rs`). One
+//! that is not goes through `ubel_stratum_rd::check_source` here. A compiler
+//! panic must not take the server down, so each call is guarded, as
+//! `mdix-lsp`'s `run_pipeline` does.
 
 use std::panic::{self, AssertUnwindSafe};
 
@@ -19,16 +19,17 @@ pub fn analyze(source: &str) -> Vec<Diagnostic> {
     guard(|| ubel_stratum_rd::check_source(source).diagnostics)
 }
 
-fn guard<F: FnOnce() -> Vec<Diagnostic>>(f: F) -> Vec<Diagnostic> {
+/// What `f` returns, or the empty value if the compiler panicked (logged).
+pub fn guard<T: Default, F: FnOnce() -> T>(f: F) -> T {
     match panic::catch_unwind(AssertUnwindSafe(f)) {
-        Ok(diags)   => diags,
+        Ok(value)   => value,
         Err(payload) => {
             let msg = payload
                 .downcast_ref::<String>().cloned()
                 .or_else(|| payload.downcast_ref::<&str>().map(|s| s.to_string()))
                 .unwrap_or_else(|| "unknown panic".to_string());
             tracing::error!("analysis panicked: {msg}");
-            Vec::new()
+            T::default()
         }
     }
 }
@@ -51,7 +52,7 @@ mod tests {
 
     #[test]
     fn a_panic_becomes_no_diagnostics_instead_of_unwinding() {
-        let diags = guard(|| panic!("boom"));
+        let diags: Vec<Diagnostic> = guard(|| panic!("boom"));
         assert!(diags.is_empty());
     }
 }
