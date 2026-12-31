@@ -332,6 +332,19 @@ fn a_move_in_a_one_line_branch_is_seen() {
 }
 
 #[test]
+fn a_value_lent_to_a_call_cannot_be_moved_by_another_argument() {
+    let calls = |body: &str| {
+        codes(&format!(
+            "@tier(low)\nfn both(h: &H, n: int) int {{\n    return h.n + n\n}}\n\n@tier(low)\nfn eat_h(h: H) int {{\n    return h.n\n}}\n\n@tier(low)\nfn run() void {{\n{H}{body}\n}}\n"
+        ))
+    };
+    assert_eq!(calls("    println(both(&h, eat_h(h)))\n"), moved());
+    assert_eq!(calls("    println(both(&h, eat(h.data)))\n"), moved());
+    assert_eq!(calls("    println(both(&h, h.n))\n"), NONE);
+    assert_eq!(calls("    println(both(&h, 1) + eat_h(h))\n"), NONE);
+}
+
+#[test]
 fn a_match_moves_its_subject_only_when_an_arm_binds() {
     assert_eq!(low_h("    match h {\n        _ => println(1),\n    }\n    let g = h\n"), NONE);
     assert_eq!(low_h("    match h {\n        H { data, n } => println(n),\n    }\n    let g = h\n"), moved());

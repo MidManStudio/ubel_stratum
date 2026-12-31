@@ -1096,7 +1096,12 @@ fn write_lvalue<'ast>(
                     interp.env.set(name, Value::Unique(Box::new(value)));
                     Ok(Value::Void)
                 }
-                _ => Err(Signal::Panic("`*p = v` needs a Unique held in a local variable".into())),
+                // A `Unique` in a field is replaced in the struct that holds it (D32, S4b).
+                ExprKind::Field { target, field } => {
+                    let holder = eval_expr(interp, target)?;
+                    set_field(holder, field, Value::Unique(Box::new(value)))
+                }
+                _ => Err(Signal::Panic("`*p = v` needs a Unique held in a local variable or a field".into())),
             },
             _ => Err(Signal::Panic(
                 "assignment through a dereferenced reference isn't implemented yet \
@@ -1494,7 +1499,9 @@ fn unique_method<'ast>(
                 interp.env.set(name, Value::Unique(Box::new(args[0].clone())));
                 Ok(Value::Void)
             }
-            _ => Err(Signal::Panic("`set` needs a Unique held in a local variable".into())),
+            ExprKind::Field { target, field } => eval_expr(interp, target)
+                .and_then(|holder| set_field(holder, field, Value::Unique(Box::new(args[0].clone())))),
+            _ => Err(Signal::Panic("`set` needs a Unique held in a local variable or a field".into())),
         }),
         _ => None,
     }

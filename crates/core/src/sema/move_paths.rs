@@ -357,7 +357,7 @@ impl<'c, 'ast> Walker<'c, 'ast> {
                     if let Some(p) = self.place(target) {
                         let path = p.path.clone();
                         self.access(target, p, Use::Borrow);
-                        self.args(args, Use::Value);
+                        self.lent_args(args);
                         // The receiver stays borrowed while the arguments are evaluated, so they may not move it.
                         self.events.push(Event::Read { path, span: target.span });
                         return;
@@ -367,7 +367,33 @@ impl<'c, 'ast> Walker<'c, 'ast> {
             }
             _ => self.expr(callee, Use::Borrow),
         }
+        self.lent_args(args);
+    }
+
+    /// The arguments of a call. What one lends with `&` stays lent until the call runs, so no other may move it.
+    fn lent_args(&mut self, args: &'ast [Arg<'ast>]) {
         self.args(args, Use::Value);
+        for a in args {
+            let (ArgKind::Positional(value) | ArgKind::Named { value, .. }) = &a.kind;
+            if let ExprKind::Borrow { place, .. } = &value.kind {
+                if let Some(path) = self.named_path(place) {
+                    self.events.push(Event::Read { path, span: value.span });
+                }
+            }
+        }
+    }
+
+    /// The path a chain of names and fields spells, without evaluating anything.
+    fn named_path(&self, e: &'ast Expr<'ast>) -> Option<Path<'ast>> {
+        match &e.kind {
+            ExprKind::Ident(name) if self.locals.contains(name) => Some(Path::local(name)),
+            ExprKind::Field { target, field } => {
+                let mut path = self.named_path(target)?;
+                path.fields.push(field);
+                Some(path)
+            }
+            _ => None,
+        }
     }
 
     fn assign(&mut self, target: &'ast Expr<'ast>) {

@@ -111,17 +111,15 @@ fn a_method_of_the_owned_struct_wins_when_the_owned_type_comes_from_a_generic() 
 }
 
 #[test]
-fn set_on_a_unique_that_is_not_in_a_local_variable_stops_the_run() {
+fn set_replaces_a_unique_held_in_a_field() {
     let src = "struct H {\n    u: Unique<int>\n}\n\n@tier(low)\nfn run() int {\n    let h = H { u = Unique.new(1) }\n    h.u.set(2)\n    return h.u.get()\n}\n\nfn main() void {\n    println(run())\n}\n";
-    let err = run_result(src).expect_err("set through a field is not supported yet");
-    assert!(err.contains("local variable"), "{err}");
+    assert_eq!(run(src), "2\n");
 }
 
 #[test]
-fn deref_assignment_through_a_field_stops_the_run() {
-    let src = "struct H {\n    u: Unique<int>\n}\n\n@tier(low)\nfn run() int {\n    let h = H { u = Unique.new(1) }\n    deref h.u = 2\n    return 0\n}\n\nfn main() void {\n    println(run())\n}\n";
-    let err = run_result(src).expect_err("deref assignment through a field is not supported yet");
-    assert!(err.contains("local variable"), "{err}");
+fn deref_assignment_replaces_a_unique_held_in_a_field() {
+    let src = "struct H {\n    u: Unique<int>\n}\n\n@tier(low)\nfn run() int {\n    let h = H { u = Unique.new(1) }\n    deref h.u = 3\n    return *h.u\n}\n\nfn main() void {\n    println(run())\n}\n";
+    assert_eq!(run(src), "3\n");
 }
 
 // -- Sema types them ---------------------------------------------------------------------------------------------------
