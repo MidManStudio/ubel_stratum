@@ -158,7 +158,26 @@ one-line output helpers, and pretty JSON on stdout.
 `ubel test` also accept `--max-steps <N>` (`>= 1`) to cap interpreter execution.
 
 **Still planned, in the order `mdix-cli` suggests:** `fmt` (blocked on a formatter existing),
-`completions`, `new` (a project template).
+pretty-printed.
+
+### Shared `@cfg` Flags (`commands/cfg_args.rs`)
+
+All subcommands that compile source (`check`, `run`, `build`, `test`, `bench`,
+`debug-ast`, and `debug-symbols`) flatten `CfgArgs`:
+
+- `--profile NAME` (default `debug`)
+- `--debug-assertions true|false` (defaults to `true` for `debug`, `false` otherwise)
+- `--panic abort|unwind` (default `abort`)
+- `--target TRIPLE` (host target only until LLVM cross-compilation lands)
+- `--cpu MODEL` (`baseline`, `native`, or concrete model name)
+- `--check-cfg SPEC` (repeatable: `KEY`, `KEY=V1,V2`, `KEY=int`, `feature=A,B`, `feature.A`)
+- `--feature NAME` and `--features A,B` (repeatable; must be declared with `--check-cfg`)
+- `--cfg SPEC` (repeatable: `KEY` or `KEY=VALUE`; must be declared with `--check-cfg`)
+
+Invalid CLI specs or non-host targets exit with code `2`. Source `CFG-001`
+through `CFG-007` errors exit with code `1`. `CFG-008` warnings for
+`target.triple` are printed to stderr (and included under `warnings` in
+`--json`) without failing the exit code.
 
 ## CI and Workflows
 

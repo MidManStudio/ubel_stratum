@@ -19,7 +19,7 @@
 //! | `statements`    | `Stmt`, `Block`, allocator kinds, using/defer         |
 //! | `declarations`  | Functions, structs, enums, traits, impls, extends     |
 //! | `root`          | `Program`, `Item`, package/import declarations        |
-//! | `cfg_filter`    | Three-valued `@cfg(build.test)` AST filter            |
+//! | `cfg_filter`    | `@cfg` / `@cfg_attr` evaluation and AST filter        |
 
 #![allow(dead_code)]
 
@@ -40,7 +40,7 @@ pub mod cfg_filter;
 pub use arena::{AstArena, BumpVec};
 
 pub use common::{
-    AssignOp, AttrArg, AttrValue, Attribute,
+    AssignOp, AttrArg, AttrOp, AttrValue, Attribute,
     BinOp, GenericParam,
     Ident, LifetimeConstraint, LifetimeParam,
     QualifiedIdent, Span, TierAnnotation, TraitBound, UnaryOp, Visibility,

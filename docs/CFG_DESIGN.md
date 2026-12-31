@@ -395,6 +395,35 @@ struct Player {}
 - Swift, [conditional compilation](https://github.com/swiftlang/swift-book/blob/main/TSPL.docc/ReferenceManual/Statements.md).
 - Go, [build constraints](https://go.dev/doc/go1.17#build-constraints).
 
+### Evaluation and filtering
+
+Full non-LLVM `@cfg` and `@cfg_attr` semantics are implemented in
+`crates/core/src/ast/cfg_filter.rs` with dedicated `CFG-001` through `CFG-008`
+diagnostics in `crates/core/src/error_management/errors/cfg/mod.rs`.
+
+Locked-in behavior:
+
+- Operators: `=`, `==`, `!=`, `<`, `<=`, `>`, and `>=` are accepted.
+  Ordered comparisons apply to `target.os.version` (numeric component
+  comparison), `target.os.api_level`, `target.cpu.pointer_width`, and declared
+  custom integer keys (`--check-cfg key=int` or integer value sets).
+- Undeclared custom keys and features: hard error (`CFG-003`) unless declared
+  via `--check-cfg` (`KEY`, `KEY=V1,V2`, `KEY=int`, `feature=A,B`, or
+  `feature.A`).
+- Package-line `@cfg`: a false predicate on an imported module drops that
+  module from the module graph before linking. A false predicate on the entry
+  file is a hard error (`CFG-006`).
+- Target catalog: host OS and architecture only until LLVM cross-compilation
+  lands. Non-host `--target TRIPLE` values fail with `CFG-005`.
+- Brittleness warning: matching `target.triple` emits non-fatal warning
+  `CFG-008` (`Severity::Warning`).
+- `@cfg_attr` expansion: runs recursively (depth limit 32, `CFG-007`),
+  supports generating `cfg(...)`, `cfg_attr(...)`, and `tier(...)`, and passes
+  all other expanded attributes through to later phases.
+- Shared CLI flags: `check`, `run`, `build`, `test`, `bench`, `debug-ast`, and
+  `debug-symbols` all accept `--profile`, `--debug-assertions`, `--panic`,
+  `--target`, `--cpu`, `--check-cfg`, `--feature`, `--features`, and `--cfg`.
+
 ## Open decisions / implementation work
 
 1. Per-function CPU-feature call-graph, closure, function-pointer, inlining,

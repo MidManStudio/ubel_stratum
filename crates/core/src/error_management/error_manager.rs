@@ -1,7 +1,7 @@
 // src/error_management/error_manager.rs
 
 use crate::error_management::errors::{
-    LexicalError, ParseError, NameError, TypeError, TierError, BorrowError, MoveError, LifetimeError, TestError,
+    LexicalError, ParseError, NameError, TypeError, TierError, BorrowError, MoveError, LifetimeError, TestError, CfgError,
 };
 use crate::error_management::logger::Logger;
 use crate::error_management::Diagnosable;
@@ -32,6 +32,7 @@ pub struct ErrorManager {
     borrow_errors:    Vec<BorrowError>,
     move_errors:      Vec<MoveError>,
     test_errors:      Vec<TestError>,
+    cfg_errors:       Vec<CfgError>,
     source:           String,
     max_errors:       usize,
 }
@@ -48,6 +49,7 @@ impl ErrorManager {
             borrow_errors:   Vec::new(),
             move_errors:     Vec::new(),
             test_errors:     Vec::new(),
+            cfg_errors:      Vec::new(),
             source,
             max_errors: 100,
         }
@@ -179,6 +181,20 @@ impl ErrorManager {
         std::mem::take(&mut self.test_errors)
     }
 
+    // ── Conditional compilation (@cfg) ───────────────────────────
+
+    pub fn add_cfg_error(&mut self, error: CfgError) {
+        if self.total_errors() < self.max_errors {
+            self.cfg_errors.push(error);
+        }
+    }
+
+    pub fn cfg_error_count(&self) -> usize { self.cfg_errors.len() }
+
+    pub fn take_cfg_errors(&mut self) -> Vec<CfgError> {
+        std::mem::take(&mut self.cfg_errors)
+    }
+
     // ── Combined ─────────────────────────────────────────────────
 
     pub fn has_errors(&self) -> bool {
@@ -191,6 +207,7 @@ impl ErrorManager {
             || !self.borrow_errors.is_empty()
             || !self.move_errors.is_empty()
             || !self.test_errors.is_empty()
+            || !self.cfg_errors.is_empty()
     }
 
     pub fn total_errors(&self) -> usize {
@@ -203,6 +220,7 @@ impl ErrorManager {
             + self.borrow_errors.len()
             + self.move_errors.len()
             + self.test_errors.len()
+            + self.cfg_errors.len()
     }
 
     /// Backwards-compatible alias used by older call sites.
@@ -219,6 +237,7 @@ impl ErrorManager {
         self.report_section("borrow", &self.borrow_errors);
         self.report_section("move", &self.move_errors);
         self.report_section("test", &self.test_errors);
+        self.report_section("cfg", &self.cfg_errors);
     }
 
     fn report_section<E: Diagnosable>(

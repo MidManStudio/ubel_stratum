@@ -18,7 +18,7 @@ use clap::Args;
 use serde::Serialize;
 use ubel_llvm::driver::{self, BuildError, BuildOptions, OptLevel};
 
-use crate::commands::{check, handle_error, GlobalOpts, EXIT_DIAGNOSTICS, EXIT_OK, EXIT_USAGE};
+use crate::commands::{cfg_args::CfgArgs, check, handle_error, GlobalOpts, EXIT_DIAGNOSTICS, EXIT_OK, EXIT_USAGE};
 use crate::output::{json_output, printer};
 use crate::services::pipeline;
 
@@ -42,6 +42,8 @@ pub struct BuildArgs {
     /// Extra arguments for clang, after `--` (for example `-- -m32`)
     #[arg(last = true, value_name = "CLANG_ARGS")]
     pub clang_args: Vec<String>,
+    #[command(flatten)]
+    pub cfg: CfgArgs,
 }
 
 /// The `--json` object of `ubel build`.
@@ -63,12 +65,21 @@ pub fn run(args: BuildArgs, global: &GlobalOpts) -> i32 {
     let started = Instant::now();
 
     // The same check `ubel check` and `ubel run` make, reported the same way.
-    let outcome = match pipeline::check_file(&args.file) {
+    let ctx = match args.cfg.build_context(false) {
+        Ok(ctx) => ctx,
+        Err(err) => {
+            return fail(global, &file, started, "build", EXIT_USAGE, err.to_string());
+        }
+    };
+    let outcome = match pipeline::check_file_with_ctx(&args.file, &ctx) {
         Ok(o)  => o,
         Err(e) => return handle_error(&e),
     };
     if !outcome.report.is_clean() {
         return check::report(&file, &outcome, global);
+    }
+    if !global.json && !outcome.report.warnings.is_empty() {
+        eprint!("{}", outcome.report.render_warnings());
     }
     // The backend reads one file; it has no linker for modules yet.
     if outcome.report.linked {

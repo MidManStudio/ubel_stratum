@@ -10,7 +10,7 @@ use colored::Colorize;
 use serde::Serialize;
 
 use crate::commands::check::DiagnosticJson;
-use crate::commands::{check, handle_error, run as run_cmd, GlobalOpts, EXIT_DIAGNOSTICS, EXIT_OK, EXIT_USAGE};
+use crate::commands::{cfg_args::CfgArgs, check, handle_error, run as run_cmd, GlobalOpts, EXIT_DIAGNOSTICS, EXIT_OK, EXIT_USAGE};
 use crate::output::{json_output, printer};
 use crate::services::bench_runner::{
     self, AbbaReport, BenchCaseReport, BenchFileOutcome, BenchOverrides, BenchStatus,
@@ -102,6 +102,9 @@ pub struct BenchArgs {
     /// Warmup pairs run before ABBA timing starts
     #[arg(long, value_name = "N", default_value_t = 1)]
     pub abba_warmup: usize,
+
+    #[command(flatten)]
+    pub cfg: CfgArgs,
 }
 
 #[derive(Serialize)]
@@ -294,9 +297,16 @@ pub fn run(args: BenchArgs, global: &GlobalOpts) -> i32 {
     let mut all_diagnostics: Vec<DiagnosticJson> = Vec::new();
     let mut had_diagnostics = false;
 
+    let ctx = match args.cfg.build_context(false) {
+        Ok(ctx) => ctx,
+        Err(err) => {
+            printer::error(&format!("{err}"));
+            return EXIT_USAGE;
+        }
+    };
     for path in &args.files {
         let file = path.display().to_string();
-        match bench_runner::run_bench_file(path, &filter, overrides, args.list, workers) {
+        match bench_runner::run_bench_file_with_ctx(path, &filter, overrides, args.list, workers, &ctx) {
             Ok(BenchFileOutcome::Diagnostics(outcome)) => {
                 had_diagnostics = true;
                 if global.json {

@@ -70,6 +70,13 @@ use crate::lexer::Span;
 /// type in `errors/` converts to this via the `Diagnosable` trait
 /// below — `render()` itself never matches on `LexicalError` /
 /// `ParseError` / `NameError` / `TypeError` / `TierError` directly.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Severity {
+    #[default]
+    Error,
+    Warning,
+}
+
 pub struct Diagnostic {
     pub code:          &'static str,
     pub message:       String,
@@ -82,6 +89,7 @@ pub struct Diagnostic {
     /// e.g. `DuplicateDefinition`'s "first defined here".
     pub secondary:     Vec<(Span, String)>,
     pub suggestion:    Option<String>,
+    pub severity:      Severity,
 }
 
 /// Implemented by every error enum in `errors/`. `span()`,
@@ -110,6 +118,9 @@ pub trait Diagnosable {
     /// that references an earlier location.
     fn secondary_spans(&self) -> Vec<(Span, String)> { Vec::new() }
 
+    /// Severity level reported by renderers and LSP. Default: `Error`.
+    fn severity(&self) -> Severity { Severity::Error }
+
     fn to_diagnostic(&self) -> Diagnostic {
         Diagnostic {
             code:          self.code(),
@@ -118,6 +129,7 @@ pub trait Diagnosable {
             primary_label: self.primary_label(),
             secondary:     self.secondary_spans(),
             suggestion:    self.suggestion(),
+            severity:      self.severity(),
         }
     }
 }
@@ -138,9 +150,13 @@ pub fn render_located<'a>(
 ) -> String {
     let mut out = String::new();
 
+    let kind = match diag.severity {
+        Severity::Error => "error",
+        Severity::Warning => "warning",
+    };
     out.push_str(&format!(
-        ">>> error[{}]: {}\n",
-        diag.code, diag.message
+        ">>> {}[{}]: {}\n",
+        kind, diag.code, diag.message
     ));
     render_span_block(
         &mut out,
@@ -266,6 +282,7 @@ mod tests {
             primary_label: Some("found here".to_string()),
             secondary:     vec![(span(0, 0, 1, 8), "expected type was established here".to_string())],
             suggestion:    Some("change the return type or the returned value".to_string()),
+            severity:      Severity::Error,
         };
 
         let out = render(&diag, source);
@@ -300,6 +317,7 @@ mod tests {
             primary_label: None,
             secondary:     Vec::new(),
             suggestion:    None,
+            severity:      Severity::Error,
         };
         let out = render(&diag, source);
         let underline_line = out.lines().find(|l| l.contains('^')).unwrap();

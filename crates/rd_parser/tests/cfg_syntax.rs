@@ -41,6 +41,7 @@ fn show(arg: &AttrArg) -> String {
         AttrArg::Named { key, op, value } => {
             let op = match op {
                 AttrOp::Eq => "=",
+                AttrOp::Ne => "!=",
                 AttrOp::Lt => "<",
                 AttrOp::Le => "<=",
                 AttrOp::Gt => ">",
@@ -118,6 +119,8 @@ fn every_predicate_form_reads_back_as_written() {
     ] {
         assert_eq!(predicate(text), text);
     }
+    assert_eq!(predicate("target.os==\"linux\""), "target.os=\"linux\"");
+    assert_eq!(predicate("target.os!=\"windows\""), "target.os!=\"windows\"");
 }
 
 #[test]
@@ -278,8 +281,6 @@ fn every_bad_predicate_is_one_diagnostic() {
         ("@cfg(any)", "PARSE-004"),
         ("@cfg(all = \"x\")", "PARSE-004"),
         ("@cfg(some(a))", "PARSE-004"),
-        ("@cfg(a == \"b\")", "PARSE-004"),
-        ("@cfg(a != \"b\")", "PARSE-004"),
         ("@cfg(a = b)", "PARSE-001"),
         ("@cfg(a = true)", "PARSE-001"),
         ("@cfg(a b)", "PARSE-001"),
@@ -297,7 +298,7 @@ fn every_bad_predicate_is_one_diagnostic() {
 /// only there if the item was parsed. (With the `)` missing, the first one is on line 2 too.)
 #[test]
 fn a_rejected_attribute_does_not_take_the_next_item_with_it() {
-    for attr in ["@cfg()", "@cfg(a b)", "@cfg(not(a, b))", "@cfg(a == \"b\")", "@cfg_attr(a, x(1 2))", "@cfg(a"] {
+    for attr in ["@cfg()", "@cfg(a b)", "@cfg(not(a, b))", "@cfg_attr(a, x(1 2))", "@cfg(a"] {
         for item in [
             "const P = )",
             "static P: int = )",

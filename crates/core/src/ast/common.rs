@@ -112,8 +112,10 @@ pub fn derive_trait_names<'ast>(attributes: &[Attribute<'ast>]) -> Vec<&'ast str
 /// The operator between the key and the value of a `Named` argument.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AttrOp {
-    /// `=`
+    /// `=` or `==`
     Eq,
+    /// `!=`
+    Ne,
     /// `<`
     Lt,
     /// `<=`

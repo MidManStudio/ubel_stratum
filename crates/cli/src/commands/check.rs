@@ -10,7 +10,8 @@ use std::path::PathBuf;
 use clap::Args;
 use serde::Serialize;
 
-use crate::commands::{handle_error, GlobalOpts, EXIT_DIAGNOSTICS, EXIT_OK};
+use crate::commands::cfg_args::CfgArgs;
+use crate::commands::{handle_error, GlobalOpts, EXIT_DIAGNOSTICS, EXIT_OK, EXIT_USAGE};
 use crate::output::{json_output, printer};
 use crate::services::pipeline;
 
@@ -18,6 +19,8 @@ use crate::services::pipeline;
 pub struct CheckArgs {
     /// Path to the .ubl file
     pub file: PathBuf,
+    #[command(flatten)]
+    pub cfg: CfgArgs,
 }
 
 /// One diagnostic in `--json` output.
@@ -39,11 +42,20 @@ struct CheckOutput {
     ok:          bool,
     stage:       &'static str,
     diagnostics: Vec<DiagnosticJson>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    warnings:    Vec<DiagnosticJson>,
     elapsed_ms:  f64,
 }
 
 pub fn run(args: CheckArgs, global: &GlobalOpts) -> i32 {
-    let outcome = match pipeline::check_file(&args.file) {
+    let ctx = match args.cfg.build_context(false) {
+        Ok(ctx) => ctx,
+        Err(err) => {
+            printer::error(&format!("{err}"));
+            return EXIT_USAGE;
+        }
+    };
+    let outcome = match pipeline::check_file_with_ctx(&args.file, &ctx) {
         Ok(o)  => o,
         Err(e) => return handle_error(&e),
     };
@@ -61,11 +73,15 @@ pub fn report(file: &str, outcome: &pipeline::CheckOutcome, global: &GlobalOpts)
             ok,
             stage:       outcome.report.stage.as_str(),
             diagnostics: pipeline::to_json(&outcome.report),
+            warnings:    pipeline::warnings_to_json(&outcome.report),
             elapsed_ms:  outcome.elapsed.as_secs_f64() * 1000.0,
         });
         return if ok { EXIT_OK } else { EXIT_DIAGNOSTICS };
     }
 
+    if !outcome.report.warnings.is_empty() {
+        eprint!("{}", outcome.report.render_warnings());
+    }
     if ok {
         if !global.quiet {
             printer::success(&format!("{file} is valid"));

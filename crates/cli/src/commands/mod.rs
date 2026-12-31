@@ -7,6 +7,7 @@
 
 pub mod bench;
 pub mod build;
+pub mod cfg_args;
 pub mod check;
 pub mod debug_ast;
 pub mod debug_symbols;

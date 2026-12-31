@@ -349,9 +349,21 @@ pub fn run_bench_file(
     list_only: bool,
     workers:   Option<usize>,
 ) -> Result<BenchFileOutcome, CliError> {
+    let ctx = ubel_stratum::ast::cfg_filter::CfgContext::host_default(false);
+    run_bench_file_with_ctx(path, filter, overrides, list_only, workers, &ctx)
+}
+
+pub fn run_bench_file_with_ctx(
+    path:      &Path,
+    filter:    &TestFilter,
+    overrides: BenchOverrides,
+    list_only: bool,
+    workers:   Option<usize>,
+    ctx:       &ubel_stratum::ast::cfg_filter::CfgContext,
+) -> Result<BenchFileOutcome, CliError> {
     let file_display = path.display().to_string();
     let arena = AstArena::new();
-    let (outcome, checked) = pipeline::compile_file_with_cfg(&arena, path, false)?;
+    let (outcome, checked) = pipeline::compile_file_with_ctx(&arena, path, ctx)?;
     if !outcome.report.is_clean() {
         return Ok(BenchFileOutcome::Diagnostics(outcome));
     }
@@ -361,6 +373,9 @@ pub fn run_bench_file(
     let (program, sema_ctx) = (checked.program, checked.sema);
 
     let mut warnings = Vec::new();
+    for w in &outcome.report.warnings {
+        warnings.push(format!("warning[{}]: {}", w.code, w.message));
+    }
     if program.items.iter().any(|item| matches!(item, Item::Function(f) if f.name == "main")) {
         warnings.push(format!(
             "warning: `{file_display}` defines `main`, which `ubel bench` ignores"

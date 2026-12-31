@@ -13,7 +13,8 @@ use ubel_stratum::ast::arena::AstArena;
 use ubel_stratum::ast::common::{TierAnnotation, Visibility};
 use ubel_stratum::sema::symbol_table::DefKind;
 
-use crate::commands::{check, handle_error, GlobalOpts, EXIT_OK};
+use crate::commands::cfg_args::CfgArgs;
+use crate::commands::{check, handle_error, GlobalOpts, EXIT_OK, EXIT_USAGE};
 use crate::output::{json_output, printer};
 use crate::services::pipeline;
 
@@ -21,6 +22,8 @@ use crate::services::pipeline;
 pub struct DebugSymbolsArgs {
     /// Path to the .ubl file
     pub file: PathBuf,
+    #[command(flatten)]
+    pub cfg: CfgArgs,
 }
 
 #[derive(Serialize)]
@@ -82,12 +85,22 @@ fn def_kind_info(kind: &DefKind) -> (&'static str, Option<&'static str>) {
 pub fn run(args: DebugSymbolsArgs, global: &GlobalOpts) -> i32 {
     let file = args.file.display().to_string();
     let arena = AstArena::new();
-    let (outcome, checked) = match pipeline::compile_file_with_cfg(&arena, &args.file, false) {
+    let ctx = match args.cfg.build_context(false) {
+        Ok(ctx) => ctx,
+        Err(err) => {
+            printer::error(&format!("{err}"));
+            return EXIT_USAGE;
+        }
+    };
+    let (outcome, checked) = match pipeline::compile_file_with_ctx(&arena, &args.file, &ctx) {
         Ok(res) => res,
         Err(e)  => return handle_error(&e),
     };
     if !outcome.report.is_clean() {
         return check::report(&file, &outcome, global);
+    }
+    if !global.json && !outcome.report.warnings.is_empty() {
+        eprint!("{}", outcome.report.render_warnings());
     }
     let Some(checked) = checked else {
         return check::report(&file, &outcome, global);

@@ -9,7 +9,7 @@ use colored::Colorize;
 use serde::Serialize;
 
 use crate::commands::check::DiagnosticJson;
-use crate::commands::{check, handle_error, run as run_cmd, GlobalOpts, EXIT_DIAGNOSTICS, EXIT_OK, EXIT_USAGE};
+use crate::commands::{cfg_args::CfgArgs, check, handle_error, run as run_cmd, GlobalOpts, EXIT_DIAGNOSTICS, EXIT_OK, EXIT_USAGE};
 use crate::output::{json_output, printer};
 use crate::services::pipeline;
 use crate::services::test_runner::{self, TestCaseReport, TestFileOutcome, TestFilter, TestStatus};
@@ -40,6 +40,9 @@ pub struct TestArgs {
     /// Stop each test after N interpreter steps (must be >= 1)
     #[arg(long, value_name = "N")]
     pub max_steps: Option<u64>,
+
+    #[command(flatten)]
+    pub cfg: CfgArgs,
 }
 
 #[derive(Serialize)]
@@ -87,9 +90,16 @@ pub fn run(args: TestArgs, global: &GlobalOpts) -> i32 {
     let mut all_diagnostics: Vec<DiagnosticJson> = Vec::new();
     let mut had_diagnostics = false;
 
+    let ctx = match args.cfg.build_context(true) {
+        Ok(ctx) => ctx,
+        Err(err) => {
+            printer::error(&format!("{err}"));
+            return EXIT_USAGE;
+        }
+    };
     for path in &args.files {
         let file = path.display().to_string();
-        match test_runner::run_test_file_with(path, &filter, args.list, workers, args.max_steps) {
+        match test_runner::run_test_file_with_ctx(path, &filter, args.list, workers, args.max_steps, &ctx) {
             Ok(TestFileOutcome::Diagnostics(outcome)) => {
                 had_diagnostics = true;
                 if global.json {

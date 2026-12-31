@@ -14,7 +14,7 @@ use tower_lsp::lsp_types::{
     Diagnostic as LspDiagnostic, DiagnosticRelatedInformation, DiagnosticSeverity, Location,
     NumberOrString, Position, Range, Url,
 };
-use ubel_stratum::error_management::Diagnostic;
+use ubel_stratum::error_management::{Diagnostic, Severity};
 use ubel_stratum::lexer::Span;
 
 /// LSP position for a byte offset in `source`. An offset past the end is
@@ -82,7 +82,10 @@ pub fn to_diagnostic_at<'a>(d: &Diagnostic, locate: &dyn Fn(Span) -> Place<'a>) 
 
     LspDiagnostic {
         range:               range_for(&primary.span, primary.source),
-        severity:            Some(DiagnosticSeverity::ERROR),
+        severity:            Some(match d.severity {
+            Severity::Error   => DiagnosticSeverity::ERROR,
+            Severity::Warning => DiagnosticSeverity::WARNING,
+        }),
         code:                Some(NumberOrString::String(d.code.to_string())),
         source:              Some("ubel".to_string()),
         message,
@@ -150,6 +153,7 @@ mod tests {
             primary_label: None,
             secondary:     vec![(Span { start: 100, end: 102, line: 2, column: 1 }, "here".into())],
             suggestion:    None,
+            severity:      Severity::Error,
         };
         let other = Url::parse("file:///other.ubl").unwrap();
         let locate = |span: Span| {

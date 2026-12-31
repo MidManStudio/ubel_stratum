@@ -82,7 +82,7 @@ AttributeArg  ::= Ident
                 | Ident "(" AttributeArgList? ")"
 
 (* ── Conditional compilation ── *)
-(* Syntax only: no predicate is evaluated yet, so nothing is removed.   *)
+(* Evaluated after parsing via `ast::cfg_filter` before module linking.  *)
 (* See CFG_DESIGN.md.                                                    *)
 CfgAttribute     ::= "@" "cfg" "(" CfgPredicate ","? ")"
 CfgAttrAttribute ::= "@" "cfg_attr" "(" CfgPredicate "," AddedAttrList? ")"
@@ -98,7 +98,7 @@ CfgPredicate     ::= "true"
                    | ("any" | "all") "(" (CfgPredicate ("," CfgPredicate)* ","?)? ")"
                    | CfgPath (CfgOperator (StringLit | IntLit))?
 CfgPath          ::= Ident ("." Ident)*
-CfgOperator      ::= "=" | "<" | "<=" | ">" | ">="
+CfgOperator      ::= "=" | "==" | "!=" | "<" | "<=" | ">" | ">="
 
 (* The only attributes accepted on an import, a struct field or          *)
 (* property, an enum variant or a field of one, and at the head of a     *)

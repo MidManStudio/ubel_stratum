@@ -372,6 +372,24 @@ written directly in that same declaration's own signature or fields
 declared bound — that's the actual outlives/subset fixed point, still
 the borrow checker's job, and still unbuilt.
 
+### CFG-0xx - `errors/cfg/mod.rs`
+
+| Code | Variant | Severity |
+|---|---|---|
+| CFG-001 | InvalidPredicate | Error |
+| CFG-002 | UnknownBuiltinPredicate | Error |
+| CFG-003 | UndeclaredCustomCfg | Error |
+| CFG-004 | InvalidCheckCfgSpec | Error |
+| CFG-005 | UnsupportedTarget | Error |
+| CFG-006 | EntryDisabled | Error |
+| CFG-007 | CfgAttrRecursion | Error |
+| CFG-008 | TargetTripleBrittle | Warning |
+
+Fires from `ast/cfg_filter.rs` and CLI cfg flag validation. Enforces
+`--check-cfg` declarations for custom keys and features, host-only target
+validation until LLVM cross-compilation lands, package-line `@cfg` gating,
+`@cfg_attr` recursion bounds, and the `target.triple` brittleness warning.
+
 ### TEST-0xx — `errors/test/mod.rs`
 
 | Code | Variant |

@@ -59,7 +59,18 @@ fn main() {
                 continue;
             }
         };
-        ubel_stratum::ast::cfg_filter::filter_program_build_test(&arena, &mut program, false);
+        let cfg_ctx = ubel_stratum::ast::cfg_filter::CfgContext::host_default(false);
+        let cfg_out = ubel_stratum::ast::cfg_filter::filter_program_with_cfg(&arena, &mut program, &cfg_ctx, true);
+        for w in &cfg_out.warnings {
+            println!("                    cfg-warn: {:?}", w);
+        }
+        if !cfg_out.errors.is_empty() {
+            println!("[CFG-FAIL]        {name}:");
+            for e in &cfg_out.errors {
+                println!("                    cfg:  {:?}", e);
+            }
+            continue;
+        }
         counts[1] += 1;
 
         // ── Stage 3: sema ─────────────────────────────────────────────
@@ -87,6 +98,9 @@ fn main() {
                 }
                 for e in errs.take_test_errors() {
                     println!("                    test:  {:?}", e);
+                }
+                for e in errs.take_cfg_errors() {
+                    println!("                    cfg:   {:?}", e);
                 }
                 continue;
             }

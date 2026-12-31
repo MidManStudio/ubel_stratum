@@ -16,7 +16,7 @@ use std::collections::{HashMap, VecDeque};
 use ubel_stratum::{
     ast::{
         arena::AstArena,
-        cfg_filter::filter_program_build_test,
+        cfg_filter::{filter_program_with_cfg, CfgContext},
         root::{ImportKind, Item, Program},
     },
     builtins::std_modules::STD_ROOT,
@@ -33,6 +33,8 @@ pub struct ProjectReport {
     /// The first stage that reported errors, or `Clean`.
     pub stage: Stage,
     pub diagnostics: Vec<Diagnostic>,
+    /// Non-fatal warnings collected across loaded modules (such as `CFG-008`).
+    pub warnings: Vec<Diagnostic>,
     /// Every file that was read.
     pub map: SourceMap,
     /// Whether the program was linked from modules.
@@ -59,12 +61,21 @@ impl ProjectReport {
     /// Every diagnostic as text. With one file this is what `render_all`
     /// prints; with several, each location also names its file.
     pub fn render(&self) -> String {
+        self.render_list(&self.diagnostics)
+    }
+
+    /// Every non-fatal warning as text.
+    pub fn render_warnings(&self) -> String {
+        self.render_list(&self.warnings)
+    }
+
+    fn render_list(&self, list: &[Diagnostic]) -> String {
         let entry = self.map.files().first().map_or("", |f| f.source.as_str());
         let locate = |span: Span| match self.map.file_of(span) {
             Some(file) => (self.several_files().then(|| file.path.as_str()), file.source.as_str()),
             None => (None, entry),
         };
-        self.diagnostics.iter().map(|d| render_located(d, &locate)).collect::<Vec<_>>().join("\n")
+        list.iter().map(|d| render_located(d, &locate)).collect::<Vec<_>>().join("\n")
     }
 }
 
@@ -92,9 +103,18 @@ pub fn check_project_with_cfg(
     sources: &(dyn SourceProvider + Sync),
     build_test: bool,
 ) -> ProjectReport {
+    check_project_with_ctx(entry, sources, &CfgContext::host_default(build_test))
+}
+
+/// Like [`check_project`], evaluating `@cfg` and `@cfg_attr` with `ctx`.
+pub fn check_project_with_ctx(
+    entry: &str,
+    sources: &(dyn SourceProvider + Sync),
+    ctx: &CfgContext,
+) -> ProjectReport {
     ubel_stratum::stack::with_big_stack(|| {
         let arena = AstArena::new();
-        compile_project_with_cfg(&arena, entry, sources, build_test).report
+        compile_project_with_ctx(&arena, entry, sources, ctx).report
     })
 }
 
@@ -114,7 +134,8 @@ pub fn outline_project(entry: &str, sources: &(dyn SourceProvider + Sync)) -> Pr
     ubel_stratum::stack::with_big_stack(|| {
         let arena = AstArena::new();
         // As `ubel check` reads it: `@cfg(build.test)` items are left out.
-        let mut loader = Loader::new(&arena, sources, false);
+        let ctx = CfgContext::host_default(false);
+        let mut loader = Loader::new(&arena, sources, &ctx);
         if loader.read(&module_name(entry), entry).is_none() {
             return ProgramOutline { files: Vec::new(), entry_has_main: false };
         }
@@ -155,7 +176,17 @@ pub fn compile_project_with_cfg<'ast>(
     sources: &dyn SourceProvider,
     build_test: bool,
 ) -> Project<'ast> {
-    let mut loader = Loader::new(arena, sources, build_test);
+    compile_project_with_ctx(arena, entry, sources, &CfgContext::host_default(build_test))
+}
+
+/// Like [`compile_project`], evaluating `@cfg` and `@cfg_attr` with `ctx`.
+pub fn compile_project_with_ctx<'ast>(
+    arena: &'ast AstArena,
+    entry: &str,
+    sources: &dyn SourceProvider,
+    ctx: &CfgContext,
+) -> Project<'ast> {
+    let mut loader = Loader::new(arena, sources, ctx);
     if loader.read(&module_name(entry), entry).is_none() {
         let diagnostic = NameError::UnresolvedImport { path: entry.to_string(), span: Span::new(0, 0, 1, 1) }.to_diagnostic();
         return loader.failed(Stage::Parse, vec![diagnostic], false);
@@ -233,7 +264,7 @@ pub fn compile_project_with_cfg<'ast>(
         }
     }
     Project {
-        report: ProjectReport { stage: Stage::Clean, diagnostics: Vec::new(), map: loader.map, linked },
+        report: ProjectReport { stage: Stage::Clean, diagnostics: Vec::new(), warnings: loader.warnings, map: loader.map, linked },
         checked: Some(Checked { program, sema }),
     }
 }
@@ -247,27 +278,31 @@ struct Loaded<'ast> {
     stage: Stage,
     /// Summoned, directly or not, so part of the program.
     included: bool,
+    /// Excluded from the module graph by a false package-line `@cfg`.
+    dropped: bool,
 }
 
-struct Loader<'ast, 's> {
+struct Loader<'ast, 's, 'c> {
     arena: &'ast AstArena,
     sources: &'s dyn SourceProvider,
     map: SourceMap,
     modules: Vec<Loaded<'ast>>,
     by_name: HashMap<String, usize>,
-    build_test: bool,
+    cfg: &'c CfgContext,
+    warnings: Vec<Diagnostic>,
 }
 
-impl<'ast, 's> Loader<'ast, 's> {
-    fn new(arena: &'ast AstArena, sources: &'s dyn SourceProvider, build_test: bool) -> Self {
+impl<'ast, 's, 'c> Loader<'ast, 's, 'c> {
+    fn new(arena: &'ast AstArena, sources: &'s dyn SourceProvider, cfg: &'c CfgContext) -> Self {
         let (map, modules, by_name) = (SourceMap::default(), Vec::new(), HashMap::new());
-        Loader { arena, sources, map, modules, by_name, build_test }
+        Loader { arena, sources, map, modules, by_name, cfg, warnings: Vec::new() }
     }
 
-    /// Read and parse `path` as module `name`; `None` when there is no file.
+    /// Read and parse `path` as module `name`; `None` when there is no file or
+    /// when a non-entry module was dropped by its package-line `@cfg`.
     fn read(&mut self, name: &str, path: &str) -> Option<usize> {
         if let Some(&at) = self.by_name.get(name) {
-            return Some(at);
+            return (!self.modules[at].dropped).then_some(at);
         }
         let source = self.sources.read(path)?;
         let file = self.map.add(name.to_string(), path.to_string(), source.clone());
@@ -279,14 +314,28 @@ impl<'ast, 's> Loader<'ast, 's> {
             diagnostics: Vec::new(),
             stage: Stage::Clean,
             included: self.modules.is_empty(),
+            dropped: false,
         };
+        let is_entry = self.modules.is_empty();
         match ubel_stratum::lexer::tokenize(&source) {
             Ok(mut tokens) => {
                 source::shift(&mut tokens, base);
                 match crate::Parser::new(self.arena, &tokens, source).parse_program() {
                     Ok(mut program) => {
-                        filter_program_build_test(self.arena, &mut program, self.build_test);
-                        module.program = Some(program);
+                        let out = filter_program_with_cfg(self.arena, &mut program, self.cfg, is_entry);
+                        let mut warns: Vec<Diagnostic> = out.warnings.iter().map(|w| w.to_diagnostic()).collect();
+                        relocate(&mut warns, base);
+                        self.warnings.extend(warns);
+                        if !out.errors.is_empty() {
+                            module.stage = Stage::Parse;
+                            module.diagnostics = out.errors.iter().map(|e| e.to_diagnostic()).collect();
+                            relocate(&mut module.diagnostics, base);
+                        } else if !out.kept_module {
+                            module.dropped = true;
+                            module.included = false;
+                        } else {
+                            module.program = Some(program);
+                        }
                     }
                     Err(mut errors) => {
                         module.stage = Stage::Parse;
@@ -302,10 +351,11 @@ impl<'ast, 's> Loader<'ast, 's> {
                 relocate(&mut module.diagnostics, base);
             }
         }
+        let dropped = module.dropped;
         let at = self.modules.len();
         self.modules.push(module);
         self.by_name.insert(name.to_string(), at);
-        Some(at)
+        (!dropped).then_some(at)
     }
 
     fn module(&mut self, path: &[&str]) -> Option<usize> {
@@ -360,7 +410,7 @@ impl<'ast, 's> Loader<'ast, 's> {
                 }
             }
         }
-        Project { report: ProjectReport { stage, diagnostics, map: self.map, linked }, checked: None }
+        Project { report: ProjectReport { stage, diagnostics, warnings: self.warnings, map: self.map, linked }, checked: None }
     }
 }
 

@@ -9,7 +9,7 @@ use std::path::PathBuf;
 
 use clap::Args;
 
-use crate::commands::{check, handle_error, GlobalOpts, EXIT_DIAGNOSTICS, EXIT_OK, EXIT_USAGE};
+use crate::commands::{cfg_args::CfgArgs, check, handle_error, GlobalOpts, EXIT_DIAGNOSTICS, EXIT_OK, EXIT_USAGE};
 use crate::output::printer;
 use crate::services::pipeline::{self, RunOutcome};
 
@@ -29,6 +29,9 @@ pub struct RunArgs {
     /// Stop execution after N interpreter steps (must be >= 1)
     #[arg(long, value_name = "N")]
     pub max_steps: Option<u64>,
+
+    #[command(flatten)]
+    pub cfg: CfgArgs,
 }
 
 /// The worker count a run uses: the flag if there is one, else the value of `UBEL_WORKERS`, else
@@ -69,7 +72,14 @@ pub fn run(args: RunArgs, global: &GlobalOpts) -> i32 {
             return EXIT_USAGE;
         }
     };
-    match pipeline::run_file_with_opts(&args.file, workers, args.max_steps) {
+    let ctx = match args.cfg.build_context(false) {
+        Ok(ctx) => ctx,
+        Err(err) => {
+            printer::error(&format!("{err}"));
+            return EXIT_USAGE;
+        }
+    };
+    match pipeline::run_file_with_ctx(&args.file, workers, args.max_steps, &ctx) {
         Ok(RunOutcome::Finished)          => EXIT_OK,
         Ok(RunOutcome::Diagnostics(out))  => check::report(&file, &out, global),
         Ok(RunOutcome::RuntimeError(msg)) => {

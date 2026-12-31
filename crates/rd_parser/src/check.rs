@@ -44,6 +44,8 @@ pub struct CheckReport {
     pub stage:       Stage,
     /// Every diagnostic from that stage, in phase order.
     pub diagnostics: Vec<Diagnostic>,
+    /// Non-fatal warnings (such as `CFG-008`).
+    pub warnings:    Vec<Diagnostic>,
 }
 
 impl CheckReport {
@@ -70,16 +72,29 @@ fn check_source_here(source: &str) -> CheckReport {
         Ok(p)        => p,
         Err(mut errs) => return failed(Stage::Parse, &mut errs),
     };
-    ubel_stratum::ast::cfg_filter::filter_program_build_test(&arena, &mut program, false);
+    let cfg_ctx = ubel_stratum::ast::cfg_filter::CfgContext::host_default(false);
+    let cfg_out = ubel_stratum::ast::cfg_filter::filter_program_with_cfg(&arena, &mut program, &cfg_ctx, true);
+    let warnings: Vec<Diagnostic> = cfg_out.warnings.iter().map(|w| w.to_diagnostic()).collect();
+    if !cfg_out.errors.is_empty() {
+        return CheckReport {
+            stage: Stage::Parse,
+            diagnostics: cfg_out.errors.iter().map(|e| e.to_diagnostic()).collect(),
+            warnings,
+        };
+    }
 
     match ubel_stratum::sema::analyse(&program, &arena, source.to_string()) {
-        Ok(_)        => CheckReport { stage: Stage::Clean, diagnostics: Vec::new() },
-        Err(mut errs) => failed(Stage::Sema, &mut errs),
+        Ok(_)        => CheckReport { stage: Stage::Clean, diagnostics: Vec::new(), warnings },
+        Err(mut errs) => failed_with_warnings(Stage::Sema, &mut errs, warnings),
     }
 }
 
 fn failed(stage: Stage, errs: &mut ErrorManager) -> CheckReport {
-    CheckReport { stage, diagnostics: drain(errs) }
+    failed_with_warnings(stage, errs, Vec::new())
+}
+
+fn failed_with_warnings(stage: Stage, errs: &mut ErrorManager, warnings: Vec<Diagnostic>) -> CheckReport {
+    CheckReport { stage, diagnostics: drain(errs), warnings }
 }
 
 fn push_all<E: Diagnosable>(out: &mut Vec<Diagnostic>, errs: Vec<E>) {
@@ -98,6 +113,7 @@ pub(crate) fn drain(errs: &mut ErrorManager) -> Vec<Diagnostic> {
     push_all(&mut out, errs.take_borrow_errors());
     push_all(&mut out, errs.take_move_errors());
     push_all(&mut out, errs.take_test_errors());
+    push_all(&mut out, errs.take_cfg_errors());
     out
 }
 

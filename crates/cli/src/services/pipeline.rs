@@ -10,9 +10,12 @@
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-use ubel_stratum::{ast::arena::AstArena, interpreter::Interpreter};
+use ubel_stratum::{
+    ast::{arena::AstArena, cfg_filter::CfgContext},
+    interpreter::Interpreter,
+};
 use ubel_stratum_rd::modules::{
-    check_project_with_cfg, compile_project_with_cfg, Checked, DiskSources, SourceProvider,
+    check_project_with_ctx, compile_project_with_ctx, Checked, DiskSources, SourceProvider,
 };
 use ubel_stratum_rd::ProjectReport;
 
@@ -67,10 +70,14 @@ pub fn check_file(path: &Path) -> Result<CheckOutcome, CliError> {
 }
 
 pub fn check_file_with_cfg(path: &Path, build_test: bool) -> Result<CheckOutcome, CliError> {
+    check_file_with_ctx(path, &CfgContext::host_default(build_test))
+}
+
+pub fn check_file_with_ctx(path: &Path, ctx: &CfgContext) -> Result<CheckOutcome, CliError> {
     let source  = file_io::read_source(path)?;
     let started = Instant::now();
     let sources = EntrySources::new(path, source);
-    let report  = check_project_with_cfg(&sources.name, &sources, build_test);
+    let report  = check_project_with_ctx(&sources.name, &sources, ctx);
     Ok(CheckOutcome { source: sources.source, report, elapsed: started.elapsed() })
 }
 
@@ -80,10 +87,19 @@ pub fn compile_file_with_cfg<'ast>(
     path:       &Path,
     build_test: bool,
 ) -> Result<(CheckOutcome, Option<Checked<'ast>>), CliError> {
+    compile_file_with_ctx(arena, path, &CfgContext::host_default(build_test))
+}
+
+/// Lex, parse, link, and check `path` once with `ctx`, keeping the checked AST in `arena`.
+pub fn compile_file_with_ctx<'ast>(
+    arena: &'ast AstArena,
+    path:  &Path,
+    ctx:   &CfgContext,
+) -> Result<(CheckOutcome, Option<Checked<'ast>>), CliError> {
     let source = file_io::read_source(path)?;
     let started = Instant::now();
     let sources = EntrySources::new(path, source);
-    let project = compile_project_with_cfg(arena, &sources.name, &sources, build_test);
+    let project = compile_project_with_ctx(arena, &sources.name, &sources, ctx);
     let outcome = CheckOutcome {
         source:  sources.source,
         report:  project.report,
@@ -108,10 +124,23 @@ pub fn run_file_with_opts(
     workers:   Option<usize>,
     max_steps: Option<u64>,
 ) -> Result<RunOutcome, CliError> {
+    run_file_with_ctx(path, workers, max_steps, &CfgContext::host_default(false))
+}
+
+/// Single-pass check and execute with explicit `CfgContext`.
+pub fn run_file_with_ctx(
+    path:      &Path,
+    workers:   Option<usize>,
+    max_steps: Option<u64>,
+    ctx:       &CfgContext,
+) -> Result<RunOutcome, CliError> {
     let arena = AstArena::new();
-    let (outcome, checked) = compile_file_with_cfg(&arena, path, false)?;
+    let (outcome, checked) = compile_file_with_ctx(&arena, path, ctx)?;
     if !outcome.report.is_clean() {
         return Ok(RunOutcome::Diagnostics(outcome));
+    }
+    if !outcome.report.warnings.is_empty() {
+        eprint!("{}", outcome.report.render_warnings());
     }
 
     let checked = checked
@@ -132,7 +161,18 @@ pub fn run_file_with_opts(
 }
 
 pub fn to_json(report: &ProjectReport) -> Vec<DiagnosticJson> {
-    report.diagnostics.iter().map(|d| DiagnosticJson {
+    diags_to_json(report, &report.diagnostics)
+}
+
+pub fn warnings_to_json(report: &ProjectReport) -> Vec<DiagnosticJson> {
+    diags_to_json(report, &report.warnings)
+}
+
+fn diags_to_json(
+    report: &ProjectReport,
+    list: &[ubel_stratum::error_management::Diagnostic],
+) -> Vec<DiagnosticJson> {
+    list.iter().map(|d| DiagnosticJson {
         file:       report.file_of(d).map(str::to_string),
         code:       d.code,
         message:    d.message.clone(),

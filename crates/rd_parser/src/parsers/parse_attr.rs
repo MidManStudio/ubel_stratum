@@ -355,31 +355,12 @@ impl<'ast, 'tok> Parser<'ast, 'tok> {
         }
 
         let op = match self.cursor.peek() {
-            TokenType::Equal => AttrOp::Eq,
+            TokenType::Equal | TokenType::EqualEqual => AttrOp::Eq,
+            TokenType::BangEqual => AttrOp::Ne,
             TokenType::Less => AttrOp::Lt,
             TokenType::LessEqual => AttrOp::Le,
             TokenType::Greater => AttrOp::Gt,
             TokenType::GreaterEqual => AttrOp::Ge,
-            TokenType::EqualEqual => {
-                let at = self.span();
-                self.emit(crate::error::illegal_here(
-                    "==",
-                    "`@cfg` compares with a single `=`",
-                    at,
-                    Some("replace `==` with `=`"),
-                ));
-                return None;
-            }
-            TokenType::BangEqual => {
-                let at = self.span();
-                self.emit(crate::error::illegal_here(
-                    "!=",
-                    "`@cfg` has no `!=` operator",
-                    at,
-                    Some(&format!("write `not({} = ..)`", name)),
-                ));
-                return None;
-            }
             // A bare key: `@cfg(editor.enabled)`
             _ => return Some(AttrArg::Ident(name)),
         };

@@ -91,9 +91,21 @@ pub fn run_test_file_with(
     workers:   Option<usize>,
     max_steps: Option<u64>,
 ) -> Result<TestFileOutcome, CliError> {
+    let ctx = ubel_stratum::ast::cfg_filter::CfgContext::host_default(true);
+    run_test_file_with_ctx(path, filter, list_only, workers, max_steps, &ctx)
+}
+
+pub fn run_test_file_with_ctx(
+    path:      &Path,
+    filter:    &TestFilter,
+    list_only: bool,
+    workers:   Option<usize>,
+    max_steps: Option<u64>,
+    ctx:       &ubel_stratum::ast::cfg_filter::CfgContext,
+) -> Result<TestFileOutcome, CliError> {
     let file_display = path.display().to_string();
     let arena = AstArena::new();
-    let (outcome, checked) = pipeline::compile_file_with_cfg(&arena, path, true)?;
+    let (outcome, checked) = pipeline::compile_file_with_ctx(&arena, path, ctx)?;
     if !outcome.report.is_clean() {
         return Ok(TestFileOutcome::Diagnostics(outcome));
     }
@@ -103,6 +115,9 @@ pub fn run_test_file_with(
     let (program, sema_ctx) = (checked.program, checked.sema);
 
     let mut warnings = Vec::new();
+    for w in &outcome.report.warnings {
+        warnings.push(format!("warning[{}]: {}", w.code, w.message));
+    }
     if program.items.iter().any(|item| matches!(item, Item::Function(f) if f.name == "main")) {
         warnings.push(format!(
             "warning: `{file_display}` defines `main`, which `ubel test` ignores"
