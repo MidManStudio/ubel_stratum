@@ -303,6 +303,8 @@ impl Val {
 #[derive(Clone)]
 struct Sig {
     params: Vec<Ty>,
+    /// For each parameter, whether it is declared `&T`: a borrow, which owns and drops nothing.
+    borrows: Vec<bool>,
     ret: Ty,
     tier: TierAnnotation,
     /// The C symbol of an `extern fn` (docs/FFI_DESIGN.md, D14): the function is declared, not defined, and is
@@ -335,12 +337,31 @@ struct Local {
     lambda: bool,
 }
 
-/// A `Unique` held by a local variable or parameter of the function being emitted (D32, S3b2): its slot, and the
-/// slot of its one-byte drop flag (1 while the variable still owns the block).
+/// A local variable or parameter that owns blocks: a `Unique` (D32, S3b2), or a struct with `Unique` fields (S4b).
+/// `slot` holds the block pointer of the first, and the pointer to the local's own struct object of the second.
 #[derive(Clone)]
 struct Owner {
     slot: String,
-    flag: String,
+    ty: Ty,
+    tree: OwnTree,
+}
+
+/// The one-byte drop flags of an owned value, one for each `Unique` in it, shaped like the value. A flag is 1 while
+/// its `Unique` still holds its block; moving `h.data` out clears the flags at and under `h.data` only.
+#[derive(Clone, Default)]
+struct OwnTree {
+    /// `Some` when the value is a `Unique`.
+    flag: Option<String>,
+    /// The owning fields of the struct: this value, or the struct in the block of this `Unique`.
+    parts: Vec<(usize, OwnTree)>,
+}
+
+/// A place under an owning local: where its value is stored (a struct's object, or the slot holding a `Unique`'s
+/// block pointer), its type and its flags.
+struct Owned {
+    addr: String,
+    ty: Ty,
+    tree: OwnTree,
 }
 
 /// A value a closure copies from the frame it is written in when it is created.
@@ -471,7 +492,6 @@ struct Emitter<'a> {
     /// The `Unique`s held by the variables in scope, innermost last (see `Owner`); dropped at every exit.
     owners: Vec<Owner>,
     /// The drop flag of each owner slot.
-    owner_flags: HashMap<String, String>,
     /// How many `if`, `match` and `unsafe` expressions that give a value are being emitted around this point.
     value_branch: usize,
     /// For each scope opened with `push_scope`, how many owners were live when it opened.
@@ -658,7 +678,6 @@ impl<'a> Emitter<'a> {
             unique_tys: RefCell::new(Vec::new()),
             uses_unique: false,
             owners: Vec::new(),
-            owner_flags: HashMap::new(),
             value_branch: 0,
             scope_bases: Vec::new(),
             uses_list: false,
@@ -1243,6 +1262,7 @@ impl<'a> Emitter<'a> {
             TypeKind::Str => Ok(Ty::Str),
             TypeKind::List(Some(inner)) => {
                 let elem = self.ty_of_type(inner)?;
+                self.not_owning(elem, inner.span)?;
                 if !Self::list_elem_ok(elem) {
                     return unsupported(inner.span, "a list of this element type (numbers, bool, strings, structs, enums and lists so far)");
                 }
@@ -1257,6 +1277,7 @@ impl<'a> Emitter<'a> {
                     return unsupported(t.span, "an optional handle (`T?` on an extern type waits for the NULL niche of D22; a plain handle is never NULL)");
                 }
                 let it = self.ty_of_type(inner)?;
+                self.not_owning(it, inner.span)?;
                 if !Self::opt_inner_ok(it) {
                     return unsupported(t.span, "an optional of this type (numbers, bool, strings, structs, enums and lists so far)");
                 }
@@ -1275,12 +1296,14 @@ impl<'a> Emitter<'a> {
                     if matches!(ty, Ty::Unique(_)) {
                         return unsupported(p.span, "a `Unique` in a function type");
                     }
+                    self.not_owning(ty, p.span)?;
                     params.push(ty);
                 }
                 let ret = match ft.return_type {
                     None => Ty::Void,
                     Some(r) => self.ty_of_type(r)?,
                 };
+                self.not_owning(ret, t.span)?;
                 if matches!(ret, Ty::Unique(_)) {
                     return unsupported(t.span, "a `Unique` in a function type");
                 }
@@ -1401,9 +1424,6 @@ impl<'a> Emitter<'a> {
                         if matches!(ty, Ty::Opt(_)) {
                             return unsupported(f.span, "an optional struct field (`T?`; optionals live in locals, parameters and results so far)");
                         }
-                        if matches!(ty, Ty::Unique(_)) {
-                            return unsupported(f.span, "a `Unique` struct field (the struct would need to free it)");
-                        }
                         fields.push(FieldInfo { name: f.name.to_string(), ty });
                     }
                     StructMember::Method(m) => return unsupported(m.span, "struct methods"),
@@ -1453,7 +1473,47 @@ impl<'a> Emitter<'a> {
             self.enums[eid].variants = variants;
             self.enums[eid].slots = slots;
         }
+        self.check_owning_types(&decls, &edecls)
+    }
+
+    /// S4b: what a `Unique` field may hold, and where a struct with one may not be, checked once every struct has
+    /// its fields (a struct may name another that is declared later).
+    fn check_owning_types(&self, decls: &[&StructDecl], edecls: &[&EnumDecl]) -> R<()> {
+        for (sid, s) in decls.iter().enumerate() {
+            let fields = s.members.iter().filter_map(|m| match m {
+                StructMember::Field(f) => Some(f),
+                _ => None,
+            });
+            for (f, info) in fields.zip(&self.structs[sid].fields) {
+                match info.ty {
+                    Ty::Unique(i) => self.unique_pointee_ok(self.unique_owned(i), f.span)?,
+                    ty => self.not_owning(ty, f.span)?,
+                }
+            }
+        }
+        for (eid, en) in edecls.iter().enumerate() {
+            for variant in &self.enums[eid].variants {
+                for &ty in &variant.fields {
+                    self.not_owning(ty, en.span)?;
+                }
+            }
+        }
         Ok(())
+    }
+
+    /// A struct with a `Unique` is a value one local owns: it cannot yet sit inside anything that would have to
+    /// drop it.
+    fn not_owning(&self, ty: Ty, span: Span) -> R<()> {
+        let inner = match ty {
+            Ty::Struct(sid) if self.owns(ty) => {
+                let name = &self.structs[sid].name;
+                return unsupported(span, format!("`{name}`, a struct with a `Unique`, inside a struct, an enum, a list, an optional or a function type"));
+            }
+            Ty::List(i) => self.list_tys.borrow()[i],
+            Ty::Opt(i) => self.opt_inner(i),
+            _ => return Ok(()),
+        };
+        self.not_owning(inner, span)
     }
 
     fn field_index(&self, sid: usize, name: &str, span: Span) -> R<(usize, Ty)> {
@@ -1582,9 +1642,13 @@ impl<'a> Emitter<'a> {
             return unsupported(f.span, "generic functions");
         }
         let mut params = Vec::new();
+        let mut borrows = Vec::new();
         for p in f.params {
             match p.kind {
-                ParamKind::Named { ty: Some(t), default: None, .. } => params.push(self.ty_of_type(t)?),
+                ParamKind::Named { ty: Some(t), default: None, .. } => {
+                    params.push(self.ty_of_type(t)?);
+                    borrows.push(matches!(t.kind, TypeKind::Reference { .. }));
+                }
                 ParamKind::Named { .. } => {
                     return unsupported(p.span, "untyped parameters and default values");
                 }
@@ -1600,7 +1664,7 @@ impl<'a> Emitter<'a> {
                 self.ty_of_type(rt.ty)?
             }
         };
-        Ok(Sig { params, ret, tier: f.tier, ext: None, handle_ret: None })
+        Ok(Sig { params, borrows, ret, tier: f.tier, ext: None, handle_ret: None })
     }
 
     /// The type of an integer literal with `suffix`. `usize` and `isize` follow the target's pointer width (docs/FFI_DESIGN.md,
@@ -1666,7 +1730,8 @@ impl<'a> Emitter<'a> {
             TypeKind::Named { path: [name], .. } if self.handles.contains(*name) => Some(name.to_string()),
             _ => None,
         });
-        Ok(Sig { params, ret, tier: f.tier, ext: Some(symbol), handle_ret })
+        let borrows = vec![false; params.len()];
+        Ok(Sig { params, borrows, ret, tier: f.tier, ext: Some(symbol), handle_ret })
     }
 
     /// The C symbol of an extern fn: its own name, or the string of `@link_name`. The names the native runtime and
@@ -1749,7 +1814,6 @@ impl<'a> Emitter<'a> {
         self.loops.clear();
         self.arenas.clear();
         self.owners.clear();
-        self.owner_flags.clear();
         self.value_branch = 0;
         self.scope_bases.clear();
         self.ret = sig.ret;
@@ -1776,8 +1840,8 @@ impl<'a> Emitter<'a> {
                     self.mark_mutable(name);
                 }
                 self.inst(&format!("store {} {}, ptr {}", ty.ir(), reg, slot));
-                if let Ty::Unique(_) = ty {
-                    self.own(&slot, p.span)?;
+                if !sig.borrows[i] && self.owns(ty) {
+                    self.own(&slot, ty, p.span)?;
                 }
             }
         }
@@ -1986,6 +2050,8 @@ impl<'a> Emitter<'a> {
                 } else {
                     v
                 };
+                self.not_a_kept_borrow(value, v.ty)?;
+                let owner = self.owns(v.ty);
                 let slot = self.declare(name, v.ty);
                 if mutable {
                     self.mark_mutable(name);
@@ -1993,8 +2059,8 @@ impl<'a> Emitter<'a> {
                     self.mark_lambda(name);
                 }
                 self.inst(&format!("store {} {}, ptr {}", v.ty.ir(), v.v, slot));
-                if let Ty::Unique(_) = v.ty {
-                    self.own(&slot, s.span)?;
+                if owner {
+                    self.own(&slot, v.ty, s.span)?;
                 }
                 Ok(())
             }
@@ -2004,9 +2070,9 @@ impl<'a> Emitter<'a> {
                     return Ok(());
                 }
                 let v = self.expr(e)?;
-                // A `Unique` nobody binds is freed here.
-                if let Ty::Unique(_) = v.ty {
-                    self.inst(&format!("call void @ubel_unique_free(ptr {})", v.v));
+                // What owns blocks and nobody binds is dropped here.
+                if self.owns(v.ty) && !self.is_borrow(e) {
+                    self.drop_temporary(v, e.span)?;
                 }
                 Ok(())
             }
@@ -2415,9 +2481,15 @@ impl<'a> Emitter<'a> {
                 };
                 let t = self.fresh();
                 self.inst(&format!("{t} = load {}, ptr {}", local.ty.ir(), local.slot));
-                // Naming a `Unique` anywhere else than as the receiver of a field, `*p` or a method moves it.
-                if let Ty::Unique(_) = local.ty {
-                    self.unique_moved(&local, e.span)?;
+                // Naming an owner anywhere else than as a receiver, under `&`, `*p` or a method moves it.
+                if let Some(owner) = self.owner_of(&local.slot) {
+                    self.move_out(&owner.tree, e.span)?;
+                    // The value leaves the name's object here: a later argument may give the name a new one.
+                    return Ok(self.moved_object(Val { v: t, ty: local.ty }));
+                } else if let Ty::Unique(_) = local.ty {
+                    if !self.is_borrow(e) {
+                        self.unique_flag(&local, e.span)?;
+                    }
                 }
                 Ok(Val { v: t, ty: local.ty })
             }
@@ -2490,13 +2562,15 @@ impl<'a> Emitter<'a> {
                 if let ExprKind::Deref(inner) = target.kind {
                     return self.unique_assign(op, inner, value, e.span);
                 }
-                if let ExprKind::Ident(name) = target.kind {
-                    if let Some(local) = self.lookup(name) {
-                        if let Ty::Unique(_) = local.ty {
-                            return self.unique_reassign(&local, op, value, e.span);
-                        }
-                    }
+                if matches!(self.owned_ty(target), Some(_)) {
+                    return self.owned_assign(op, target, value, e.span);
                 }
+                // As in Rust and the interpreter, the value is evaluated before the place it goes to. That needs the
+                // place's type without emitting it; where it cannot be told, the place is evaluated first.
+                let early = match self.static_ty(target) {
+                    Some(want) if !matches!(target.kind, ExprKind::Ident(_)) => Some(self.expr_as(value, want)?),
+                    _ => None,
+                };
                 let (addr, pty) = match target.kind {
                     ExprKind::Ident(name) => {
                         let local = self
@@ -2508,14 +2582,10 @@ impl<'a> Emitter<'a> {
                     ExprKind::Index { target: obj, index } => self.list_elem_addr(obj, index, target.span)?,
                     _ => return unsupported(target.span, "assignment to anything but a local variable, a struct field or a list element"),
                 };
-                let rhs = self.expr_as(value, pty)?;
-                // The address of a field of a `Unique` was taken before the right side ran, which may have moved it.
-                if let ExprKind::Field { target: obj, .. } = target.kind {
-                    if let Some((local, _)) = self.unique_local(obj) {
-                        let flag = self.unique_flag(&local, target.span)?;
-                        self.check_still_owned(&flag);
-                    }
-                }
+                let rhs = match early {
+                    Some(v) => v,
+                    None => self.expr_as(value, pty)?,
+                };
                 if self.cur_tier == TierAnnotation::Low && matches!(pty, Ty::Struct(_)) {
                     // D32.2 (S2d): a `@copy` struct can be assigned to a local variable, which owns its slot, so the
                     // assignment copies the bytes into it. Every other struct assignment is still refused.
@@ -2560,11 +2630,13 @@ impl<'a> Emitter<'a> {
             ExprKind::ShortDecl { name, value } => {
                 let v = self.expr(value)?;
                 self.need_value(&v, value.span)?;
+                self.not_a_kept_borrow(value, v.ty)?;
+                let owner = self.owns(v.ty);
                 let slot = self.declare(name, v.ty);
                 self.mark_mutable(name);
                 self.inst(&format!("store {} {}, ptr {}", v.ty.ir(), v.v, slot));
-                if let Ty::Unique(_) = v.ty {
-                    self.own(&slot, e.span)?;
+                if owner {
+                    self.own(&slot, v.ty, e.span)?;
                 }
                 Ok(Val::void())
             }
@@ -2579,7 +2651,7 @@ impl<'a> Emitter<'a> {
                 if mutable {
                     return unsupported(e.span, "`&mut` borrows");
                 }
-                let v = self.expr(place)?;
+                let v = self.borrowed_value(place)?;
                 match v.ty {
                     Ty::Struct(_) | Ty::Enum(_) => Ok(v),
                     _ => unsupported(e.span, "borrowing anything but a struct or an enum value (`&n` of an int)"),
@@ -2596,6 +2668,14 @@ impl<'a> Emitter<'a> {
                             return self.enum_ctor(e, eid, vi, &[]);
                         }
                     }
+                }
+                // `h.data` under an owner, used by value, moves out of it.
+                if matches!(self.owned_ty(e), Some(Ty::Unique(_))) && !self.is_borrow(e) {
+                    let place = self.owned_place(e)?;
+                    self.move_out(&place.tree, e.span)?;
+                    let t = self.fresh();
+                    self.inst(&format!("{t} = load ptr, ptr {}", place.addr));
+                    return Ok(Val { v: t, ty: place.ty });
                 }
                 let (addr, ty) = self.field_addr(target, field, e.span)?;
                 let t = self.fresh();
@@ -3814,21 +3894,29 @@ impl<'a> Emitter<'a> {
         self.unique_tys.borrow()[idx]
     }
 
-    /// What a `Unique` may hold so far: a number, a `bool`, or a struct whose fields are all of those (no GC
-    /// reference, which the collector would have to scan, and no `Unique`, which the block would have to free).
-    fn unique_pointee_fits(&self, owned: Ty) -> bool {
+    /// What a `Unique` may hold so far: a number, a `bool`, or a struct whose fields are numbers, `bool`s and more
+    /// of these `Unique`s (no GC reference, which the collector would have to scan). A struct that holds a `Unique`
+    /// of itself is not one: without an optional field it could never be built.
+    fn unique_pointee_fits(&self, owned: Ty, seen: &mut Vec<usize>) -> bool {
         let scalar = |t: Ty| matches!(t, Ty::I1 | Ty::I64 | Ty::Int(_) | Ty::F64 | Ty::F32);
-        match owned {
-            Ty::Struct(sid) => self.structs[sid].fields.iter().all(|f| scalar(f.ty)),
-            t => scalar(t),
+        let Ty::Struct(sid) = owned else { return scalar(owned) };
+        if seen.contains(&sid) {
+            return false;
         }
+        seen.push(sid);
+        let fits = self.structs[sid].fields.iter().all(|f| match f.ty {
+            Ty::Unique(i) => self.unique_pointee_fits(self.unique_owned(i), seen),
+            t => scalar(t),
+        });
+        seen.pop();
+        fits
     }
 
     fn unique_pointee_ok(&self, owned: Ty, span: Span) -> R<()> {
-        if self.unique_pointee_fits(owned) {
+        if self.unique_pointee_fits(owned, &mut Vec::new()) {
             Ok(())
         } else {
-            unsupported(span, "a `Unique` of this type (a number, `bool` or a struct of numbers and `bool` so far)")
+            unsupported(span, "a `Unique` of this type (a number, `bool`, or a struct of numbers, `bool`s and `Unique`s of those, not of itself)")
         }
     }
 
@@ -3843,28 +3931,32 @@ impl<'a> Emitter<'a> {
         Ok(())
     }
 
-    /// The variable in `slot` now owns the block stored in it: give it a drop flag and remember it.
-    fn own(&mut self, slot: &str, span: Span) -> R<()> {
+    /// The variable in `slot` now owns a value of type `ty`: give it drop flags and remember it.
+    fn own(&mut self, slot: &str, ty: Ty, span: Span) -> R<()> {
         self.unique_place(span, "a `Unique`")?;
         self.uses_unique = true;
-        self.tmp += 1;
-        let flag = format!("%own.{}", self.tmp);
-        // Unset until the store below. Every drop and use comes after that store, so this only guards a scoping slip.
-        let _ = writeln!(self.allocas, "  {flag} = alloca i1\n  store i1 false, ptr {flag}");
-        self.inst(&format!("store i1 true, ptr {flag}"));
-        self.owners.push(Owner { slot: slot.to_string(), flag: flag.clone() });
-        self.owner_flags.insert(slot.to_string(), flag);
+        let tree = self.new_tree(ty);
+        self.set_flags(&tree, true);
+        self.owners.push(Owner { slot: slot.to_string(), ty, tree });
         Ok(())
     }
 
-    /// Drops the owners declared since `depth`, newest first: the block is freed if the variable still owns it.
+    /// Drops the owners declared since `depth`, newest first: what each still owns is freed.
     fn drop_owners_from(&mut self, depth: usize) {
         if depth >= self.owners.len() {
             return;
         }
         let newer: Vec<Owner> = self.owners[depth..].to_vec();
         for o in newer.iter().rev() {
-            self.free_if_owned(&o.slot, &o.flag);
+            let addr = match o.ty {
+                Ty::Unique(_) => o.slot.clone(),
+                _ => {
+                    let obj = self.fresh();
+                    self.inst(&format!("{obj} = load ptr, ptr {}", o.slot));
+                    obj
+                }
+            };
+            self.drop_value(&addr, o.ty, &o.tree);
         }
     }
 
@@ -3879,9 +3971,10 @@ impl<'a> Emitter<'a> {
         self.inst(&format!("call void @ubel_unique_free(ptr {freed})"));
     }
 
+    /// A `Unique` local with no owner is one the emitter cannot drop: say why.
     fn unique_flag(&self, local: &Local, span: Span) -> R<String> {
-        match self.owner_flags.get(&local.slot) {
-            Some(flag) => Ok(flag.clone()),
+        match self.owner_of(&local.slot).and_then(|o| o.tree.flag) {
+            Some(flag) => Ok(flag),
             None => unsupported(span, "a `Unique` bound by a pattern or a loop (bind it with `let`)"),
         }
     }
@@ -3900,48 +3993,369 @@ impl<'a> Emitter<'a> {
         self.begin(&ok);
     }
 
-    /// A `Unique` named as a value: the variable gives the block away.
-    fn unique_moved(&mut self, local: &Local, span: Span) -> R<()> {
-        self.unique_place(span, "a `Unique`")?;
-        if self.value_branch > 0 {
-            return unsupported(span, "moving a `Unique` inside an `if`, `match` or `unsafe` that gives a value (use a statement `if`, or move it before)");
+    /// The object of a field access: the struct itself, or the one in a `Unique`'s block (its owner keeps it).
+    fn field_receiver(&mut self, obj: &Expr) -> R<Val> {
+        let v = self.value_in_place(obj)?;
+        self.not_a_temporary_owner(obj, v.ty)?;
+        match v.ty {
+            Ty::Unique(i) => {
+                let owned = self.unique_owned(i);
+                if !matches!(owned, Ty::Struct(_)) {
+                    return Err(CompileError::at(obj.span, "a field of a `Unique` that does not hold a struct"));
+                }
+                Ok(Val { v: v.v, ty: owned })
+            }
+            _ => Ok(v),
         }
-        let flag = self.unique_flag(local, span)?;
-        self.check_still_owned(&flag);
-        self.inst(&format!("store i1 false, ptr {flag}"));
+    }
+
+    /// The value of an expression used where it is: what an owning local holds is looked at, not moved.
+    fn value_in_place(&mut self, e: &Expr) -> R<Val> {
+        if self.owned_ty(e).is_some() {
+            let place = self.owned_place(e)?;
+            return Ok(match place.ty {
+                Ty::Unique(_) => {
+                    let flag = place.tree.flag.clone().unwrap_or_default();
+                    self.check_still_owned(&flag);
+                    let t = self.fresh();
+                    self.inst(&format!("{t} = load ptr, ptr {}", place.addr));
+                    Val { v: t, ty: place.ty }
+                }
+                ty => Val { v: place.addr, ty },
+            });
+        }
+        if let ExprKind::Field { target, field } = e.kind {
+            if self.lookup_root(e).is_some() {
+                let (addr, ty) = self.field_addr(target, field, e.span)?;
+                let t = self.fresh();
+                self.inst(&format!("{t} = load {}, ptr {addr}", ty.ir()));
+                return Ok(Val { v: t, ty });
+            }
+        }
+        if let ExprKind::Ident(name) = e.kind {
+            if let Some(local) = self.lookup(name) {
+                let t = self.fresh();
+                self.inst(&format!("{t} = load {}, ptr {}", local.ty.ir(), local.slot));
+                return Ok(Val { v: t, ty: local.ty });
+            }
+        }
+        self.expr(e)
+    }
+
+    /// `&e`, and an argument for a `&T` parameter: the whole value is lent, so all of it must still be there.
+    fn borrowed_value(&mut self, e: &Expr) -> R<Val> {
+        if self.owned_ty(e).is_some() {
+            let place = self.owned_place(e)?;
+            self.check_whole(&place.tree);
+        }
+        let v = self.value_in_place(e)?;
+        self.not_a_temporary_owner(e, v.ty)?;
+        Ok(v)
+    }
+
+    /// A reference to a struct with a `Unique` is only passed to a function. Kept in a local, or copied into a
+    /// `Unique`, it could outlive the blocks: sema does not yet refuse a move while a value is lent.
+    fn not_a_kept_borrow(&self, value: &Expr, ty: Ty) -> R<()> {
+        if self.owns(ty) && self.is_borrow(value) {
+            return unsupported(value.span, "keeping a reference to a struct with a `Unique` (pass `&h` straight to the function that needs it)");
+        }
         Ok(())
     }
 
-    /// The `Unique` local an expression names, if it names one.
-    fn unique_local(&self, e: &Expr) -> Option<(Local, usize)> {
-        let ExprKind::Ident(name) = e.kind else { return None };
-        let local = self.lookup(name)?;
-        match local.ty {
-            Ty::Unique(i) => Some((local, i)),
+    /// Looking at or lending a value that owns blocks and that nothing holds would leave them never freed.
+    fn not_a_temporary_owner(&self, e: &Expr, ty: Ty) -> R<()> {
+        if self.is_temporary(e) && self.owns(ty) {
+            return unsupported(e.span, "using a `Unique`, or a struct with one, that no variable holds (bind it with `let` first)");
+        }
+        Ok(())
+    }
+
+    /// The local a chain of fields starts from, when it starts from one.
+    fn lookup_root(&self, e: &Expr) -> Option<Local> {
+        match e.kind {
+            ExprKind::Ident(name) => self.lookup(name),
+            ExprKind::Field { target, .. } => self.lookup_root(target),
             _ => None,
         }
     }
 
-    /// The block of the `Unique` in `local`, for a use that keeps the owner.
-    fn unique_block(&mut self, local: &Local, idx: usize, span: Span) -> R<(String, Ty)> {
-        self.unique_place(span, "a `Unique`")?;
-        let flag = self.unique_flag(local, span)?;
-        self.check_still_owned(&flag);
-        let block = self.fresh();
-        self.inst(&format!("{block} = load ptr, ptr {}", local.slot));
-        Ok((block, self.unique_owned(idx)))
+    /// Does this expression make a value of its own, rather than name one that something already holds?
+    fn is_temporary(&self, e: &Expr) -> bool {
+        match e.kind {
+            ExprKind::Call { .. } | ExprKind::StructLit { .. } | ExprKind::If(_) | ExprKind::Match(_) | ExprKind::Unsafe(_) => true,
+            ExprKind::Field { target, .. } => self.is_temporary(target),
+            _ => false,
+        }
     }
 
-    /// The object of a field access: through a `Unique` of a struct, the block itself (the owner keeps it).
-    fn field_receiver(&mut self, obj: &Expr) -> R<Val> {
-        if let Some((local, idx)) = self.unique_local(obj) {
-            let (block, owned) = self.unique_block(&local, idx, obj.span)?;
-            if !matches!(owned, Ty::Struct(_)) {
-                return Err(CompileError::at(obj.span, "a field of a `Unique` that does not hold a struct"));
+    /// Sema typed this expression as a reference (`&h`, a `&T` parameter, a name bound to one).
+    fn is_borrow(&self, e: &Expr) -> bool {
+        matches!(e.kind, ExprKind::Borrow { .. })
+            || self.ctx.node_type(e).is_some_and(|id| {
+                matches!(self.ctx.types.get(id), SemaType::Reference { .. } | SemaType::OwnedRef { .. })
+            })
+    }
+
+    /// The type of a local, a field path or a list element, told without emitting anything. A field of a `Unique`
+    /// is the field of the struct in its block.
+    fn static_ty(&self, e: &Expr) -> Option<Ty> {
+        match e.kind {
+            ExprKind::Ident(name) => self.lookup(name).map(|l| l.ty),
+            ExprKind::Field { target, field } => {
+                let mut base = self.static_ty(target)?;
+                if let Ty::Unique(i) = base {
+                    base = self.unique_owned(i);
+                }
+                if let Ty::Opt(i) = base {
+                    base = self.opt_inner(i);
+                }
+                let Ty::Struct(sid) = base else { return None };
+                self.structs[sid].fields.iter().find(|f| f.name == field).map(|f| f.ty)
             }
-            return Ok(Val { v: block, ty: owned });
+            ExprKind::Index { target, .. } => match self.static_ty(target)? {
+                Ty::List(i) => Some(self.list_tys.borrow()[i]),
+                _ => None,
+            },
+            _ => None,
         }
-        self.expr(obj)
+    }
+
+    // -- Owned places (S4b) -----------------------------------------------------------------------------------------
+
+    /// Does a value of this type own blocks?
+    fn owns(&self, ty: Ty) -> bool {
+        match ty {
+            Ty::Unique(_) => true,
+            Ty::Struct(sid) => self.structs[sid].fields.iter().any(|f| matches!(f.ty, Ty::Unique(_))),
+            _ => false,
+        }
+    }
+
+    fn owner_of(&self, slot: &str) -> Option<Owner> {
+        self.owners.iter().rev().find(|o| o.slot == slot).cloned()
+    }
+
+    /// The type of `e` when it is an owned place: an owning local, or an owning field under one.
+    fn owned_ty(&self, e: &Expr) -> Option<Ty> {
+        match e.kind {
+            ExprKind::Ident(name) => {
+                let local = self.lookup(name)?;
+                self.owner_of(&local.slot).map(|o| o.ty)
+            }
+            ExprKind::Field { target, .. } => {
+                self.owned_ty(target)?;
+                self.static_ty(e).filter(|&t| self.owns(t))
+            }
+            _ => None,
+        }
+    }
+
+    /// Where an owned place is, for an expression `owned_ty` accepts. Every `Unique` gone through must still hold
+    /// its block.
+    fn owned_place(&mut self, e: &Expr) -> R<Owned> {
+        self.unique_place(e.span, "a `Unique`")?;
+        match e.kind {
+            ExprKind::Ident(name) => {
+                let found = self.lookup(name).and_then(|l| self.owner_of(&l.slot));
+                let Some(owner) = found else { return unsupported(e.span, "this use of a `Unique`") };
+                if let Ty::Unique(_) = owner.ty {
+                    return Ok(Owned { addr: owner.slot, ty: owner.ty, tree: owner.tree });
+                }
+                let obj = self.fresh();
+                self.inst(&format!("{obj} = load ptr, ptr {}", owner.slot));
+                Ok(Owned { addr: obj, ty: owner.ty, tree: owner.tree })
+            }
+            ExprKind::Field { target, field } => {
+                let base = self.owned_place(target)?;
+                let (obj, sid) = match base.ty {
+                    Ty::Unique(i) => {
+                        let owned = self.unique_owned(i);
+                        let flag = base.tree.flag.clone().unwrap_or_default();
+                        self.check_still_owned(&flag);
+                        let block = self.fresh();
+                        self.inst(&format!("{block} = load ptr, ptr {}", base.addr));
+                        let Ty::Struct(sid) = owned else { return unsupported(e.span, "a field of this `Unique`") };
+                        (block, sid)
+                    }
+                    Ty::Struct(sid) => (base.addr, sid),
+                    _ => return unsupported(e.span, "a field of this value"),
+                };
+                let (idx, ty) = self.field_index(sid, field, e.span)?;
+                let Some((_, tree)) = base.tree.parts.into_iter().find(|(i, _)| *i == idx) else {
+                    return unsupported(e.span, "this use of a `Unique`");
+                };
+                let addr = self.field_of(sid, &obj, idx);
+                Ok(Owned { addr, ty, tree })
+            }
+            _ => unsupported(e.span, "this use of a `Unique`"),
+        }
+    }
+
+    fn field_of(&mut self, sid: usize, obj: &str, idx: usize) -> String {
+        let name = self.structs[sid].name.clone();
+        let g = self.fresh();
+        self.inst(&format!("{g} = getelementptr inbounds %struct.{name}, ptr {obj}, i32 0, i32 {idx}"));
+        g
+    }
+
+    /// New, unset flags for a value of type `ty`.
+    fn new_tree(&mut self, ty: Ty) -> OwnTree {
+        match ty {
+            Ty::Unique(i) => {
+                self.tmp += 1;
+                let flag = format!("%own.{}", self.tmp);
+                // Unset until the value is bound. Every drop and use comes after that, so this only guards a slip.
+                let _ = writeln!(self.allocas, "  {flag} = alloca i1\n  store i1 false, ptr {flag}");
+                let parts = self.new_parts(self.unique_owned(i));
+                OwnTree { flag: Some(flag), parts }
+            }
+            _ => OwnTree { flag: None, parts: self.new_parts(ty) },
+        }
+    }
+
+    fn new_parts(&mut self, ty: Ty) -> Vec<(usize, OwnTree)> {
+        let Ty::Struct(sid) = ty else { return Vec::new() };
+        let owning: Vec<(usize, Ty)> = self.structs[sid]
+            .fields
+            .iter()
+            .enumerate()
+            .filter(|(_, f)| matches!(f.ty, Ty::Unique(_)))
+            .map(|(i, f)| (i, f.ty))
+            .collect();
+        owning.into_iter().map(|(i, t)| (i, self.new_tree(t))).collect()
+    }
+
+    fn set_flags(&mut self, tree: &OwnTree, held: bool) {
+        if let Some(flag) = &tree.flag {
+            self.inst(&format!("store i1 {held}, ptr {flag}"));
+        }
+        for (_, part) in &tree.parts {
+            self.set_flags(part, held);
+        }
+    }
+
+    /// Stops the program unless every `Unique` in the value still holds its block.
+    fn check_whole(&mut self, tree: &OwnTree) {
+        if let Some(flag) = &tree.flag {
+            self.check_still_owned(flag);
+        }
+        for (_, part) in &tree.parts {
+            self.check_whole(part);
+        }
+    }
+
+    /// The value in a place is given away: it must be whole, and the place no longer owns any of it.
+    fn move_out(&mut self, tree: &OwnTree, span: Span) -> R<()> {
+        self.unique_place(span, "a `Unique`")?;
+        if self.value_branch > 0 {
+            return unsupported(span, "moving a `Unique` inside an `if`, `match` or `unsafe` that gives a value (use a statement `if`, or move it before)");
+        }
+        self.check_whole(tree);
+        self.set_flags(tree, false);
+        Ok(())
+    }
+
+    /// Frees what the value of type `ty` at `addr` still owns, going by its flags: the fields of a block before
+    /// the block.
+    fn drop_value(&mut self, addr: &str, ty: Ty, tree: &OwnTree) {
+        match ty {
+            Ty::Unique(i) => {
+                let flag = tree.flag.clone().unwrap_or_default();
+                if tree.parts.is_empty() {
+                    self.free_if_owned(addr, &flag);
+                    return;
+                }
+                let held = self.fresh();
+                self.inst(&format!("{held} = load i1, ptr {flag}"));
+                let yes = self.label("drop.held");
+                let done = self.label("drop.done");
+                self.term(&format!("br i1 {held}, label %{yes}, label %{done}"));
+                self.begin(&yes);
+                let block = self.fresh();
+                self.inst(&format!("{block} = load ptr, ptr {addr}"));
+                self.drop_parts(&block, self.unique_owned(i), &tree.parts);
+                self.inst(&format!("call void @ubel_unique_free(ptr {block})"));
+                self.term(&format!("br label %{done}"));
+                self.begin(&done);
+            }
+            _ => self.drop_parts(addr, ty, &tree.parts),
+        }
+    }
+
+    fn drop_parts(&mut self, obj: &str, ty: Ty, parts: &[(usize, OwnTree)]) {
+        let Ty::Struct(sid) = ty else { return };
+        for (idx, part) in parts {
+            let fty = self.structs[sid].fields[*idx].ty;
+            let field = self.field_of(sid, obj, *idx);
+            self.drop_value(&field, fty, part);
+        }
+    }
+
+    /// A value that owns blocks and that nothing holds: give it flags, all set, and drop it.
+    fn drop_temporary(&mut self, v: Val, span: Span) -> R<()> {
+        self.unique_place(span, "a `Unique`")?;
+        let addr = match v.ty {
+            Ty::Unique(_) => {
+                let slot = self.alloca(v.ty, "temp");
+                self.inst(&format!("store ptr {}, ptr {slot}", v.v));
+                slot
+            }
+            _ => v.v.clone(),
+        };
+        let tree = self.new_tree(v.ty);
+        self.set_flags(&tree, true);
+        self.drop_value(&addr, v.ty, &tree);
+        Ok(())
+    }
+
+    /// A moved struct is copied into an object of its own, so the name it left can be given a new value without
+    /// touching it.
+    fn moved_object(&mut self, v: Val) -> Val {
+        match v.ty {
+            Ty::Struct(sid) if self.owns(v.ty) => {
+                let obj = self.frame_object(sid);
+                self.memmove_struct(sid, &obj, &v.v);
+                Val { v: obj, ty: v.ty }
+            }
+            _ => v,
+        }
+    }
+
+    /// `p = v`, `h = v` and `h.data = v` for an owned place: the new value first, then what the place still holds is
+    /// dropped, then it takes the new one.
+    fn owned_assign(&mut self, op: AssignOp, target: &Expr, value: &Expr, span: Span) -> R<Val> {
+        if assign_binop(op).is_some() {
+            return unsupported(span, "a compound assignment to a `Unique` or a struct with one (write `deref p += v`)");
+        }
+        let Some(want) = self.owned_ty(target) else { return unsupported(span, "this assignment") };
+        let rhs = self.expr_as(value, want)?;
+        self.need(want, &rhs, value.span)?;
+        let place = self.owned_place(target)?;
+        self.drop_value(&place.addr, place.ty, &place.tree);
+        match place.ty {
+            Ty::Struct(sid) => self.memmove_struct(sid, &place.addr, &rhs.v),
+            _ => self.inst(&format!("store ptr {}, ptr {}", rhs.v, place.addr)),
+        }
+        self.set_flags(&place.tree, true);
+        Ok(Val::void())
+    }
+
+    /// The block of the `Unique` an expression names, for a use that keeps the owner: its pointer, what it holds,
+    /// and the flags when a local owns it (none through a reference).
+    fn unique_block(&mut self, e: &Expr) -> R<(String, Ty, Option<OwnTree>)> {
+        self.unique_place(e.span, "a `Unique`")?;
+        if self.owned_ty(e).is_some() {
+            let place = self.owned_place(e)?;
+            let Ty::Unique(i) = place.ty else { return unsupported(e.span, "this use of a `Unique`") };
+            let flag = place.tree.flag.clone().unwrap_or_default();
+            self.check_still_owned(&flag);
+            let block = self.fresh();
+            self.inst(&format!("{block} = load ptr, ptr {}", place.addr));
+            return Ok((block, self.unique_owned(i), Some(place.tree)));
+        }
+        let v = self.value_in_place(e)?;
+        let Ty::Unique(i) = v.ty else { return unsupported(e.span, "this use of a `Unique`") };
+        Ok((v.v, self.unique_owned(i), None))
     }
 
     fn owned_size(&mut self, owned: Ty) -> String {
@@ -4004,6 +4418,7 @@ impl<'a> Emitter<'a> {
         if let Some(w) = want {
             self.need(w, &v, ae.span)?;
         }
+        self.not_a_kept_borrow(ae, v.ty)?;
         self.unique_pointee_ok(v.ty, ae.span)?;
         self.uses_unique = true;
         let size = self.owned_size(v.ty);
@@ -4013,73 +4428,84 @@ impl<'a> Emitter<'a> {
         Ok(Val { v: block, ty: self.unique_ty(v.ty) })
     }
 
-    /// `p.get()`, `p.take()` and `p.set(v)`.
-    fn unique_method(&mut self, e: &Expr, local: &Local, method: &str, args: &[Arg]) -> R<Val> {
-        let Ty::Unique(idx) = local.ty else { return unsupported(e.span, "this method call") };
+    /// `p.get()`, `p.take()` and `p.set(v)`, on a `Unique` held by a local, in a field, or behind a reference.
+    fn unique_method(&mut self, e: &Expr, target: &Expr, method: &str, args: &[Arg]) -> R<Val> {
         match (method, args) {
             ("get", []) => {
-                let (block, owned) = self.unique_block(local, idx, e.span)?;
+                let (block, owned, _) = self.unique_block(target)?;
                 self.unique_read(&block, owned, e.span)
             }
             ("take", []) => {
                 if self.value_branch > 0 {
                     return unsupported(e.span, "moving a `Unique` inside an `if`, `match` or `unsafe` that gives a value (use a statement `if`, or move it before)");
                 }
-                let (block, owned) = self.unique_block(local, idx, e.span)?;
+                let (block, owned, tree) = self.unique_block(target)?;
+                let Some(tree) = tree else { return unsupported(e.span, "`take()` through a reference") };
+                // What the block's struct owns goes with the value; only the block is freed.
+                for (_, part) in &tree.parts {
+                    self.check_whole(part);
+                }
                 let out = match owned {
                     Ty::Struct(sid) => self.unique_struct_out(&block, sid),
                     _ => self.unique_read(&block, owned, e.span)?,
                 };
                 self.inst(&format!("call void @ubel_unique_free(ptr {block})"));
-                let flag = self.unique_flag(local, e.span)?;
-                self.inst(&format!("store i1 false, ptr {flag}"));
+                self.set_flags(&tree, false);
                 Ok(out)
             }
             ("set", [arg]) => {
                 let ArgKind::Positional(ae) = arg.kind else { return unsupported(arg.span, "named arguments") };
+                let Some(Ty::Unique(i)) = self.static_ty(target) else { return unsupported(e.span, "this method call") };
                 // The value first: if it moves this `Unique` away, the block check below stops the program.
-                let owned = self.unique_owned(idx);
+                let owned = self.unique_owned(i);
                 let v = self.expr_as(ae, owned)?;
                 self.need(owned, &v, ae.span)?;
-                let (block, owned) = self.unique_block(local, idx, e.span)?;
-                self.unique_write(&block, owned, &v);
+                self.not_a_kept_borrow(ae, v.ty)?;
+                let (block, owned, tree) = self.unique_block(target)?;
+                let Some(tree) = tree else { return unsupported(e.span, "`set` through a reference") };
+                self.replace_in_block(&block, owned, &tree, &v);
                 Ok(Val::void())
             }
             _ => unsupported(e.span, "this method on a `Unique` (only `get`, `take` and `set` so far)"),
         }
     }
 
+    /// A new value for what a block holds: what the old one owned is dropped first.
+    fn replace_in_block(&mut self, block: &str, owned: Ty, tree: &OwnTree, v: &Val) {
+        // The `Unique` is whole here (sema, and the flag test on the block), so its parts' flags are already set.
+        self.drop_parts(block, owned, &tree.parts);
+        self.unique_write(block, owned, v);
+    }
+
     /// `*p` / `deref p` as a value.
     fn unique_deref(&mut self, e: &Expr, operand: &Expr) -> R<Val> {
-        match self.unique_local(operand) {
-            Some((local, idx)) => {
-                let (block, owned) = self.unique_block(&local, idx, e.span)?;
-                self.unique_read(&block, owned, e.span)
-            }
-            None => {
-                // A `Unique` captured by a closure says so (`capture_local` refuses it).
-                if let ExprKind::Ident(name) = operand.kind {
-                    if self.lookup(name).is_none() {
-                        self.capture_local(name, operand.span)?;
-                    }
-                }
-                unsupported(e.span, "explicit `*` dereference (field access already goes through a reference)")
+        if matches!(self.static_ty(operand), Some(Ty::Unique(_))) {
+            let (block, owned, _) = self.unique_block(operand)?;
+            return self.unique_read(&block, owned, e.span);
+        }
+        // A `Unique` captured by a closure says so (`capture_local` refuses it).
+        if let ExprKind::Ident(name) = operand.kind {
+            if self.lookup(name).is_none() {
+                self.capture_local(name, operand.span)?;
             }
         }
+        unsupported(e.span, "explicit `*` dereference (field access already goes through a reference)")
     }
 
     /// `deref p = v` and `deref p += v`.
     fn unique_assign(&mut self, op: AssignOp, inner: &Expr, value: &Expr, span: Span) -> R<Val> {
-        let Some((local, idx)) = self.unique_local(inner) else {
-            return unsupported(span, "assignment through anything but a `Unique` held in a local variable");
+        let Some(Ty::Unique(idx)) = self.static_ty(inner) else {
+            return unsupported(span, "assignment through anything but a `Unique` held in a local variable or a field");
         };
         let owned = self.unique_owned(idx);
         let rhs = self.expr_as(value, owned)?;
+        self.not_a_kept_borrow(value, rhs.ty)?;
         let bop = assign_binop(op);
         if bop.is_none() {
             self.need(owned, &rhs, value.span)?;
         }
-        let (block, owned) = self.unique_block(&local, idx, span)?;
+        let (block, owned, tree) = self.unique_block(inner)?;
+        let Some(tree) = tree else { return unsupported(span, "writing through a reference to a `Unique`") };
         let stored = match bop {
             None => rhs,
             Some(bop) => {
@@ -4091,21 +4517,7 @@ impl<'a> Emitter<'a> {
                 self.binop(bop, &Val { v: cur, ty: owned }, &rhs, span)?
             }
         };
-        self.unique_write(&block, owned, &stored);
-        Ok(Val::void())
-    }
-
-    /// `p = q` where `p` holds a `Unique`: the new block first, then the old one is freed if `p` still owned it.
-    fn unique_reassign(&mut self, local: &Local, op: AssignOp, value: &Expr, span: Span) -> R<Val> {
-        if assign_binop(op).is_some() {
-            return unsupported(span, "a compound assignment to a `Unique` (write `deref p += v`)");
-        }
-        let rhs = self.expr_as(value, local.ty)?;
-        self.need(local.ty, &rhs, value.span)?;
-        let flag = self.unique_flag(local, span)?;
-        self.free_if_owned(&local.slot, &flag);
-        self.inst(&format!("store ptr {}, ptr {}", rhs.v, local.slot));
-        self.inst(&format!("store i1 true, ptr {flag}"));
+        self.replace_in_block(&block, owned, &tree, &stored);
         Ok(Val::void())
     }
 
@@ -4163,6 +4575,7 @@ impl<'a> Emitter<'a> {
                 )
             }
         };
+        self.not_owning(ty, e.span)?;
         self.list_alloc_allowed(e.span, "`List.new()`")?;
         self.uses_list = true;
         let t = self.fresh();
@@ -4620,11 +5033,10 @@ impl<'a> Emitter<'a> {
                 if n == "Unique" && field == "new" && self.lookup(n).is_none() && !self.struct_ids.contains_key(n) && !self.enum_ids.contains_key(n) {
                     return self.unique_new(e, args);
                 }
-                if let Some(local) = self.lookup(n) {
-                    if let Ty::Unique(_) = local.ty {
-                        return self.unique_method(e, &local, field, args);
-                    }
-                }
+            }
+            // `p.get()`, `h.data.take()`, `u.data.set(v)`: a method on a `Unique`, wherever it is held.
+            if matches!(self.static_ty(target), Some(Ty::Unique(_))) {
+                return self.unique_method(e, target, field, args);
             }
         }
         // `s.len()`, `s.contains(t)`, ...: a method call on a string. A callee that names a declared type
@@ -4677,7 +5089,12 @@ impl<'a> Emitter<'a> {
                 ArgKind::Positional(x) => x,
                 ArgKind::Named { .. } => return unsupported(a.span, "named arguments"),
             };
-            let v = self.expr_as(ae, sig.params[i])?;
+            // A `&T` parameter borrows: the argument is looked at where it is and nothing moves.
+            let v = if sig.borrows[i] && self.owns(sig.params[i]) {
+                self.borrowed_value(ae)?
+            } else {
+                self.expr_as(ae, sig.params[i])?
+            };
             // D32.2 (S2d): a `@copy` struct handed to a LOW function is copied, from any tier, so the callee cannot
             // change the caller's value.
             let v = if sig.tier == TierAnnotation::Low && sig.ext.is_none() { self.copy_struct_value(v) } else { v };
@@ -4890,7 +5307,7 @@ impl<'a> Emitter<'a> {
                 }
                 SemaType::Unique(inner) => {
                     let owned = self.ty_of_sema(*inner)?;
-                    return if self.unique_pointee_fits(owned) { Some(self.unique_ty(owned)) } else { None };
+                    return if self.unique_pointee_fits(owned, &mut Vec::new()) { Some(self.unique_ty(owned)) } else { None };
                 }
                 SemaType::Named { def, args } if args.is_empty() => {
                     let name = &self.ctx.symbols.lookup(*def).name;
@@ -4975,6 +5392,9 @@ impl<'a> Emitter<'a> {
         if matches!(found.ty, Ty::Unique(_)) {
             return unsupported(span, format!("capturing the `Unique` `{name}` in a closure"));
         }
+        if self.owns(found.ty) {
+            return unsupported(span, format!("capturing `{name}`, a struct with a `Unique`, in a closure"));
+        }
         if found.mutable {
             return unsupported(
                 span,
@@ -5023,6 +5443,7 @@ impl<'a> Emitter<'a> {
                     if matches!(ty, Ty::Unique(_)) {
                         return unsupported(p.span, "a `Unique` parameter of a closure");
                     }
+                    self.not_owning(ty, p.span)?;
                     ptys.push(ty);
                 }
                 None => return unsupported(p.span, "untyped closure parameters (write the type: `fn(v: int) ...`)"),

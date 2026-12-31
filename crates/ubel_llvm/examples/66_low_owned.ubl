@@ -1,0 +1,158 @@
+// D32 S4b: a LOW struct that holds a `Unique` owns that block. It is freed when the struct goes out of scope, and
+// moving a field out (as in Rust) takes just that block away.
+
+@copy
+struct Point {
+    x: int
+    y: int
+}
+
+struct Body {
+    pos: Unique<Point>
+    vel: Unique<Point>
+    id: int
+}
+
+struct Rig {
+    core: Unique<Body>
+    tag: int
+}
+
+@tier(low)
+fn point(x: int, y: int) Unique<Point> {
+    return Unique.new(Point { x = x, y = y })
+}
+
+@tier(low)
+fn body(id: int) Body {
+    return Body { pos = point(id, id + 1), vel = point(1, 2), id = id }
+}
+
+@tier(low)
+fn sum(p: Unique<Point>) int {
+    return p.x + p.y
+}
+
+@tier(low)
+fn energy(b: &Body) int {
+    return b.pos.x * b.vel.x + b.pos.y * b.vel.y + b.id
+}
+
+@tier(low)
+fn consume(b: Body) int {
+    return b.pos.x + b.vel.y + b.id
+}
+
+@tier(low)
+fn pass_on(b: Body) Body {
+    return b
+}
+
+@tier(low)
+fn fields() void {
+    let b = body(10)
+    println(b.pos.x + b.vel.y + b.id)
+    b.pos.x = 40
+    b.vel.set(Point { x = 5, y = 6 })
+    println(energy(&b))
+    let copy = b.pos.get()
+    println(copy.x + copy.y)
+    deref b.vel = Point { x = 7, y = 8 }
+    println(b.vel.x + (*b.vel).y)
+}
+
+@tier(low)
+fn partial() void {
+    let b = body(20)
+    let pos = b.pos
+    println(pos.x + b.vel.x + b.id)
+    b.id += 1
+    println(sum(b.vel) + b.id)
+    b.pos = point(3, 4)
+    b.vel = point(5, 6)
+    println(energy(&b))
+    b.pos = point(30, 40)
+    let out = b.pos.take()
+    println(out.x + out.y + b.vel.x)
+}
+
+@tier(low)
+fn whole() void {
+    let a = body(1)
+    let b = a
+    println(consume(b))
+    let c = pass_on(body(2))
+    println(energy(&c))
+    let d = body(3)
+    d = body(4)
+    println(d.id + d.pos.x)
+    d = pass_on(d)
+    println(d.id + d.pos.y)
+    body(99)
+    point(7, 7)
+}
+
+@tier(low)
+fn loops() int {
+    let mut keep = body(0)
+    let mut total = 0
+    for i in 0 .. 100 {
+        let b = body(i)
+        if i % 10 == 0 {
+            keep = b
+            continue
+        }
+        if i % 7 == 0 {
+            let taken = b.pos
+            total += taken.x
+        }
+        if i == 95 {
+            break
+        }
+        total += b.id + b.vel.x
+    }
+    return total + keep.id + keep.pos.x
+}
+
+@tier(low)
+fn maybe(flag: bool) int {
+    let b = body(50)
+    if flag {
+        let p = b.pos
+        return sum(p)
+    }
+    return b.pos.x + b.vel.x
+}
+
+@tier(low)
+fn boxed() void {
+    let r = Rig { core = Unique.new(body(5)), tag = 9 }
+    println(r.core.pos.x + r.core.id + r.tag)
+    r.core.pos.y = 100
+    println(r.core.pos.y + r.core.vel.x)
+    let v = r.core.vel
+    println(v.x + r.core.id)
+    r.core.vel = point(8, 9)
+    println(r.core.vel.y)
+    let out = r.core.take()
+    println(consume(out) + r.tag)
+
+    let u = Unique.new(body(6))
+    let p = u.pos
+    println(p.x + u.id)
+    u.pos = point(1, 1)
+    u.set(body(7))
+    println(u.pos.x + u.vel.y)
+    deref u = body(8)
+    println(u.pos.y)
+}
+
+fn main() void {
+    fields()
+    partial()
+    whole()
+    println(loops())
+    println(maybe(true))
+    println(maybe(false))
+    boxed()
+}

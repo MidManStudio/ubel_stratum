@@ -1,7 +1,7 @@
 //! `Unique<T>` natively (D32, slice S3b2; provisional, docs/LOW_DESIGN.md). A `Unique` is one malloc'd block owned by a
 //! LOW local or parameter; a one-byte drop flag says whether the variable still owns it, and the block is freed at every
-//! exit of the owner's scope. What this slice refuses is what could free a block twice or leave one behind: a `Unique` in
-//! a struct or enum, in a closure, moved inside an `if`/`match`/`unsafe` that gives a value, or borrowed by `&`. The IR
+//! exit of the owner's scope. What is refused is what could free a block twice or leave one behind: a `Unique` in
+//! an enum or a closure, moved inside an `if`/`match`/`unsafe` that gives a value, or borrowed by `&`. The IR
 //! and refusal tests need no C compiler; the build-and-run tests need one (skipped without, like build.rs;
 //! `UBEL_REQUIRE_CC=1` makes that a failure). Every run sets `UBEL_CHECK_LEAKS`, so a block still live at exit fails.
 
@@ -68,8 +68,7 @@ fn a_block_for_a_struct_has_the_size_of_the_struct() {
 // -- Refusals ----------------------------------------------------------------------------------------------------------
 
 #[test]
-fn a_unique_in_a_struct_field_or_an_enum_payload_is_refused() {
-    refused(&format!("struct H {{\n    u: Unique<int>\n}}\n@tier(low)\nfn run() int {{\n    return 0\n}}\n{MAIN}"), "a `Unique` struct field");
+fn a_unique_in_an_enum_payload_is_refused() {
     refused(&format!("enum E {{\n    A(Unique<int>)\n}}\n@tier(low)\nfn run() int {{\n    return 0\n}}\n{MAIN}"), "a `Unique` enum payload");
 }
 
@@ -151,23 +150,6 @@ fn the_example_runs_natively_and_leaves_no_block_behind() {
         let exe = build(&scratch, "u32", EXAMPLE, OptLevel::O0, &["-m32"]);
         assert_eq!(stdout(&run(&exe)), EXAMPLE_OUT, "32 bits");
     }
-}
-
-/// A move that sema does not see stops the program, so a block is never used after it was given away.
-#[test]
-fn a_block_that_was_given_away_is_never_read() {
-    if !have_cc() {
-        return;
-    }
-    let scratch = Scratch::new("moved");
-    // Sema follows Rust's order, the value before the index of the place it goes to, and accepts this. The native build
-    // evaluates the index first, so `*p` is read after `eat` took the block, and only the test on the flag stops it.
-    // Once the native order is fixed this is a valid program, and this test has to change with it.
-    let late = format!("{EAT}\n@tier(low)\nfn run(xs: List<int>) int {{\n    let p = Unique.new(0)\n    xs[eat(p)] = *p\n    return 0\n}}\nfn main() void {{\n    let xs: List<int> = List.new()\n    xs.push(1)\n    println(run(xs))\n}}\n");
-    let exe = build(&scratch, "late", &late, OptLevel::O0, &[]);
-    let out = run(&exe);
-    assert_eq!(out.status.code(), Some(1), "{out:?}");
-    assert!(String::from_utf8_lossy(&out.stderr).contains("after it was moved"), "{out:?}");
 }
 
 /// Writing to, or through, a name that gave its block away does not build (S4a).

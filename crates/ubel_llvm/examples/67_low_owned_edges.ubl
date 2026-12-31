@@ -1,0 +1,173 @@
+// D32 S4b, the awkward cases: a new value built from the old one's parts, a name reused after its value moved on, a
+// part moved out on one path only, early returns, and a box passed by value. Every block is freed exactly once.
+
+@copy
+struct P {
+    x: int
+}
+
+struct H {
+    data: Unique<P>
+    alt: Unique<P>
+    n: int
+    label: string
+}
+
+struct W {
+    h: Unique<P>
+    k: int
+}
+
+@tier(low)
+fn mk(x: int) Unique<P> {
+    return Unique.new(P { x = x })
+}
+
+@tier(low)
+fn make(n: int) H {
+    return H { data = mk(n), alt = mk(n + 1), n = n, label = "h-made" }
+}
+
+@tier(low)
+fn val(p: Unique<P>) int {
+    return p.x
+}
+
+@tier(low)
+fn wrap(p: Unique<P>) Unique<P> {
+    return p
+}
+
+@tier(low)
+fn update(h: H) H {
+    h.n += 1
+    return h
+}
+
+@tier(low)
+fn steal(h: H) Unique<P> {
+    return h.data
+}
+
+@tier(low)
+fn renew(h: H) int {
+    h = make(70)
+    return h.n + h.data.x
+}
+
+@tier(low)
+fn boxed(b: Unique<W>) int {
+    return b.h.x + b.k
+}
+
+@tier(low)
+fn branchy(k: int) int {
+    let h = make(k)
+    let r = k % 3
+    if r == 0 {
+        println(val(h.data))
+        h.data = mk(100)
+    } elif r == 1 {
+        let a = h.alt
+        println(a.x)
+        h.alt = mk(200)
+    } else {
+        println(h.n)
+    }
+    if k > 5 {
+        println(val(h.alt))
+        h.alt = mk(300)
+    }
+    if k > 7 then println(h.alt.x)
+    return h.data.x + h.alt.x
+}
+
+@tier(low)
+fn early(k: int) int {
+    let a = make(k)
+    for i in 0 .. 5 {
+        let b = make(i)
+        if i == k {
+            let c = b.data
+            return c.x + a.n
+        }
+        if i == 2 {
+            let gone = a.alt
+            println(gone.x)
+            a.alt = mk(i)
+            continue
+        }
+    }
+    return a.alt.x
+}
+
+@tier(low)
+fn moved_on() void {
+    let a = make(1)
+    let b = a
+    a = make(20)
+    println(a.n + a.data.x)
+    println(b.n + b.data.x)
+    let c = make(2)
+    let d = c.data
+    c.data = mk(33)
+    println(d.x + c.data.x)
+    let e = make(3)
+    e.data = e.alt
+    println(e.data.x)
+}
+
+// The name is given a new value by a later argument of the call that just took its old one.
+@tier(low)
+fn plus(h: H, n: int) int {
+    return h.data.x + n
+}
+
+@tier(low)
+fn later_argument() void {
+    let a = make(1)
+    println(plus(a, if true {
+        a = make(9)
+        100
+    } else {
+        200
+    }))
+}
+
+@tier(low)
+fn run() void {
+    later_argument()
+    moved_on()
+    let mut h = make(1)
+    h = H { data = h.data, alt = h.alt, n = h.n + 1, label = h.label }
+    println(h.data.x + h.alt.x + h.n)
+    h.data = wrap(h.data)
+    h = update(h)
+    println(h.n + h.data.x)
+    let s = steal(h)
+    println(s.x)
+    println(renew(make(5)))
+    println(boxed(Unique.new(W { h = mk(8), k = 9 })))
+    let u = Unique.new(W { h = mk(11), k = 12 })
+    let w = u.take()
+    println(w.h.x + w.k)
+    for i in 0 .. 9 {
+        println(branchy(i))
+    }
+    println(early(3))
+    println(early(9))
+    let acc = ""
+    let keep = make(0)
+    for i in 0 .. 3000 {
+        let t = make(i)
+        if i % 17 == 0 {
+            keep = t
+        }
+    }
+    println(keep.n)
+    println(keep.label)
+}
+
+fn main() void {
+    run()
+}
