@@ -17,8 +17,9 @@ mod services;
 
 use clap::{Parser, Subcommand};
 use commands::{
-    bench::BenchArgs, build::BuildArgs, check::CheckArgs, debug_tokens::DebugTokensArgs,
-    run::RunArgs, test::TestArgs, GlobalOpts,
+    bench::BenchArgs, build::BuildArgs, check::CheckArgs, debug_ast::DebugAstArgs,
+    debug_symbols::DebugSymbolsArgs, debug_tokens::DebugTokensArgs, run::RunArgs, test::TestArgs,
+    GlobalOpts,
 };
 
 #[derive(Parser)]
@@ -62,6 +63,16 @@ pub enum Commands {
     /// Output format is internal and not guaranteed stable across versions.
     #[command(name = "debug-tokens")]
     DebugTokens(DebugTokensArgs),
+    /// [DEBUG] Print top-level AST declarations with positions
+    ///
+    /// Output format is internal and not guaranteed stable across versions.
+    #[command(name = "debug-ast")]
+    DebugAst(DebugAstArgs),
+    /// [DEBUG] Print resolved symbol table entries with types and positions
+    ///
+    /// Output format is internal and not guaranteed stable across versions.
+    #[command(name = "debug-symbols")]
+    DebugSymbols(DebugSymbolsArgs),
 }
 
 fn main() {
@@ -81,7 +92,9 @@ fn main() {
         Commands::Build(args)       => commands::build::run(args, &global),
         Commands::Test(args)        => commands::test::run(args, &global),
         Commands::Bench(args)       => commands::bench::run(args, &global),
-        Commands::DebugTokens(args) => commands::debug_tokens::run(args, &global),
+        Commands::DebugTokens(args)  => commands::debug_tokens::run(args, &global),
+        Commands::DebugAst(args)     => commands::debug_ast::run(args, &global),
+        Commands::DebugSymbols(args) => commands::debug_symbols::run(args, &global),
     });
 
     std::process::exit(code);

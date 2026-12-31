@@ -16,14 +16,13 @@ use ubel_stratum::ast::arena::AstArena;
 use ubel_stratum::ast::root::Item;
 use ubel_stratum::interpreter::value::{choose_batch_size, per_iter_ns, MAX_BENCH_BATCH};
 use ubel_stratum::interpreter::Interpreter;
-use ubel_stratum_rd::modules::compile_project;
 
 use crate::commands::CliError;
 use crate::services::bench_stats::{
     self, AbbaSide, BaselineEntry, BenchBaseline, CompareConfig, CompareEntry,
     BASELINE_SCHEMA_VERSION,
 };
-use crate::services::pipeline::{self, CheckOutcome, EntrySources};
+use crate::services::pipeline::{self, CheckOutcome};
 use crate::services::test_runner::TestFilter;
 
 pub const DEFAULT_WARMUP: usize = 3;
@@ -351,16 +350,14 @@ pub fn run_bench_file(
     workers:   Option<usize>,
 ) -> Result<BenchFileOutcome, CliError> {
     let file_display = path.display().to_string();
-    let outcome = pipeline::check_file(path)?;
+    let arena = AstArena::new();
+    let (outcome, checked) = pipeline::compile_file_with_cfg(&arena, path, false)?;
     if !outcome.report.is_clean() {
         return Ok(BenchFileOutcome::Diagnostics(outcome));
     }
 
-    let sources = EntrySources::new(path, outcome.source);
-    let arena = AstArena::new();
-    let checked = compile_project(&arena, &sources.name, &sources)
-        .checked
-        .ok_or_else(|| CliError::Internal("the program changed after it was checked".into()))?;
+    let checked = checked
+        .ok_or_else(|| CliError::Internal("checked program missing after clean check".into()))?;
     let (program, sema_ctx) = (checked.program, checked.sema);
 
     let mut warnings = Vec::new();

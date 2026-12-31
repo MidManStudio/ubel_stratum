@@ -13,10 +13,9 @@ use serde::Serialize;
 use ubel_stratum::ast::arena::AstArena;
 use ubel_stratum::ast::root::Item;
 use ubel_stratum::interpreter::Interpreter;
-use ubel_stratum_rd::modules::compile_project_with_cfg;
 
 use crate::commands::CliError;
-use crate::services::pipeline::{self, CheckOutcome, EntrySources};
+use crate::services::pipeline::{self, CheckOutcome};
 
 #[derive(Debug, Clone, Default)]
 pub struct TestFilter {
@@ -82,17 +81,25 @@ pub fn run_test_file(
     list_only: bool,
     workers:   Option<usize>,
 ) -> Result<TestFileOutcome, CliError> {
+    run_test_file_with(path, filter, list_only, workers, None)
+}
+
+pub fn run_test_file_with(
+    path:      &Path,
+    filter:    &TestFilter,
+    list_only: bool,
+    workers:   Option<usize>,
+    max_steps: Option<u64>,
+) -> Result<TestFileOutcome, CliError> {
     let file_display = path.display().to_string();
-    let outcome = pipeline::check_file_with_cfg(path, true)?;
+    let arena = AstArena::new();
+    let (outcome, checked) = pipeline::compile_file_with_cfg(&arena, path, true)?;
     if !outcome.report.is_clean() {
         return Ok(TestFileOutcome::Diagnostics(outcome));
     }
 
-    let sources = EntrySources::new(path, outcome.source);
-    let arena = AstArena::new();
-    let checked = compile_project_with_cfg(&arena, &sources.name, &sources, true)
-        .checked
-        .ok_or_else(|| CliError::Internal("the program changed after it was checked".into()))?;
+    let checked = checked
+        .ok_or_else(|| CliError::Internal("checked program missing after clean check".into()))?;
     let (program, sema_ctx) = (checked.program, checked.sema);
 
     let mut warnings = Vec::new();
@@ -137,6 +144,7 @@ pub fn run_test_file(
         if let Some(n) = workers {
             interp.set_worker_count(n);
         }
+        interp.set_step_limit(max_steps);
 
         let (result, message) = match interp.prepare_program(&program) {
             Err(init_err) => (TestStatus::Failed, Some(init_err)),

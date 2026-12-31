@@ -459,6 +459,23 @@ fn main() void {
 }
 
 #[test]
+fn test_max_steps_stops_infinite_loop_and_rejects_zero() {
+    let src = "@test\nfn hangs() void {\n    loop {}\n}\n@test\nfn fast() void {\n    assert.eq(1, 1)\n}\n";
+    let f = ubl(src);
+
+    ubel()
+        .arg("test").arg(f.path()).args(["--max-steps", "25"])
+        .assert().code(1)
+        .stdout(contains("hangs ... FAILED"))
+        .stdout(contains("fast ... ok"))
+        .stderr(contains("step limit exceeded"));
+
+    ubel()
+        .arg("test").arg(f.path()).args(["--max-steps", "0"])
+        .assert().code(2);
+}
+
+#[test]
 fn test_discovers_across_multiple_explicit_files() {
     let a = ubl("@test\nfn from_a() void { assert.eq(1, 1) }\n");
     let b = ubl("@test\nfn from_b() void { assert.eq(2, 2) }\n");

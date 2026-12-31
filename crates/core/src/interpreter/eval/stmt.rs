@@ -16,6 +16,7 @@ use crate::interpreter::value::{EvalResult, Signal, Value};
 /// This is the standard entry point used everywhere except loop bodies
 /// where the loop variable must share the block's scope.
 pub fn eval_block<'ast>(interp: &mut Interpreter<'ast>, block: &Block<'ast>) -> EvalResult {
+    interp.tick_step()?;
     let mut deferred: Vec<&'ast Expr<'ast>> = Vec::new();
     interp.env.push();
     let mut last = Value::Void;
@@ -189,6 +190,7 @@ pub fn eval_stmt<'ast>(
 ) -> EvalResult {
     use crate::ast::expressions::MatchArmBody;
 
+    interp.tick_step()?;
     match &stmt.kind {
 
         // ── Variable binding ──────────────────────────────────────

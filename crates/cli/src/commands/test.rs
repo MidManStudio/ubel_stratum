@@ -36,6 +36,10 @@ pub struct TestArgs {
     /// least one; `UBEL_WORKERS` sets it when this flag is absent; 0 runs with no workers)
     #[arg(long, value_name = "N")]
     pub workers: Option<usize>,
+
+    /// Stop each test after N interpreter steps (must be >= 1)
+    #[arg(long, value_name = "N")]
+    pub max_steps: Option<u64>,
 }
 
 #[derive(Serialize)]
@@ -58,6 +62,10 @@ struct TestOutput {
 }
 
 pub fn run(args: TestArgs, global: &GlobalOpts) -> i32 {
+    if args.max_steps == Some(0) {
+        printer::error("`--max-steps` must be at least 1");
+        return EXIT_USAGE;
+    }
     let workers = match run_cmd::read_workers_env()
         .and_then(|env| run_cmd::resolve_workers(args.workers, env.as_deref()))
     {
@@ -81,7 +89,7 @@ pub fn run(args: TestArgs, global: &GlobalOpts) -> i32 {
 
     for path in &args.files {
         let file = path.display().to_string();
-        match test_runner::run_test_file(path, &filter, args.list, workers) {
+        match test_runner::run_test_file_with(path, &filter, args.list, workers, args.max_steps) {
             Ok(TestFileOutcome::Diagnostics(outcome)) => {
                 had_diagnostics = true;
                 if global.json {

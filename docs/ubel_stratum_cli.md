@@ -153,9 +153,12 @@ interpreter cannot know that `let x: u8 = 5` holds a `u8`.
 Reading a source file (mapping `NotFound` to its own error), colored
 one-line output helpers, and pretty JSON on stdout.
 
-**Planned, in the order `mdix-cli` suggests:** `debug-ast`, `debug-symbols`,
-`fmt` (blocked on a formatter existing), `completions`, `new` (a project
-template).
+**Added subcommands:** `debug-ast` and `debug-symbols` share the single-pass
+`pipeline::compile_file_with_cfg` path and support `--json` and `--verbose`. `ubel run` and
+`ubel test` also accept `--max-steps <N>` (`>= 1`) to cap interpreter execution.
+
+**Still planned, in the order `mdix-cli` suggests:** `fmt` (blocked on a formatter existing),
+`completions`, `new` (a project template).
 
 ## CI and Workflows
 
@@ -179,11 +182,9 @@ uses stable, and the dependency versions are whatever the resolver picks.
 
 ### `services/pipeline.rs`
 
-- `run_file` lexes and parses a second time after a clean check, because the
-  AST borrows the arena that `check_source` owned and dropped. Harmless for a
-  command-line tool. A `check_with_arena` variant on the parser crate is the
-  fix if it ever matters. It now also runs sema a second time for the literal
-  width table; the same `check_with_arena` variant would remove both repeats.
+- Fixed: `pipeline::compile_file_with_cfg` runs `compile_project_with_cfg`
+  once into a caller-owned `AstArena`, so `run`, `test`, and `bench` no longer
+  lex, parse, or run sema twice after a clean check.
 
 ### Verification environment
 

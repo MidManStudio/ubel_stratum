@@ -25,6 +25,10 @@ pub struct RunArgs {
     /// least one; `UBEL_WORKERS` sets it when this flag is absent; 0 runs with no workers)
     #[arg(long, value_name = "N")]
     pub workers: Option<usize>,
+
+    /// Stop execution after N interpreter steps (must be >= 1)
+    #[arg(long, value_name = "N")]
+    pub max_steps: Option<u64>,
 }
 
 /// The worker count a run uses: the flag if there is one, else the value of `UBEL_WORKERS`, else
@@ -54,6 +58,10 @@ pub fn read_workers_env() -> Result<Option<String>, String> {
 
 pub fn run(args: RunArgs, global: &GlobalOpts) -> i32 {
     let file = args.file.display().to_string();
+    if args.max_steps == Some(0) {
+        printer::error("`--max-steps` must be at least 1");
+        return EXIT_USAGE;
+    }
     let workers = match read_workers_env().and_then(|env| resolve_workers(args.workers, env.as_deref())) {
         Ok(n)    => n,
         Err(msg) => {
@@ -61,7 +69,7 @@ pub fn run(args: RunArgs, global: &GlobalOpts) -> i32 {
             return EXIT_USAGE;
         }
     };
-    match pipeline::run_file_with(&args.file, workers) {
+    match pipeline::run_file_with_opts(&args.file, workers, args.max_steps) {
         Ok(RunOutcome::Finished)          => EXIT_OK,
         Ok(RunOutcome::Diagnostics(out))  => check::report(&file, &out, global),
         Ok(RunOutcome::RuntimeError(msg)) => {

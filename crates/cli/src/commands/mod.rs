@@ -8,6 +8,8 @@
 pub mod bench;
 pub mod build;
 pub mod check;
+pub mod debug_ast;
+pub mod debug_symbols;
 pub mod debug_tokens;
 pub mod run;
 pub mod test;

@@ -53,9 +53,10 @@ port. Not run: Rattle, AnTT, or any of its test gates.
 - A nightly dual build runs the corpus once with debug assertions off and once with them on, and
   fails if any verdict differs.
 
-**Mapping to Ubel:** run a one-time audit across `crates/core/src/sema/` and `crates/ubel_llvm/`
-for `debug_assert!` sites that guard type, tier, or borrow invariants. Any check that would hide
-a miscompilation or a wrong "clean" verdict should be upgraded to `assert!`.
+**Mapping to Ubel:** `crates/core/src/sema/` has been audited (only one site existed:
+`type_infer.rs` `instantiate_trait_shape`), and it was upgraded from `debug_assert_eq!` to
+`assert_eq!` so a generic env mismatch cannot silently mis-substitute type parameters in release
+builds. Auditing `crates/ubel_llvm/` stays deferred with the rest of the LLVM track.
 
 ## 3. Soundness ledger and planted-fault checks
 
@@ -88,9 +89,10 @@ Three concrete compiler hygiene details from `antt/`:
   AST recursively. A lightweight recursion audit would help protect `ubel check` and `ubel build`
   from hostile or deeply generated inputs.
 - **Deterministic step accounting.** `antt/docs/slow-checks.md` keeps step counts independent of
-  machine speed unless a run hits an OOM or stack limit. For Ubel's tree-walking interpreter,
-  adding optional step limits and per-item `--timings` later will make pathological tests fail
-  predictably instead of hanging.
+  machine speed unless a run hits an OOM or stack limit. Ubel's interpreter now supports
+  optional step limits via `Interpreter::set_step_limit` and `--max-steps <N>` on `ubel run`
+  and `ubel test`, stopping infinite loops and recursion cleanly. Per-item `--timings` remains
+  optional future work.
 
 ## 5. Appendable arena for future parallel checking
 
@@ -102,9 +104,9 @@ diagnostics, and output as sequential runs.
 
 **Mapping to Ubel:** `AstArena` is already arena-based. If `ubel check` or `ubel test` later
 checks multiple modules or files in parallel, committing results in deterministic input order
-preserves reproducible diagnostics without rewriting every AST handle type. (In `ubel_stratum_cli`,
-removing the double lex/parse/sema pass noted in `docs/ubel_stratum_cli.md` is an easier first
-win before adding parallelism.)
+preserves reproducible diagnostics without rewriting every AST handle type. (Done in
+`ubel_stratum_cli`: `pipeline::compile_file_with_cfg` now lets `run`, `test`, and `bench` lex,
+parse, link, and check each file once before execution.)
 
 ## 6. What to skip for now
 

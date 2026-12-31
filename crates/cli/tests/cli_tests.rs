@@ -187,6 +187,50 @@ fn a_worker_count_that_is_not_text_is_a_usage_error() {
 }
 
 #[test]
+fn debug_ast_and_debug_symbols_print_text_and_json() {
+    let src = "struct Point { x: int, y: int }\nfn add(a: int, b: int) int { return a + b }\nfn main() void { let p = Point { x = 1, y = 2 }\n println(add(p.x, p.y)) }\n";
+    let f = ubl(src);
+
+    ubel()
+        .arg("debug-ast").arg(f.path())
+        .assert().success()
+        .stdout(contains("struct Point"))
+        .stdout(contains("fn add"))
+        .stdout(contains("fn main"));
+
+    ubel()
+        .arg("debug-ast").arg(f.path()).arg("--json")
+        .assert().success()
+        .stdout(contains("\"items\""))
+        .stdout(contains("\"Point\""));
+
+    ubel()
+        .arg("debug-symbols").arg(f.path())
+        .assert().success()
+        .stdout(contains("struct Point"))
+        .stdout(contains("fn add"));
+
+    ubel()
+        .arg("debug-symbols").arg(f.path()).arg("--json")
+        .assert().success()
+        .stdout(contains("\"symbols\""))
+        .stdout(contains("\"int\""));
+}
+
+#[test]
+fn run_max_steps_stops_infinite_loop_and_rejects_zero() {
+    let inf = ubl("fn main() void {\n    loop {}\n}\n");
+    ubel()
+        .arg("run").arg(inf.path()).args(["--max-steps", "20"])
+        .assert().code(1)
+        .stderr(contains("step limit exceeded"));
+
+    ubel()
+        .arg("run").arg(inf.path()).args(["--max-steps", "0"])
+        .assert().code(2);
+}
+
+#[test]
 fn a_program_that_never_spawns_ignores_a_worker_count_of_zero() {
     let f = ubl(VALID);
     ubel()

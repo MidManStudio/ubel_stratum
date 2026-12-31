@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 
 use ubel_stratum::{ast::arena::AstArena, interpreter::Interpreter};
 use ubel_stratum_rd::modules::{
-    check_project_with_cfg, compile_project, DiskSources, SourceProvider,
+    check_project_with_cfg, compile_project_with_cfg, Checked, DiskSources, SourceProvider,
 };
 use ubel_stratum_rd::ProjectReport;
 
@@ -28,14 +28,14 @@ pub struct CheckOutcome {
 }
 
 /// The entry file as already read, and the files beside it.
-pub(crate) struct EntrySources {
-    pub(crate) name:   String,
-    source:            String,
-    disk:              DiskSources,
+struct EntrySources {
+    name:   String,
+    source: String,
+    disk:   DiskSources,
 }
 
 impl EntrySources {
-    pub(crate) fn new(path: &Path, source: String) -> Self {
+    fn new(path: &Path, source: String) -> Self {
         EntrySources {
             name:   path.file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned()),
             source,
@@ -74,27 +74,48 @@ pub fn check_file_with_cfg(path: &Path, build_test: bool) -> Result<CheckOutcome
     Ok(CheckOutcome { source: sources.source, report, elapsed: started.elapsed() })
 }
 
+/// Lex, parse, link, and check `path` once, keeping the checked AST in `arena`.
+pub fn compile_file_with_cfg<'ast>(
+    arena:      &'ast AstArena,
+    path:       &Path,
+    build_test: bool,
+) -> Result<(CheckOutcome, Option<Checked<'ast>>), CliError> {
+    let source = file_io::read_source(path)?;
+    let started = Instant::now();
+    let sources = EntrySources::new(path, source);
+    let project = compile_project_with_cfg(arena, &sources.name, &sources, build_test);
+    let outcome = CheckOutcome {
+        source:  sources.source,
+        report:  project.report,
+        elapsed: started.elapsed(),
+    };
+    Ok((outcome, project.checked))
+}
+
 pub fn run_file(path: &Path) -> Result<RunOutcome, CliError> {
-    run_file_with(path, None)
+    run_file_with_opts(path, None, None)
 }
 
 /// Like `run_file`, with a worker thread count for programs that spawn tasks. `None` leaves the
 /// number to the runtime (logical cores minus one, at least one).
 pub fn run_file_with(path: &Path, workers: Option<usize>) -> Result<RunOutcome, CliError> {
-    let outcome = check_file(path)?;
+    run_file_with_opts(path, workers, None)
+}
+
+/// Single-pass check and execute with optional worker count and interpreter step cap.
+pub fn run_file_with_opts(
+    path:      &Path,
+    workers:   Option<usize>,
+    max_steps: Option<u64>,
+) -> Result<RunOutcome, CliError> {
+    let arena = AstArena::new();
+    let (outcome, checked) = compile_file_with_cfg(&arena, path, false)?;
     if !outcome.report.is_clean() {
         return Ok(RunOutcome::Diagnostics(outcome));
     }
 
-    // The check already proved the program sound, so this cannot fail on it;
-    // it runs again only because the AST borrows an arena that the check owned
-    // and dropped. Sema resolved the width of every unsuffixed integer literal
-    // and the receivers of trait calls, which the interpreter needs.
-    let sources = EntrySources::new(path, outcome.source);
-    let arena = AstArena::new();
-    let checked = compile_project(&arena, &sources.name, &sources)
-        .checked
-        .ok_or_else(|| CliError::Internal("the program changed after it was checked".into()))?;
+    let checked = checked
+        .ok_or_else(|| CliError::Internal("checked program missing after clean check".into()))?;
     let (program, sema_ctx) = (checked.program, checked.sema);
 
     let mut interp = Interpreter::new(&arena);
@@ -103,9 +124,10 @@ pub fn run_file_with(path: &Path, workers: Option<usize>) -> Result<RunOutcome, 
     if let Some(n) = workers {
         interp.set_worker_count(n);
     }
+    interp.set_step_limit(max_steps);
     match interp.run_program(&program) {
-        Ok(())  => Ok(RunOutcome::Finished),
-        Err(e)  => Ok(RunOutcome::RuntimeError(format!("{e}"))),
+        Ok(()) => Ok(RunOutcome::Finished),
+        Err(e) => Ok(RunOutcome::RuntimeError(format!("{e}"))),
     }
 }
 

@@ -222,6 +222,10 @@ pub struct Interpreter<'ast> {
     /// operator's right kind is empty. Empty for a program with no operator
     /// impl, which keeps the arithmetic fast path untouched (`user_ops`).
     pub(crate) operator_impls: HashMap<(String, &'static str, String), FunctionId>,
+    /// Optional statement/call step budget (`--max-steps`). `None` leaves execution unbounded.
+    pub(crate) step_limit: Option<u64>,
+    /// Number of steps consumed since construction or the last `set_step_limit` call.
+    pub(crate) step_count: u64,
 }
 
 impl<'ast> Interpreter<'ast> {
@@ -264,6 +268,8 @@ impl<'ast> Interpreter<'ast> {
             has_user_display: false,
             operator_traits: HashSet::new(),
             operator_impls: HashMap::new(),
+            step_limit: None,
+            step_count: 0,
         };
         interp.register_builtins();
         interp
@@ -276,6 +282,29 @@ impl<'ast> Interpreter<'ast> {
     /// later `x + y` with a real `u8` panics with a type mismatch.
     pub fn set_int_literal_types(&mut self, types: HashMap<Span, IntSuffix>) {
         self.int_literal_types = types;
+    }
+
+    /// Cap interpreter execution at `limit` steps (`None` disables the cap).
+    /// Resets the step counter so reused interpreters start fresh.
+    pub fn set_step_limit(&mut self, limit: Option<u64>) {
+        self.step_limit = limit;
+        self.step_count = 0;
+    }
+
+    /// Total steps counted since creation or the last `set_step_limit` call.
+    pub fn steps_executed(&self) -> u64 {
+        self.step_count
+    }
+
+    pub(crate) fn tick_step(&mut self) -> Result<(), Signal> {
+        let Some(limit) = self.step_limit else {
+            return Ok(());
+        };
+        self.step_count = self.step_count.saturating_add(1);
+        if self.step_count > limit {
+            return Err(Signal::Panic(format!("step limit exceeded ({limit} steps)")));
+        }
+        Ok(())
     }
 
     /// Hand the interpreter the calls sema resolved through a trait
@@ -1114,6 +1143,7 @@ impl<'ast> Interpreter<'ast> {
     /// Uses a local enum to carry extracted body data so the immutable borrow
     /// on `self.functions` is fully released before any mutation of `self.env`.
     pub fn call_function(&mut self, id: FunctionId, args: &[Value]) -> EvalResult {
+        self.tick_step()?;
         // An async function does nothing when called: it builds a cold task, and
         // `await` runs it.
         if self.functions[id].is_async {

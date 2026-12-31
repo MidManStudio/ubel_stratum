@@ -2856,7 +2856,9 @@ impl<'a> InferCtx<'a> {
             // Every trait argument list has the trait's arity (a count
             // mistake is reported where the trait is named and the list is
             // made to fit), so `Self` is exactly at the method's base.
-            debug_assert_eq!(env.len(), shape.generics.base);
+            // Kept as `assert_eq!` in release builds so a mismatch cannot
+            // silently substitute the wrong generic parameter (docs/RATTLE_STUDY.md).
+            assert_eq!(env.len(), shape.generics.base);
             for j in 0..shape.generics.own.len() {
                 env.push(self.ctx.types.intern(SemaType::Param(j)));
             }
