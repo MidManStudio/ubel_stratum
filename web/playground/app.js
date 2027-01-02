@@ -654,24 +654,115 @@ async function boot() {
   renderTree();
   renderPanel();
 
-  // Load test fixtures via shared picker
+  // Helper to load every file of a multi-file package fixture together
+  const packageSelect = document.getElementById('package-select');
+  const packagesById = new Map();
+
+  async function loadPackageFixture(pkg) {
+    if (!pkg || !Array.isArray(pkg.files) || pkg.files.length === 0) return;
+    const entries = await Promise.all(
+      pkg.files.map(async (relPath) => {
+        const res = await fetch(`./fixtures/packages/${pkg.id}/${relPath}`);
+        if (!res.ok) throw new Error(`HTTP ${res.status} loading ${pkg.id}/${relPath}`);
+        return [relPath, await res.text()];
+      })
+    );
+    Object.keys(ws.files).forEach((k) => editor.removeFile(k));
+    ws.files = {};
+    for (const [relPath, text] of entries) {
+      ws.files[relPath] = text;
+    }
+    const entry = ws.files[pkg.entry] !== undefined ? pkg.entry : entries[0][0];
+    ws.entry = entry;
+    const rest = entries.map(([p]) => p).filter((p) => p !== entry).sort().slice(0, 4);
+    ws.openTabs = [entry, ...rest];
+    ws.active = entry;
+    lastResult = null;
+    editor.clearDiagnostics();
+    editor.openFile(entry, ws.files[entry]);
+    statusEntry.textContent = `Entry: ${ws.entry}`;
+    statusDot.className = 'status-dot';
+    statusStage.textContent = 'loaded';
+    statusCounts.textContent = `${entries.length} file(s)`;
+    problemsCountEl.textContent = '';
+    workspaceEl.classList.remove('drawer-open');
+    saveWorkspace(ws);
+    renderTabs();
+    renderTree();
+    renderPanel();
+    if (wasmReady) executeRun();
+  }
+
+  let packageNames = [];
+  try {
+    const pkgResp = await fetch('./fixtures/packages.json');
+    if (pkgResp.ok) {
+      const pkgList = await pkgResp.json();
+      if (Array.isArray(pkgList) && pkgList.length > 0) {
+        packageSelect.innerHTML = '<option value="">Choose a package…</option><option value="__starter__">Starter (main + math/vec2)</option>';
+        for (const pkg of pkgList) {
+          packagesById.set(pkg.id, pkg);
+          const opt = document.createElement('option');
+          opt.value = pkg.id;
+          opt.textContent = `${pkg.label} (${pkg.files.length} files)`;
+          packageSelect.appendChild(opt);
+          packageNames.push(`package:${pkg.id}`);
+        }
+        packageSelect.disabled = false;
+      } else {
+        packageSelect.innerHTML = '<option value="">No packages bundled</option>';
+      }
+    } else {
+      packageSelect.innerHTML = '<option value="">Packages unavailable</option>';
+    }
+  } catch {
+    packageSelect.innerHTML = '<option value="">Packages unavailable</option>';
+  }
+
+  packageSelect.addEventListener('change', async () => {
+    const id = packageSelect.value;
+    if (!id) return;
+    if (id === '__starter__') {
+      document.getElementById('reset-ws-btn').click();
+      packageSelect.value = '';
+      return;
+    }
+    const pkg = packagesById.get(id);
+    if (!pkg) return;
+    try {
+      await loadPackageFixture(pkg);
+    } catch (err) {
+      panelBodyEl.innerHTML = `<pre class="runtime-err">Failed to load package ${escapeHtml(pkg.label)}: ${escapeHtml(err && err.message ? err.message : String(err))}</pre>`;
+    }
+  });
+
+  // Load single-file test fixtures (plus package:* shortcuts) via shared picker
   const fxInput = document.getElementById('fixture-search');
   const fxList = document.getElementById('fixture-list');
   try {
     const resp = await fetch('./fixtures/manifest.json');
     if (!resp.ok) throw new Error('missing manifest');
     const manifest = await resp.json();
-    const names = Array.isArray(manifest) ? manifest : (manifest.fixtures || []);
-    if (window.UbelFixturePicker && names.length > 0) {
+    const singleNames = Array.isArray(manifest) ? manifest : (manifest.fixtures || []);
+    const allNames = [...packageNames, ...singleNames];
+    if (window.UbelFixturePicker && allNames.length > 0) {
       const picker = window.UbelFixturePicker.create({
         input: fxInput,
         list: fxList,
-        names,
-        async onSelect(fileName) {
-          const r = await fetch(`./fixtures/${fileName}`);
+        names: allNames,
+        async onSelect(selected) {
+          if (selected.startsWith('package:')) {
+            const pkg = packagesById.get(selected.slice('package:'.length));
+            if (pkg) {
+              packageSelect.value = pkg.id;
+              await loadPackageFixture(pkg);
+            }
+            return;
+          }
+          const r = await fetch(`./fixtures/${selected}`);
           if (!r.ok) return;
           const text = await r.text();
-          const target = `fixtures/${fileName}`;
+          const target = `fixtures/${selected}`;
           ws.files[target] = text;
           ws.entry = target;
           statusEntry.textContent = `Entry: ${ws.entry}`;
@@ -685,7 +776,7 @@ async function boot() {
           if (wasmReady) executeRun();
         },
       });
-      picker.setDisabled(false, 'Search fixtures…');
+      picker.setDisabled(false, 'Search fixtures or package:…');
     } else {
       fxInput.placeholder = 'Fixtures unavailable';
     }

@@ -135,11 +135,64 @@ const ubelTheme = EditorView.theme({
     textDecoration: 'underline wavy var(--tok, #C9A46A)',
     textUnderlineOffset: '2px',
   },
-  '.cm-tooltip.cm-tooltip-lint': {
-    backgroundColor: 'var(--panel, #211D19)',
-    color: 'var(--text, #EDE6DA)',
-    border: '1px solid var(--border, #3A342C)',
+  '.cm-tooltip': {
+    backgroundColor: '#1F1B17',
+    color: '#F5EFE6',
+    border: '1px solid #4A4238',
     borderRadius: '6px',
+    boxShadow: '0 8px 24px rgba(0, 0, 0, 0.55)',
+  },
+  '.cm-tooltip.cm-tooltip-lint': {
+    backgroundColor: '#1F1B17',
+    color: '#F5EFE6',
+    border: '1px solid #4A4238',
+    borderRadius: '6px',
+    padding: '0',
+    overflow: 'hidden',
+  },
+  '.cm-tooltip-section:not(:first-child)': {
+    borderTop: '1px solid #3A342C',
+  },
+  '.cm-diagnostic': {
+    backgroundColor: '#1F1B17',
+    color: '#F5EFE6',
+    padding: '8px 10px',
+    fontFamily: 'var(--font-mono)',
+    fontSize: '12.5px',
+    lineHeight: '1.45',
+  },
+  '.cm-diagnostic-error': {
+    borderLeft: '4px solid #FF8A80',
+  },
+  '.cm-diagnostic-warning': {
+    borderLeft: '4px solid #F7D48C',
+  },
+  '.cm-diagnosticText': {
+    color: '#F5EFE6',
+  },
+  '.cm-diagnosticSource': {
+    display: 'inline-block',
+    marginTop: '4px',
+    padding: '1px 6px',
+    borderRadius: '4px',
+    fontSize: '11px',
+    fontWeight: '600',
+    opacity: '1',
+    backgroundColor: 'rgba(255, 138, 128, 0.16)',
+    color: '#FFB4AD',
+  },
+  '.cm-diagnostic-warning .cm-diagnosticSource': {
+    backgroundColor: 'rgba(247, 212, 140, 0.18)',
+    color: '#F7D48C',
+  },
+  '.cm-diagnosticAction': {
+    backgroundColor: '#2A2520',
+    color: '#F5EFE6',
+    border: '1px solid #4A4238',
+  },
+  '.cm-panel.cm-panel-lint ul [aria-selected]': {
+    backgroundColor: '#2A2520',
+    color: '#F5EFE6',
   },
   '.cm-panels': {
     backgroundColor: 'var(--panel, #211D19)',
@@ -157,7 +210,7 @@ const ubelTheme = EditorView.theme({
     color: 'var(--text, #EDE6DA)',
     border: '1px solid var(--border, #3A342C)',
   },
-});
+}, { dark: true });
 
 function toCmDiagnostics(doc, items) {
   const len = doc.length;

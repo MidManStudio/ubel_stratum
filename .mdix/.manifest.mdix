@@ -1,20 +1,20 @@
 @CONFIG(
   version    -> "1.0.0"
-  generated  -> "2027-01-02T03:25:25Z"
+  generated  -> "2027-01-02T04:36:26Z"
   debug_mode -> "off"
 )
 
 @DATA(
   template      = ".mdix/patches/patch.mdix"
-  template_hash = "b9c43a071066"
-  last_run      = "2027-01-02T03:25:25Z"
+  template_hash = "f5dc7092b18b"
+  last_run      = "2027-01-02T04:36:26Z"
   new_this_run  = 0
   overridden    = 0
   skipped       = 0
   deleted       = 0
   renamed       = 0
   moved         = 0
-  updated       = 0
+  updated       = 1
 
   created_files::
     ".mdix/replacements/replacements.mdix"
@@ -59,6 +59,7 @@
     "docs/BLOOD_STUDY.md"
     "docs/RATTLE_STUDY.md"
     "docs/ubel_stratum_lsp.md"
+    "scripts/build_fixture_manifest.py"
     "self-hosted/main.ubl"
     "self-hosted/tokenizer/README.md"
     "self-hosted/tokenizer/chars.ubl"
