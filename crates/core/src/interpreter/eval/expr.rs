@@ -253,7 +253,8 @@ pub fn eval_expr<'ast>(interp: &mut Interpreter<'ast>, expr: &Expr<'ast>) -> Eva
         // aliases correctly for free. Plain passthrough is a real,
         // documented gap for scalar-typed borrows specifically — see
         // write_lvalue's ExprKind::Deref arm below for the write side.
-        ExprKind::Borrow { place, .. } => eval_expr(interp, place),
+        // A reference to a `Unique<T>` is a reference to what it owns (D32, S4c).
+        ExprKind::Borrow { place, .. } => eval_expr(interp, place).map(crate::interpreter::eval::unique_ops::borrowed),
 
         // ── Dereference: *place / deref place ──────────────────────
         // Read side only — see the write-through-deref note above.
@@ -1053,7 +1054,7 @@ fn read_lvalue<'ast>(interp: &mut Interpreter<'ast>, target: &'ast Expr<'ast>) -
 }
 
 /// Write a value to an lvalue expression.
-fn write_lvalue<'ast>(
+pub(crate) fn write_lvalue<'ast>(
     interp: &mut Interpreter<'ast>,
     target: &'ast Expr<'ast>,
     value:  Value,
@@ -1356,6 +1357,10 @@ fn eval_call_with_receiver<'ast>(
     raw_args:     &'ast [crate::ast::expressions::Arg<'ast>],
     callee_span:  crate::ast::common::Span,
 ) -> EvalResult {
+    // `take` on a `Unique<T>?` and `get` through a reference (S4c).
+    if let Some(result) = crate::interpreter::eval::unique_ops::marked_call(interp, recv_expr, callee_span) {
+        return result;
+    }
     // Case 1: static call — receiver is a bare identifier naming a type.
     if let ExprKind::Ident(type_name) = &recv_expr.kind {
         // `Pool.new()` needs the interpreter's own ambient

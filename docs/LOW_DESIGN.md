@@ -1,6 +1,6 @@
 # The LOW ownership model (D32)
 
-Status: **DECIDED by the owner on 2026-12-15 (chat 16), all of it provisional.** Slices S1, S2, S3a, S3b1, S3b2, S4a and S4b are built; S4c, S5 and S6 are not.
+Status: **DECIDED by the owner on 2026-12-15 (chat 16), all of it provisional.** Slices S1, S2, S3a, S3b1, S3b2, S4a, S4b and S4c1 are built; S4c2, S5 and S6 are not.
 This page is the design of roadmap item B3 (docs/LLVM_ROADMAP.md): how LOW makes, holds and frees values. It follows
 the owner's choices, one question at a time, and lists the small decisions made along the way so they can be
 overruled. Where this page and an older note disagree, this page is newer.
@@ -108,7 +108,8 @@ would need to be looked at again (the same assumption D31 makes; slice 5 of the 
 | S3b2 | `Unique.new`, malloc and automatic drop at scope end (a one-byte drop flag per owner) for a pure-data `T`, and the five operations above, natively | emitter. **Built.** |
 | S4a | Moves by place: partial moves as in Rust; nothing moves out of a reference or an element | sema. **Built.** |
 | S4b | Drop code and partial moves for a struct that holds a `Unique` | emitter, interpreter. **Built.** |
-| S4c | Optional `Unique` fields (lists, trees), `take()` leaving `null`, `&Unique<T>` where `&T` is expected; a long chain dropped in a loop, not by recursion | sema, interpreter, emitter |
+| S4c1 | Optional `Unique` fields in `check` and `run`: `&Unique<T>` where `&T` is expected, `&n.next` as an optional reference, `take()` leaving `null` | sema, interpreter. **Built.** |
+| S4c2 | The same natively (lists, trees), with a long chain dropped in a loop, not by recursion | emitter |
 | S5 | Scanned blocks for a `T` that holds GC references: an intrusive registry (the global-root array is append-only and has no remove) | runtime, emitter |
 | S6 | The LOW binary-trees benchmark (manual track). Needs optionals as struct fields in the emitter, a known limit | emitter |
 
@@ -189,7 +190,7 @@ Owner, 2026-12-26, provisional: moving a `Unique` out of a struct field is a par
 
 Small decisions, for the owner to overrule: the prelude's `Hasher` never moves (`Hash.hash` takes it by value and the caller still calls `finish`; Rust would take `&mut Hasher`); `match` moves its subject only if an arm binds a name; a destructuring `let` still moves the whole value.
 
-Known gaps: closure bodies, and `if`, `match` and blocks used as values, are not descended; a deferred expression is checked where `defer` is written; names are not scoped. There is no `&Unique<T>` to `&T` coercion, so a list cannot be walked with `&n.next` (it passed before only because the field was untyped); S4c needs it. (The native order of an assignment's index and value, different at the time, was fixed in S4b.)
+Known gaps: closure bodies, and `if`, `match` and blocks used as values, are not descended; a deferred expression is checked where `defer` is written; names are not scoped. S4c1 added the `&Unique<T>` to `&T` coercion that walking a list with `&n.next` needs. (The native order of an assignment's index and value, different at the time, was fixed in S4b.)
 
 ### S4b (built, chat 19): drop code for a struct with a `Unique`
 
@@ -199,12 +200,25 @@ Small decisions, for the owner to overrule. Refused natively: such a struct insi
 
 Known gaps: the borrow checker does not refuse a move while a kept reference lends the value, so `ubel check` and the interpreter accept `let r = &h` followed by a move of `h` (the native build refuses to keep the reference); a call that lends and moves the same value is refused in sema. Sema accepts `h.data.set(v)` through `&H`. The sanitizer runs do not instrument the generated code, since clang wants `sanitize_address` on each function of its IR input; with it added by hand, the examples that build ran clean.
 
+### S4c1 (built, chat 20): optional `Unique` fields in `check` and `run`
+
+Owner, 2027-01-01, provisional: `&n.next` on a `Unique<T>?` field is an optional reference that `or` and `match` unwrap, as in Rust, with no narrowing after `!= null`; using a `null` node stays a run-time panic, which the native build is to trap with the same message; S4c comes before the borrow checker fix.
+
+`&Unique<T>` is accepted where `&T` is expected, and `&Unique<T>?` where `&T?` is; `null` is a value of `&T?`; `or return`, `or break` and `or continue` take the `?` off a reference, and so does a `match` binding after a `null` arm (on a reference to an optional, and on an optional `Unique`); `take()` on a `Unique<T>?` moves the box out and leaves `null`; a field read through an optional `Unique` has the field's type. That last one closes a hole: `let a = cur.next` followed by `let b = cur.next` passed `ubel check`.
+
+The interpreter needs no types for references: a run-time `&` of a `Unique` is what it owns. `take` on an optional, and `get` through a reference, are marked in `trait_call_sites` (`OPTIONAL_TAKE`, `REFERENCE_GET`), so no caller of the interpreter changed. Code: `sema/type_infer/unique_refs.rs`, `interpreter/eval/unique_ops.rs`, `crates/rd_parser/tests/unique_optional.rs`. `ubel build` still refuses all of it; that is S4c2.
+
+Small decisions, for the owner to overrule: `take` and `set` through a reference to a `Unique` are TYPE-104, and `get` still reads; the optional `take` comes before a `take` the owned struct declares, as `Option::take` would; `take` leaves a local or an element `null` as it does a field.
+
+Known gaps: sema does not refuse writes or a `take` through a shared `&Node` (`n.value = 5` is accepted); there is no `or <value>` (`n or 5` is read as a boolean `or`); in a `void` function, `or return` takes the next line as its value unless it ends in `;`.
+
 ## 5. Open questions
 
 * (Answered by the owner for S2: a `@copy` struct is copied at the boundary and any other struct is aliased, the caller's later use unchecked. Built in S2c and S2d.)
 * Nested value structs in LOW (an inline layout, or a second slot with a deep copy): needed to lift the second refusal.
 * A LOW list and a LOW string type (a byte buffer owned by a `Unique`): where `s.to_cstr()` of FFI slice 2b-2 would land.
-* (Answered by S4a: reading and borrowing such a field through `&` works, moving it out is `MOVE-003`. Still open for S4c: passing `&h.data` where a `&T` is expected.)
+* (Answered by S4a and S4c1: reading and borrowing such a field through `&` works, moving it out is `MOVE-003`, and `&h.data` passes where a `&T` is expected.)
+* Should `or return` read a value only from its own line? Asked in chat 20, not answered.
 
 ## 6. Not verified
 

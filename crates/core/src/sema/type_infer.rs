@@ -137,6 +137,7 @@ mod channels;
 mod waits;
 mod time;
 mod scopes;
+mod unique_refs;
 mod scope_borrows;
 use self::impl_patterns::{ImplGuard, ImplPattern};
 use std::rc::Rc;
@@ -4991,8 +4992,11 @@ impl<'a> InferCtx<'a> {
             StmtKind::Match { scrutinee, arms } => {
                 let scrutinee_ty = self.infer_expr(scrutinee);
                 let mut coverage = Vec::with_capacity(arms.len());
+                let mut past_null = false;
                 for arm in arms.iter() {
-                    let cov = self.check_pattern(&arm.pattern, scrutinee_ty);
+                    let seen = if past_null { self.after_null_arm(scrutinee_ty) } else { scrutinee_ty };
+                    past_null |= arm.guard.is_none() && matches!(arm.pattern.kind, PatternKind::Literal(Literal::Null));
+                    let cov = self.check_pattern(&arm.pattern, seen);
                     if let Some(g) = arm.guard { self.infer_expr(g); }
                     match &arm.body {
                         MatchArmBody::Expr(e)  => { self.infer_expr(e); }
@@ -6147,6 +6151,10 @@ impl<'a> InferCtx<'a> {
                         if let Some(ret) = self.unique_builtin_method(receiver_ty, field, args, expr.span) {
                             return ret;
                         }
+                        // An optional one, or one behind a reference (S4c).
+                        if let Some(ret) = self.optional_unique_method(receiver_ty, field, args, callee.span, expr.span) {
+                            return ret;
+                        }
                         let bare_recv = self.peel_wrappers(receiver_ty);
                         // A `dyn` receiver: the method comes from the trait, as
                         // through a bound, at the tier the trait declares.
@@ -6377,7 +6385,8 @@ impl<'a> InferCtx<'a> {
                 // the table has no entry to read for it.
                 if receiver_ty == TypeId::ERROR { return TypeId::ERROR; }
                 // A field is reached through `&`, `Unique`, `Shared`, `SyncShared` and a lock guard, as a method is
-                // (AS4c, S4a).
+                // (AS4c, S4a). An optional `Unique` too (S4c).
+                let receiver_ty = self.past_optional_unique(receiver_ty);
                 let receiver_ty = self.peel_wrappers(receiver_ty);
                 if let SemaType::Named { def, args } = self.ctx.types.get(receiver_ty).clone() {
                     if let Some(fields) = self.struct_fields.get(&def).cloned() {
@@ -6747,8 +6756,11 @@ impl<'a> InferCtx<'a> {
                 let void_ty = self.void_ty();
                 let mut result = void_ty;
                 let mut coverage = Vec::with_capacity(m.arms.len());
+                let mut past_null = false;
                 for arm in m.arms.iter() {
-                    let cov = self.check_pattern(&arm.pattern, scrutinee_ty);
+                    let seen = if past_null { self.after_null_arm(scrutinee_ty) } else { scrutinee_ty };
+                    past_null |= arm.guard.is_none() && matches!(arm.pattern.kind, PatternKind::Literal(Literal::Null));
+                    let cov = self.check_pattern(&arm.pattern, seen);
                     if let Some(g) = arm.guard { self.infer_expr(g); }
                     let arm_ty = match &arm.body {
                         MatchArmBody::Expr(e)  => self.infer_expr(e),
@@ -7994,6 +8006,8 @@ impl<'a> InferCtx<'a> {
     }
 
     fn unwrap_optional(&mut self, ty: TypeId) -> TypeId {
+        // `&n.next or ...` is a reference to what is there (D32, S4c).
+        if let Some(through) = self.unwrap_reference_optional(ty) { return through; }
         let resolved = self.apply(ty);
         match self.ctx.types.get(resolved) {
             SemaType::Optional(inner) => *inner,
@@ -8466,6 +8480,12 @@ impl<'a> InferCtx<'a> {
                 // type-check as the documented way to test for "empty."
                 (SemaType::Null, SemaType::Optional(_))
                 | (SemaType::Optional(_), SemaType::Null) => return true,
+                // A reference to an optional is an optional reference (S4c): `null` is one of its values.
+                (SemaType::Null, SemaType::Reference { inner, .. })
+                | (SemaType::Reference { inner, .. }, SemaType::Null) => {
+                    let resolved = self.apply(*inner);
+                    return matches!(self.ctx.types.get(resolved), SemaType::Optional(_));
+                }
                 // `Optional<T>` also compares directly against a bare
                 // `T`, not just `Optional<T>`/`Null` — matches how most
                 // languages treat nullable equality (`maybeInt == 5`

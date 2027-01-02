@@ -128,6 +128,8 @@ impl<'a> InferCtx<'a> {
     /// value: the found type is accepted when the expected one is `dyn Trait`
     /// (inside the same wrappers) and the found type implements the trait.
     pub(super) fn unify_coerce(&mut self, expected: TypeId, found: TypeId, span: Span) {
+        // `&Unique<T>` where `&T` is wanted (D32, S4c).
+        if self.try_unique_reference(expected, found, span) { return; }
         if self.try_dyn_coercion(expected, found, span) { return; }
         self.unify(expected, found, span);
     }

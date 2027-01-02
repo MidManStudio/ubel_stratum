@@ -16,6 +16,7 @@ pub mod spawn;
 pub mod display;
 pub mod sync_ops;
 pub mod sync_prims;
+mod unique_ops;
 pub mod time_prims;
 
 #[cfg(test)]

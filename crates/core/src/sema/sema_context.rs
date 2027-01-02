@@ -51,6 +51,11 @@ pub struct BenchFnMeta {
     pub has_bencher: bool,
 }
 
+/// Marks that `type_infer/unique_refs.rs` leaves in `trait_call_sites` for the interpreter (D32, S4c). They are not
+/// trait names; the interpreter looks every method call up there anyway.
+pub const OPTIONAL_TAKE: &str = "?optional-take";
+pub const REFERENCE_GET: &str = "?reference-get";
+
 /// The complete output of semantic analysis for one compilation unit.
 ///
 /// Pass this alongside `Program<'ast>` to any downstream consumer.
