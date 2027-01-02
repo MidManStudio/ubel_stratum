@@ -1091,7 +1091,7 @@ fn parse_opt_chain<'ast, 'tok>(p: &mut Parser<'ast, 'tok>, target: &'ast Expr<'a
 
 fn parse_or_else_rhs<'ast, 'tok>(p: &mut Parser<'ast, 'tok>) -> Option<OrElseFallback<'ast>> {
     match p.cursor.peek().clone() {
-        TokenType::Return   => { p.cursor.advance(); let v = if p.can_start_expr() { Some(parse_expr(p)?) } else { None }; Some(OrElseFallback::Return(v)) }
+        TokenType::Return   => { let line = p.cursor.advance().span.line; let v = if p.value_follows(line) { Some(parse_expr(p)?) } else { None }; Some(OrElseFallback::Return(v)) }
         TokenType::Break    => { p.cursor.advance(); Some(OrElseFallback::Break) }
         TokenType::Continue => { p.cursor.advance(); Some(OrElseFallback::Continue) }
         _                   => { Some(OrElseFallback::Expr(parse_expr(p)?)) }

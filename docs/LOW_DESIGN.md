@@ -210,7 +210,7 @@ The interpreter needs no types for references: a run-time `&` of a `Unique` is w
 
 Small decisions, for the owner to overrule: `take` and `set` through a reference to a `Unique` are TYPE-104, and `get` still reads; the optional `take` comes before a `take` the owned struct declares, as `Option::take` would; `take` leaves a local or an element `null` as it does a field.
 
-Known gaps: sema does not refuse writes or a `take` through a shared `&Node` (`n.value = 5` is accepted); there is no `or <value>` (`n or 5` is read as a boolean `or`); in a `void` function, `or return` takes the next line as its value unless it ends in `;`.
+Known gaps: sema does not refuse writes or a `take` through a shared `&Node` (`n.value = 5` is accepted); there is no `or <value>` (`n or 5` is read as a boolean `or`); `or return` took the next line as its value (fixed right after S4c1: a value now starts on the keyword's own line).
 
 ## 5. Open questions
 
@@ -218,7 +218,7 @@ Known gaps: sema does not refuse writes or a `take` through a shared `&Node` (`n
 * Nested value structs in LOW (an inline layout, or a second slot with a deep copy): needed to lift the second refusal.
 * A LOW list and a LOW string type (a byte buffer owned by a `Unique`): where `s.to_cstr()` of FFI slice 2b-2 would land.
 * (Answered by S4a and S4c1: reading and borrowing such a field through `&` works, moving it out is `MOVE-003`, and `&h.data` passes where a `&T` is expected.)
-* Should `or return` read a value only from its own line? Asked in chat 20, not answered.
+* (Answered by the owner in chat 20: `return`, `or return` and `break` take a value only from their own line, because a new line ends the statement. Only these three follow that rule so far.)
 
 ## 6. Not verified
 

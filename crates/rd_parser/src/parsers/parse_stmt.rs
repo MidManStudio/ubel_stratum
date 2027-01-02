@@ -148,8 +148,8 @@ fn parse_short_decl<'ast, 'tok>(p: &mut Parser<'ast, 'tok>) -> Option<StmtKind<'
 // ── return / fail ─────────────────────────────────────────────────────────────
 
 fn parse_return_stmt<'ast, 'tok>(p: &mut Parser<'ast, 'tok>) -> Option<StmtKind<'ast>> {
-    p.cursor.advance(); // `return`
-    let value = if p.can_start_expr() { Some(parse_expr::parse_expr(p)?) } else { None };
+    let line = p.cursor.advance().span.line; // `return`
+    let value = if p.value_follows(line) { Some(parse_expr::parse_expr(p)?) } else { None };
     Some(StmtKind::Return(value))
 }
 
@@ -341,8 +341,8 @@ fn parse_loop_stmt<'ast, 'tok>(p: &mut Parser<'ast, 'tok>) -> Option<StmtKind<'a
 }
 
 fn parse_break_stmt<'ast, 'tok>(p: &mut Parser<'ast, 'tok>) -> Option<StmtKind<'ast>> {
-    p.cursor.advance(); // `break`
-    let value = if p.can_start_expr() { Some(parse_expr::parse_expr(p)?) } else { None };
+    let line = p.cursor.advance().span.line; // `break`
+    let value = if p.value_follows(line) { Some(parse_expr::parse_expr(p)?) } else { None };
     Some(StmtKind::Break(value))
 }
 

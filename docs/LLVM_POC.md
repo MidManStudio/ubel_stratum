@@ -1323,6 +1323,7 @@ orientation, not measurement.
 
 ## Log
 
+- 2027-01-02 (chat 20): **`return`, `or return` and `break` take a value only from their own line (owner).** A bare `or return` in a `void` function no longer swallows the next statement. The value after `or return` is now name-, type- and tier-checked; all three passes skipped it.
 - 2027-01-01 (chat 20): **S4c1 built: optional `Unique` fields in `check` and `run` (provisional).** `&n.next` is an optional reference unwrapped by `or` or `match`, `take()` leaves `null`, and a field read through an optional `Unique` is typed, which closes a missed double move. `ubel build` still refuses these (S4c2). `sema/type_infer/unique_refs.rs`, `interpreter/eval/unique_ops.rs`, `docs/LOW_DESIGN.md`.
 - 2026-12-31 (chat 19): **S4b built: a LOW struct that holds a `Unique`, natively (provisional).** Per-part drop flags, partial moves, borrows. Found on the way: reading freed memory through a kept or same-call reference (now refused), and that the sanitizer runs never instrumented generated code. Details: docs/LOW_DESIGN.md.
 - 2026-12-28 (chat 19): **S4a built: moves by place (provisional).** Partial moves as in Rust, in `sema/move_paths.rs`. Closes holes where a second move passed `ubel check`, and accepts `p = wrap(p)`. Open: the native build and the interpreter order `xs[i()] = v()` differently. Details: docs/LOW_DESIGN.md.

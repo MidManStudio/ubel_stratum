@@ -995,7 +995,8 @@ on 8 MB. In a browser the overflow runs off the start of linear memory and shows
   own parenthesis to the call and left the call's closing `)` dangling (`PARSE-001`). Tests:
   `tests/call_and_return_parsing.rs`.
 - **`can_start_expr` mirrors `parse_prefix`.** `return`, `break` and `or return` read a value only when
-  the next token can start an expression. The list left out `DoubleLit`, `TypedIntLit` and the
+  the next token, on the keyword's own line, can start an expression (`Parser::value_follows`: a new line ends the
+  statement). The list left out `DoubleLit`, `TypedIntLit` and the
   built-in collection names (`List`, `Dictionary`, `Set`, `Queue`, `Stack`, `InlineList`), so
   `return 3.0 * r`, `return 5u32` and `return List.new()` parsed as a bare `return` followed by a
   dead statement, and the function returned `void` (`TYPE-101`, expected `double`, found `void`). The

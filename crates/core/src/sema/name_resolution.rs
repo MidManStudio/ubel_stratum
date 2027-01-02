@@ -877,7 +877,8 @@ fn resolve_expr<'ast>(&mut self, expr: &Expr<'ast>) {
         }
         ExprKind::OrElse { expr: e, fallback } => {
             self.resolve_expr(e);
-            if let crate::ast::expressions::OrElseFallback::Expr(fb) = fallback {
+            use crate::ast::expressions::OrElseFallback;
+            if let OrElseFallback::Expr(fb) | OrElseFallback::Return(Some(fb)) = fallback {
                 self.resolve_expr(fb);
             }
         }

@@ -460,7 +460,7 @@ impl<'a> TierChecker<'a> {
             }
             ExprKind::OrElse { expr: inner, fallback } => {
                 self.check_expr(inner);
-                if let OrElseFallback::Expr(fb) = fallback {
+                if let OrElseFallback::Expr(fb) | OrElseFallback::Return(Some(fb)) = fallback {
                     self.check_expr(fb);
                 }
             }

@@ -413,6 +413,12 @@ impl<'ast, 'tok> Parser<'ast, 'tok> {
             TokenType::Deref
         )
     }
+
+    /// Whether `return`, `or return` or `break`, written on line `keyword`, has a value: one that starts on that
+    /// same line. A new line ends the statement, so the next line is never read as the value.
+    pub(crate) fn value_follows(&self, keyword: usize) -> bool {
+        self.cursor.current_span().line == keyword && self.can_start_expr()
+    }
 }
 
 // ── Static capacity module (kept for backward compat in parse_attr.rs) ───────

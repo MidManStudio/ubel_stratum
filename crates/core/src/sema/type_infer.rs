@@ -127,6 +127,7 @@ use crate::sema::type_table::{ArenaId, PoolId, SemaType, SyncKind, TypeId};
 
 mod impl_patterns;
 mod dyn_trait;
+mod returns;
 mod builtin_ops;
 mod marker_traits;
 mod task_send;
@@ -4937,22 +4938,7 @@ impl<'a> InferCtx<'a> {
             }
             StmtKind::Expr(e) => self.infer_expr(e),
             StmtKind::Return(maybe_e) => {
-                if let (Some(e), Some(expected)) = (*maybe_e, self.current_return) {
-                    let expected_inner = match self.ctx.types.get(expected) {
-                        SemaType::Fallible(inner) => *inner,
-                        _ => expected,
-                    };
-                    self.hint_array_for(expected_inner, e);
-                }
-                let ret = maybe_e.map(|e| self.infer_expr(e))
-                    .unwrap_or_else(|| self.void_ty());
-                if let Some(expected) = self.current_return {
-                    let expected_inner = match self.ctx.types.get(expected) {
-                        SemaType::Fallible(inner) => *inner,
-                        _ => expected,
-                    };
-                    self.unify_coerce(expected_inner, ret, stmt.span);
-                }
+                self.check_return(*maybe_e, stmt.span);
                 // NOT void_ty(): a block's trailing statement type matters
                 // for expression-bodied lambdas (`fn(x) x * 2`), which unify
                 // it against the lambda's inferred return type. A `return`
@@ -6780,6 +6766,10 @@ impl<'a> InferCtx<'a> {
                 if let OrElseFallback::Expr(fb) = fallback {
                     let fb_ty = self.infer_expr(fb);
                     self.unify(inner_ty, fb_ty, expr.span);
+                }
+                // `or return v` returns `v` like any `return`.
+                if let OrElseFallback::Return(value) = fallback {
+                    self.check_return(*value, expr.span);
                 }
                 self.unwrap_optional(inner_ty)
             }
