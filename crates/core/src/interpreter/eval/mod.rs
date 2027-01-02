@@ -194,6 +194,9 @@ pub struct Interpreter<'ast> {
     /// the real name does, and the values they build carry the REAL type
     /// name (never the alias). Empty for a program with no such alias.
     pub(crate) type_aliases: HashMap<String, String>,
+    /// Every `type` alias and what it names, for `as`: a cast to an alias has
+    /// to convert as a cast to the type behind it does.
+    alias_types: HashMap<String, &'ast Type<'ast>>,
     /// Every declared trait's name. A call written `Trait.method(value)` is
     /// recognised by the first path segment being one of these.
     pub(crate) trait_names: std::collections::HashSet<String>,
@@ -271,6 +274,7 @@ impl<'ast> Interpreter<'ast> {
             int_literal_types: HashMap::new(),
             statics: HashMap::new(),
             type_aliases: HashMap::new(),
+            alias_types: HashMap::new(),
             trait_names: std::collections::HashSet::new(),
             trait_method_table: HashMap::new(),
             trait_call_sites: HashMap::new(),
@@ -576,6 +580,7 @@ impl<'ast> Interpreter<'ast> {
         for item in program.items.iter().copied() {
             match item {
                 Item::TypeAlias(a) => {
+                    self.alias_types.insert(a.name.to_string(), a.ty);
                     if let TypeKind::Named { path, .. } = a.ty.kind {
                         if let Some(target) = path.last() {
                             self.type_aliases.insert(a.name.to_string(), target.to_string());
@@ -1356,6 +1361,17 @@ impl<'ast> Interpreter<'ast> {
                 }
             }
         }
+    }
+
+    /// `ty` with `type` aliases followed, so that a cast sees the type it
+    /// converts to. The hop limit guards the same case as `canonical_type`'s.
+    pub(crate) fn cast_target(&self, mut ty: &'ast Type<'ast>) -> &'ast Type<'ast> {
+        for _ in 0..64 {
+            let TypeKind::Named { path: [name], .. } = ty.kind else { break };
+            let Some(next) = self.alias_types.get(*name) else { break };
+            ty = next;
+        }
+        ty
     }
 
     /// The real type name behind `name`: follows `type` aliases to a

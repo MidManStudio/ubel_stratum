@@ -230,6 +230,8 @@ verified safe.
 
 ## Known gaps, tracked rather than hidden
 
+- The variable of a range loop (`for i in 0 .. n`) has no type yet, so a wrong use of it, such as
+  `let s: string = i`, passes `ubel check` and fails when the program runs
 - Arguments to built-in collection methods are not type-checked, so
   `list.push(200)` on a `List<u8>` stores a plain `int` and a later
   `list[0] + 100` fails when the program runs

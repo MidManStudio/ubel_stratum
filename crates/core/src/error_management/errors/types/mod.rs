@@ -155,6 +155,14 @@ pub enum TypeError {
 
     /// A write to, a mutable borrow of or a move of data that a task of a scope borrows, inside the
     /// block of the scope (AS6): the task may still be reading it until the block ends.
+    InvalidCast {
+        from: String,
+        to:   String,
+        /// What to write instead, when there is a plain answer.
+        help: Option<String>,
+        span: Span,
+    },
+
     ScopeBorrowConflict {
         /// What the block does to the place: `write to`, `mutably borrow` or `move`.
         action: String,
@@ -643,6 +651,7 @@ impl TypeError {
             TypeError::ChannelNotSend             { span, .. } => *span,
             TypeError::ScopeNotInUsing            { span, .. } => *span,
             TypeError::ScopeBorrowConflict        { span, .. } => *span,
+            TypeError::InvalidCast                { span, .. } => *span,
             TypeError::GuardNotInUsing            { span, .. } => *span,
             TypeError::WriteThroughReadGuard      { span, .. } => *span,
             TypeError::GuardAcrossAwait           { span, .. } => *span,
@@ -744,6 +753,9 @@ impl TypeError {
 
             TypeError::ScopeNotInUsing { .. } =>
                 "`Task.scope()` opens a scope, which has to be bound by `using`, or nothing waits for its tasks".to_string(),
+
+            TypeError::InvalidCast { from, to, .. } =>
+                format!("cannot cast `{}` to `{}` with `as`", from, to),
 
             TypeError::ScopeBorrowConflict { action, place, .. } =>
                 format!("cannot {} `{}` while a task of this scope borrows it: the task may still be reading it until the block ends", action, place),
@@ -956,6 +968,9 @@ impl TypeError {
             TypeError::ScopeNotInUsing { .. } =>
                 Some("bind the scope with `using`: `using let s = Task.scope() { ... }`".to_string()),
 
+            TypeError::InvalidCast { help, .. } =>
+                help.clone(),
+
             TypeError::ScopeBorrowConflict { .. } =>
                 Some("change the data after the block, or give the task a copy (`s.spawn(work(x))` instead of `s.spawn(work(&x))`)".to_string()),
 
@@ -1161,6 +1176,7 @@ impl crate::error_management::render::Diagnosable for TypeError {
             TypeError::ScopeNotInUsing { .. }            => "TYPE-156",
             TypeError::ScopeBorrowConflict { .. }        => "TYPE-157",
             TypeError::MissingField { .. }               => "TYPE-158",
+            TypeError::InvalidCast { .. }                => "TYPE-159",
             TypeError::GuardNotInUsing { .. }            => "TYPE-152",
             TypeError::WriteThroughReadGuard { .. }      => "TYPE-153",
             TypeError::GuardAcrossAwait { .. }           => "TYPE-154",

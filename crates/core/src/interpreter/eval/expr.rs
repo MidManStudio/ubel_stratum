@@ -273,7 +273,7 @@ pub fn eval_expr<'ast>(interp: &mut Interpreter<'ast>, expr: &Expr<'ast>) -> Eva
         // ── Type cast: expr as Type ───────────────────────────────
         ExprKind::As { expr: inner, ty } => {
             let val = eval_expr(interp, inner)?;
-            eval_cast(val, ty)
+            eval_cast(interp, val, ty)
         }
 
         // ── Array literal: [a, b, c] ──────────────────────────────
@@ -2232,6 +2232,8 @@ macro_rules! int_cast_arm {
             Value::Float(f)  => Ok(Value::$Variant(f as $ty)),
             Value::Double(d) => Ok(Value::$Variant(d as $ty)),
             Value::Bool(b)   => Ok(Value::$Variant(if b { 1 as $ty } else { 0 as $ty })),
+            // A `char` is its code point, narrowed like any other integer.
+            Value::Char(c)   => Ok(Value::$Variant(c as u32 as $ty)),
             Value::Str(ref s) => s.parse::<$ty>()
                 .map(Value::$Variant)
                 .map_err(|_| Signal::Panic(format!("cannot cast '{}' to {}", s, $name))),
@@ -2240,8 +2242,14 @@ macro_rules! int_cast_arm {
     };
 }
 
-fn eval_cast<'ast>(val: Value, ty: &'ast Type<'ast>) -> EvalResult {
+fn eval_cast<'ast>(interp: &Interpreter<'ast>, val: Value, ty: &'ast Type<'ast>) -> EvalResult {
+    let ty = interp.cast_target(ty);
     match ty.kind {
+        // `null` stays `null`; a value converts as it would without the `?`.
+        TypeKind::Optional(inner) => match val {
+            Value::Null => Ok(Value::Null),
+            value => eval_cast(interp, value, inner),
+        },
         // 64-bit signed family: `int`/`long`/`i64`/`isize` all share the
         // same `Value::Int(i64)` runtime width (see `Value`'s own doc
         // comment on why), so casting between any of them and an
@@ -2305,6 +2313,13 @@ fn eval_cast<'ast>(val: Value, ty: &'ast Type<'ast>) -> EvalResult {
             other => Err(Signal::Panic(format!("cannot cast {} to double", other.type_name()))),
         },
         TypeKind::Str => Ok(Value::str_from(val.to_string())),
+        // Sema lets a `u8`, and a literal from 0 to 255, become a `char`.
+        TypeKind::Char => match val {
+            Value::Char(c) => Ok(Value::Char(c)),
+            Value::U8(n)   => Ok(Value::Char(n as char)),
+            Value::Int(n) if (0..=255).contains(&n) => Ok(Value::Char(n as u8 as char)),
+            other => Err(Signal::Panic(format!("cannot cast {} to char", other.type_name()))),
+        },
         TypeKind::Bool => {
             let b = val.is_truthy()?;
             Ok(Value::Bool(b))

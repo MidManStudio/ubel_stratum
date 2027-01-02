@@ -1,0 +1,73 @@
+// tests/fixtures/ok_casts_combined.ubl
+// Casts among the rest of the language: a scanner over `chars()`, a loop
+// variable, a cast through a reference and in a const, trait objects and an
+// upcast to a supertrait.
+// Expected: ok.
+
+trait Named {
+    fn name(self) string
+}
+trait Shape: Named {
+    fn area(self) double
+}
+
+struct Square {
+    side: int
+}
+impl Named for Square {
+    fn name(self) string { return "square" }
+}
+impl Shape for Square {
+    fn area(self) double { return (self.side * self.side) as double }
+}
+
+type Id = int
+
+const HALF: int = 2.5 as int
+
+fn sum_of(text: string) int {
+    let mut total = 0
+    let mut current = 0
+    for c in text.chars() {
+        if c == '+' {
+            total += current
+            current = 0
+        } else {
+            current = current * 10 + (c as int - '0' as int)
+        }
+    }
+    return total + current
+}
+
+fn widen(x: &int) double {
+    return x as double
+}
+
+fn describe(thing: dyn Named) string {
+    return thing.name()
+}
+
+fn same<T>(x: T) T {
+    return x as T
+}
+
+fn main() void {
+    assert(sum_of("12+30+8") == 50, "digits read from chars")
+    assert(HALF == 2, "a const initializer")
+
+    let id: Id = 4
+    assert(widen(&id) == 4.0, "through a reference and an alias")
+
+    let mut total = 0.0
+    for i in 0 .. 3 {
+        total += i as double
+    }
+    assert(total == 3.0, "a loop variable")
+
+    let shape = Square { side = 3 } as dyn Shape
+    assert(shape.area() == 9.0, "a trait object")
+    assert(describe(shape as dyn Named) == "square", "an upcast")
+    assert(same(7) == 7, "a generic value as itself")
+
+    println("casts: ok")
+}

@@ -1,0 +1,32 @@
+// tests/fixtures/err_casts_combined.ubl
+// Casts that would stop the program, or hand a value on under a type it does
+// not have.
+// Expected: sema FAIL (TYPE-159), ten of them.
+
+enum Color { Red, Green }
+
+trait Shape {
+    fn area(self) int
+}
+struct Circle { }
+impl Shape for Circle {
+    fn area(self) int { return 3 }
+}
+
+fn generic<T>(x: T) int {
+    return x as int
+}
+
+fn main() void {
+    let flag = 1 as bool
+    let ratio = true as double
+    let number = Color.Red as int
+    let color = 7 as Color
+    let letter = "a" as char
+    let wide = 1000 as char
+    let list: List<int> = List.new()
+    let other = list as List<string>
+    let shape = Circle { } as dyn Shape
+    let circle = shape as Circle
+    let missing = null as int
+}

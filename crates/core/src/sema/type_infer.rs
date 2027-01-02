@@ -125,6 +125,7 @@ use crate::ast::common::Visibility;
 use crate::sema::symbol_table::{DefId, DefKind};
 use crate::sema::type_table::{ArenaId, PoolId, SemaType, SyncKind, TypeId};
 
+mod casts;
 mod impl_patterns;
 mod dyn_trait;
 mod returns;
@@ -234,6 +235,7 @@ pub fn infer<'ast>(
     let mut icx = InferCtx::new(ctx, errors);
     icx.collect_signatures(program);
     icx.infer_bodies(program);
+    icx.check_casts(program);
     icx.zonk_expr_types();
 }
 
@@ -706,6 +708,8 @@ struct InferCtx<'a> {
     struct_fields:    HashMap<DefId, Vec<(String, TypeId)>>,
     /// Field names on each struct that declare a default value (`f.default.is_some()`).
     struct_default_fields: HashMap<DefId, HashSet<String>>,
+    /// Every `as` met so far, judged once all bodies are inferred (`casts.rs`).
+    casts:            Vec<casts::CastSite>,
     /// Populated once per struct by `collect_struct_sig`. Same `Param`-
     /// placeholder treatment as `struct_fields`.
     struct_methods:   HashMap<DefId, Vec<(String, MethodShape)>>,
@@ -845,6 +849,7 @@ impl<'a> InferCtx<'a> {
             callee_field_pending:   false,
             struct_fields:    HashMap::new(),
             struct_default_fields: HashMap::new(),
+            casts:            Vec::new(),
             struct_methods:   HashMap::new(),
             method_generics:  HashMap::new(),
             builtin_defs:      HashMap::new(),
@@ -6462,8 +6467,13 @@ impl<'a> InferCtx<'a> {
                 let inner_ty = self.infer_expr(inner);
                 let target = self.ast_type_to_sema(ty);
                 // `x as dyn Shape` is a written coercion: the value has to
-                // implement the trait. Any other cast is as unchecked as before.
-                self.try_dyn_coercion(target, inner_ty, expr.span);
+                // implement the trait. Every other cast is judged after
+                // inference, when both types are known.
+                let coerced = self.try_dyn_coercion(target, inner_ty, expr.span);
+                let byte_literal = matches!(inner.kind, ExprKind::Lit(Literal::Int(0..=255)));
+                if !coerced {
+                    self.casts.push(casts::CastSite { from: inner_ty, to: target, byte_literal, span: expr.span });
+                }
                 target
             }
 

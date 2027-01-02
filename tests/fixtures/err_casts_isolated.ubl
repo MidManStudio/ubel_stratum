@@ -1,0 +1,11 @@
+// tests/fixtures/err_casts_isolated.ubl
+// `as` cannot turn a number into a struct.
+// Expected: sema FAIL (TYPE-159).
+
+struct Account {
+    balance: int
+}
+
+fn main() void {
+    let account = 5 as Account
+}

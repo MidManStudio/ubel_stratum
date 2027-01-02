@@ -261,6 +261,7 @@ family in `TierError`.
 | TYPE-156 | ScopeNotInUsing |
 | TYPE-157 | ScopeBorrowConflict |
 | TYPE-158 | MissingField |
+| TYPE-159 | InvalidCast |
 
 ### TIER-0xx — tier & arena enforcement, `errors/tier/mod.rs`
 
@@ -524,6 +525,13 @@ larger effort, not started.
 - `TYPE-156` `ScopeNotInUsing` — *Error*. "`Task.scope()` opens a scope, which has to be bound by `using`, or nothing waits for its tasks". A call of `Task.scope()` whose span is not the initializer of a `using` binding (`using_inits`). Raised once for each call by `infer_task_namespace_call` (`sema/type_infer/scopes.rs`). Suggestion: "bind the scope with `using`: `using let s = Task.scope() { ... }`".
 - `TYPE-157` `ScopeBorrowConflict` — *Error*. "cannot write to `x.n` while a task of this scope borrows it: the task may still be reading it until the block ends". In the block of `using let s = Task.scope() { .. }`, a place that starts at a name that an `s.spawn(..)` borrows with `&x` (written inside the arguments of the spawn) is written to (`x = ..`, `x.n = ..`, `x[i] = ..` and the compound forms) or borrowed with `&mut`, after the spawn, or anywhere in the loop when the spawn is inside a loop of the block. `action` is `write to` or `mutably borrow` and `place` is the place as written. Raised once for each such access, in every tier, by `check_scope_borrows` (`sema/type_infer/scope_borrows.rs`), which reads the block in order and does not use the control-flow graph of the LOW borrow checker. What an access inside the arguments of a spawn does is not counted. Not seen: a method that changes the value (`x.push(1)`), a change after the block, and a borrow that is not written in the arguments of a spawn (a task built earlier that carries a borrow is `TYPE-147`). Suggestion: "change the data after the block, or give the task a copy (`s.spawn(work(x))` instead of `s.spawn(work(&x))`)".
 - `TYPE-158` `MissingField` - *Error*. "missing required field `name` in initializer for `User`". Raised when a struct literal omits a field that has no default initializer expression. Fields with `= expr` defaults may be omitted and are evaluated per construction site in module scope. Suggestion: "add `name = ...` or declare a default value on `User.name`".
+- `TYPE-159` `InvalidCast` - *Error*. "cannot cast `int` to `bool` with `as`". Raised when `as` cannot
+  give a value of the target type: it would stop the program, or hand the old value on under the new
+  type. Judged after inference (`sema/type_infer/casts.rs`). Legal: a number to a number; `bool` and
+  `char` to an integer; `u8`, or a literal from 0 to 255, to `char`; `string` to an integer (parsed, and
+  stops the program on bad text); any value to `string`; a value to a trait object, and a trait object
+  to one of a supertrait; the same through `?`. A cast with a `Ptr` or `extern type` handle on one side
+  and a number, `bool` or pointer on the other is left to the native backend.
 
 **TIER-0xx**
 - `TIER-001` `ArenaInWrongTier` — *Error*. "`with arena` is only valid in `@tier(mid)`; this function is `@tier(x)`". Suggestion: annotate with `@tier(mid)` or remove the arena block.

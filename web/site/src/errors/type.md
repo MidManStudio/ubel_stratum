@@ -1983,6 +1983,33 @@ fn main() {
 
 **Fix:** Change the data after the block, or give the task a copy: `s.spawn(work(x))`.
 
+### TYPE-159
+
+**InvalidCast**: `` cannot cast `int` to `bool` with `as` ``
+
+`as` converts between values that have a counterpart in the target type. A cast that would stop the program, or leave the old value under the new type, is refused. [What converts](../guide/values.md#conversion-with-as) is listed in the guide.
+
+<!-- ubel-test: error TYPE-159 -->
+```ubel
+fn main() {
+    let count = 3
+    let any = count as bool
+}
+```
+
+```text
+>>> error[TYPE-159]: cannot cast `int` to `bool` with `as`
+  --> 3:15
+    |
+  3 |     let any = count as bool
+    |               ^^^^^^^^^^^^^
+  ~> help: compare instead, for example `x != 0`
+  <~
+<<<
+```
+
+**Fix:** Say what is meant: `count != 0` for a yes or no, `to_double(text)` to parse a number, `match` to give each variant of an enum a number.
+
 ### TYPE-156
 
 **ScopeNotInUsing** — `` `Task.scope()` opens a scope, which has to be bound by `using`, or nothing waits for its tasks ``

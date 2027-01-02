@@ -610,7 +610,9 @@ pointer to a lent reference is no place to keep it (rule R4); the method names a
 
 - `Ptr` is a reserved name, like `Unique`: a user type of that name is shadowed and reported as TYPE-108.
 - `xs.len()` is an `int`, so a `usize` extern parameter takes `xs.len() as usize`. That is an old sema rule, not new.
-- Sema accepts every `as` cast (`p as bool`, `p as i64`); the emitter will refuse the ones that mean nothing.
+- Sema accepts every `as` cast between a pointer or handle and a number, `bool` or pointer (`p as bool`,
+  `p as i64`); the emitter refuses the ones that mean nothing. A pointer or handle to or from any other type
+  is `TYPE-159`, except to `string`.
 - A pointer does not keep what it points to alive, and `push` on the list may move its storage: a pointer is good until the
   list is next used. A hazard of raw pointers, documented and not checked.
 - `as_ptr` is only on `List<T>`. Strings and C strings (2b), reading and writing through a pointer, and pointers to structs

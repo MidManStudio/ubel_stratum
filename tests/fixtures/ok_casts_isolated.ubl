@@ -1,0 +1,26 @@
+// tests/fixtures/ok_casts_isolated.ubl
+// Every kind of legal `as`, one at a time.
+// Expected: ok.
+
+fn main() void {
+    assert(65 as double == 65.0, "int to float")
+    assert(2.9 as int == 2, "float to int, toward zero")
+    assert(-1 as u8 == 255u8, "narrowing wraps")
+    assert(true as int == 1, "bool to int")
+    assert('A' as int == 65, "char to int")
+    assert('é' as u8 == 233u8, "a char narrows like a number")
+    assert(65u8 as char == 'A', "u8 to char")
+    assert(66 as char == 'B', "a byte literal to char")
+    assert("12" as int == 12, "string to int")
+    assert(7 as string == "7", "anything to string")
+    assert('Z' as string == "Z", "char to string")
+
+    let maybe: int? = 5
+    assert(maybe as int == 5, "out of an optional")
+    let wrapped = 5 as int?
+    assert(wrapped as int == 5, "into an optional")
+    let none = null as int?
+    assert(none as string == "null", "null keeps its text")
+
+    println("casts: ok")
+}

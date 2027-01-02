@@ -139,6 +139,39 @@ between `int` and `double` (`let b: double = a` with an `int` `a` is
 [TYPE-101](../errors/type.md#type-101)); use `to_int`, `to_double` and friends
 ([built-in functions](../reference/builtins.md)).
 
+## Conversion with `as`
+
+<!-- ubel-test: run -->
+```ubel
+fn main() {
+    let half = 7 as double / 2.0
+    let whole = 2.9 as int           // toward zero
+    let code = 'A' as int
+    let letter = 66 as char
+    println($"{half} {whole} {code} {letter}")
+}
+```
+
+```text
+3.5 2 65 B
+```
+
+What `as` converts:
+
+- A number to any number type. A float drops toward zero on the way to an integer, and a narrower
+  integer keeps the low bits.
+- `bool` and `char` to an integer.
+- A `u8`, or a literal from 0 to 255, to `char`.
+- A `string` to an integer. Text that is not a number stops the program; `to_int` reports it as a
+  failure that `try` can catch.
+- Any value to `string`.
+- A value to a trait object, and a trait object to one of a supertrait.
+- Any of these into an optional, where `null` stays `null`, or out of one, where `null` stops the
+  program.
+- Pointers and `extern type` handles to and from numbers, as the [FFI](../tooling/native-backend.md) has it.
+
+Every other cast is [TYPE-159](../errors/type.md#type-159).
+
 ## Operators
 
 <!-- ubel-test: run -->
