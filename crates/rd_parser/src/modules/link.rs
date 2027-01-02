@@ -710,7 +710,7 @@ impl<'a, 'ast> Rewriter<'a, 'ast> {
     }
 
     fn field(&mut self, f: &FieldDecl<'ast>) -> FieldDecl<'ast> {
-        FieldDecl { ty: self.ty(f.ty), ..*f }
+        FieldDecl { ty: self.ty(f.ty), default: f.default.map(|e| self.expr(e)), ..*f }
     }
 
     fn member_decl(&mut self, m: &StructMember<'ast>) -> StructMember<'ast> {

@@ -436,6 +436,7 @@ fn bench_struct_decl(c: &mut Criterion) {
                             visibility: Visibility::Public,
                             name: arena.alloc_str(&name_buf),
                             ty: int_ty,
+                            default: None,
                             span: DUMMY,
                         }));
                     }
@@ -610,6 +611,7 @@ fn bench_full_small_program(c: &mut Criterion) {
                     visibility: Visibility::Public,
                     name: arena.alloc_str(name),
                     ty: int_ty,
+                    default: None,
                     span: DUMMY,
                 }));
             }

@@ -392,6 +392,10 @@ impl<'a> Resolver<'a> {
                         f.visibility,
                     );
                     self.ctx.resolutions.record(f.span, id);
+                    // Resolve field defaults in struct/module scope (no `self` or caller locals).
+                    if let Some(default_expr) = f.default {
+                        self.resolve_expr(default_expr);
+                    }
                 }
                 StructMember::Method(m)   => self.resolve_method(m, struct_id),
                 StructMember::Property(_) => { /* TODO */ }

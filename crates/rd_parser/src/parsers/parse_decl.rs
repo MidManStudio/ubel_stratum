@@ -913,8 +913,16 @@ impl<'ast, 'tok> Parser<'ast, 'tok> {
             return Some(StructMember::Property(prop));
         }
 
-        let span = lo.merge(&ty.span);
-        Some(StructMember::Field(FieldDecl { attributes, visibility: vis, name, ty, span }))
+        let default = if self.cursor.eat(&TokenType::Equal) {
+            Some(self.parse_expr_or_none()?)
+        } else {
+            None
+        };
+        let span = match default {
+            Some(expr) => lo.merge(&expr.span),
+            None => lo.merge(&ty.span),
+        };
+        Some(StructMember::Field(FieldDecl { attributes, visibility: vis, name, ty, default, span }))
     }
 
     fn parse_property_body(
@@ -1123,7 +1131,19 @@ impl<'ast, 'tok> Parser<'ast, 'tok> {
         let vis = self.parse_visibility();
         let (name, _) = self.expect_ident()?;
         let ty = self.parse_type_annotation()?;
-        Some(FieldDecl { attributes, visibility: vis, name, ty, span: lo.merge(&ty.span) })
+        if self.cursor.is_at(&TokenType::Equal) {
+            let eq_span = self.span();
+            self.cursor.advance(); // consume `=`
+            self.emit(ubel_stratum::error_management::errors::ParseError::IllegalInContext {
+                what:       "default value on enum variant field".to_string(),
+                reason:     "default values are only supported on struct fields".to_string(),
+                span:       eq_span,
+                suggestion: Some("remove the `= ...` default and pass the field value when constructing the variant".to_string()),
+            });
+            let _ = self.parse_expr_or_none();
+            return None;
+        }
+        Some(FieldDecl { attributes, visibility: vis, name, ty, default: None, span: lo.merge(&ty.span) })
     }
 
     // ── Trait declaration ─────────────────────────────────────────────────────

@@ -1,0 +1,13 @@
+// tests/fixtures/err_struct_missing_field.ubl
+// Constructing a struct literal without a required field that has no default
+// is a compile error.
+// Expected: sema FAIL (TYPE-158).
+
+struct User {
+    name: string
+    role: string = "member"
+}
+
+fn main() void {
+    let u = User {}
+}

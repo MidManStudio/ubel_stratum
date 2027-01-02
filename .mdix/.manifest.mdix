@@ -1,20 +1,20 @@
 @CONFIG(
   version    -> "1.0.0"
-  generated  -> "2026-12-31T23:03:35Z"
+  generated  -> "2027-01-02T03:21:05Z"
   debug_mode -> "off"
 )
 
 @DATA(
   template      = ".mdix/patches/patch.mdix"
-  template_hash = "5872c47644de"
-  last_run      = "2026-12-31T23:03:35Z"
+  template_hash = "ca2c59343b91"
+  last_run      = "2027-01-02T03:21:05Z"
   new_this_run  = 0
   overridden    = 0
   skipped       = 0
-  deleted       = 1
+  deleted       = 0
   renamed       = 0
   moved         = 0
-  updated       = 5
+  updated       = 11
 
   created_files::
     ".mdix/replacements/replacements.mdix"
@@ -52,8 +52,10 @@
     "crates/rd_parser/tests/cfg_eval.rs"
     "crates/rd_parser/tests/cfg_syntax.rs"
     "crates/rd_parser/tests/modules.rs"
+    "crates/rd_parser/tests/struct_defaults.rs"
     "crates/rd_parser/tests/type_names.rs"
     "crates/ubel_llvm"
+    "crates/wasm_playground/src/lib.rs"
     "docs/BLOOD_STUDY.md"
     "docs/RATTLE_STUDY.md"
     "docs/ubel_stratum_lsp.md"
@@ -68,6 +70,8 @@
     "tests/fixtures/err_bench_wrong_param_type.ubl"
     "tests/fixtures/err_cfg_syntax_combined.ubl"
     "tests/fixtures/err_cfg_syntax_isolated.ubl"
+    "tests/fixtures/err_struct_default_enum_variant.ubl"
+    "tests/fixtures/err_struct_missing_field.ubl"
     "tests/fixtures/err_test_and_bench_conflict.ubl"
     "tests/fixtures/err_test_duplicate_attr.ubl"
     "tests/fixtures/err_test_invalid_signature.ubl"
@@ -80,6 +84,8 @@
     "tests/fixtures/ok_cfg_build_test.ubl"
     "tests/fixtures/ok_cfg_syntax_combined.ubl"
     "tests/fixtures/ok_cfg_syntax_isolated.ubl"
+    "tests/fixtures/ok_struct_defaults_combined.ubl"
+    "tests/fixtures/ok_struct_defaults_isolated.ubl"
     "tests/fixtures/ok_test_async_and_traits.ubl"
     "tests/fixtures/ok_test_attr_basic.ubl"
     "tests/fixtures/ok_type_names_combined.ubl"
@@ -102,6 +108,11 @@
     "tests/modules/ok_trait_scope/facade.ubl"
     "tests/modules/ok_trait_scope/main.ubl"
     "tests/modules/ok_trait_scope/shapes.ubl"
+    "web/playground/app.js"
+    "web/playground/editor.mjs"
+    "web/playground/index.html"
+    "web/playground/package.json"
+    "web/playground/playground.css"
     "web/site/src/guide/modules.md"
     "web/site/src/tooling/lsp.md"
 )

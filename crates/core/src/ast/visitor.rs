@@ -129,7 +129,11 @@ pub fn walk_struct_decl<'ast, V: AstVisitor<'ast> + ?Sized>(v: &mut V, s: &Struc
                 v.visit_block(&p.getter);
                 if let Some(setter) = &p.setter { v.visit_block(setter); }
             }
-            StructMember::Field(_) => {}
+            StructMember::Field(f) => {
+                if let Some(default_expr) = f.default {
+                    v.visit_expr(default_expr);
+                }
+            }
         }
     }
 }

@@ -1818,6 +1818,7 @@ mod tests {
                 visibility: Visibility::Private,
                 name: "debug_id",
                 ty: int_ty,
+                default: None,
                 span: sp(),
             }),
             StructMember::Field(FieldDecl {
@@ -1825,6 +1826,7 @@ mod tests {
                 visibility: Visibility::Private,
                 name: "id",
                 ty: int_ty,
+                default: None,
                 span: sp(),
             }),
             StructMember::Method(test_method("check_state", bt)),
@@ -1836,6 +1838,7 @@ mod tests {
                 visibility: Visibility::Private,
                 name: "trace",
                 ty: int_ty,
+                default: None,
                 span: sp(),
             },
             FieldDecl {
@@ -1843,6 +1846,7 @@ mod tests {
                 visibility: Visibility::Private,
                 name: "code",
                 ty: int_ty,
+                default: None,
                 span: sp(),
             },
         ]);

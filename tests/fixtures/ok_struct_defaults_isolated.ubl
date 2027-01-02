@@ -1,0 +1,24 @@
+// tests/fixtures/ok_struct_defaults_isolated.ubl
+// Struct field default values evaluated per construction site, with overrides.
+// Expected: ok, prints 10, 20, 99.
+
+static SEQ: int = 0
+
+fn next_num() int {
+    SEQ = SEQ + 10
+    return SEQ
+}
+
+struct Entry {
+    id: int = next_num()
+    label: string = "default"
+}
+
+fn main() void {
+    let a = Entry {}
+    let b = Entry {}
+    let c = Entry { id = 99 }
+    println(a.id)
+    println(b.id)
+    println(c.id)
+}

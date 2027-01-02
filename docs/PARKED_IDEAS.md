@@ -560,7 +560,9 @@ it actually turned up:
   `TypeAlias` carry no visibility or tier, and name resolution declares
   both `Private`. (`@tier(...)` on a `const` is now `PARSE-004`, see
   "Mutable globals" under "Built".)
-- Struct field default values (`n: u32 = 5u32`) do not parse. A
+- Struct field default values (`n: u32 = 5u32`) are now supported on structs
+  (evaluated per construction site in module scope, rejected on enum variant
+  fields with `PARSE-004`, missing required fields error with `TYPE-158`). A
   top-level `let` is a parse error; use `static` for a mutable global.
 
 ## Found in the small-bug round after S6 (verified by execution, parked)

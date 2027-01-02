@@ -144,7 +144,7 @@ StructMember  ::= CfgList? FieldDecl
                 | CfgList? PropertyDecl
                 | CfgList "{" StructMember* "}"
 
-FieldDecl     ::= "pub"? Ident TypeAnnotation
+FieldDecl     ::= "pub"? Ident TypeAnnotation ("=" Expr)?
 MethodDecl    ::= TierAttr? "pub"? "async"? "fn" Ident GenericParams? "(" ParamList? ")" ReturnSpec? Block
 
 PropertyDecl  ::= "pub"? Ident TypeAnnotation "{" PropertyGetter PropertySetter? "}"
@@ -160,6 +160,7 @@ EnumVariant   ::= Ident ("=" Expr)?
                 | Ident "(" TypeList ")"
                 | Ident "{" FieldDeclList "}"
 
+(* Enum struct variant fields reject default `= Expr` initializers (PARSE-004). *)
 FieldDeclList ::= CfgList? FieldDecl ("," CfgList? FieldDecl)*
 
 (* ── Traits ── *)

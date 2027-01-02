@@ -110,6 +110,9 @@ pub struct FieldDecl<'ast> {
     pub visibility: Visibility,
     pub name:       &'ast str,
     pub ty:         &'ast Type<'ast>,
+    /// Optional default initializer (`n: u32 = 5u32`), evaluated per construction site.
+    /// Always `None` on enum struct variant fields (`PARSE-004`).
+    pub default:    Option<&'ast Expr<'ast>>,
     pub span:       Span,
 }
 

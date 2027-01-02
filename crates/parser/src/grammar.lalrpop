@@ -363,6 +363,7 @@ StructMember: StructMember<'ast> = {
             visibility: vis,
             name: intern(arena, name),
             ty,
+            default: None,
             span: sp(lo, hi),
         })
     },
@@ -422,6 +423,7 @@ StructFieldDecl: FieldDecl<'ast> = {
         visibility: vis,
         name: intern(arena, name),
         ty,
+        default: None,
         span: sp(lo, hi),
     }
 };

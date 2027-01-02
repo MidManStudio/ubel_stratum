@@ -574,7 +574,7 @@ mod tests {
         StructMember::Field(crate::ast::declarations::FieldDecl {
             attributes: &[],
             visibility: Visibility::default(), name: arena.alloc_str(name),
-            ty: ref_type(arena, lifetime), span: Z,
+            ty: ref_type(arena, lifetime), default: None, span: Z,
         })
     }
 

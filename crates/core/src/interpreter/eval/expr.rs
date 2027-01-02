@@ -358,6 +358,33 @@ pub fn eval_expr<'ast>(interp: &mut Interpreter<'ast>, expr: &Expr<'ast>) -> Eva
                 let v = eval_expr(interp, f.value)?;
                 map.insert(f.name.to_string(), v);
             }
+            if let Some(defaults) = interp.struct_field_defaults.get(&type_name).cloned() {
+                for (fname, default_expr) in defaults {
+                    if map.contains_key(&fname) {
+                        continue;
+                    }
+                    if interp.default_eval_depth >= 64 {
+                        return Err(Signal::Panic(
+                            "struct field default evaluation exceeded recursion limit (64)".to_string(),
+                        ));
+                    }
+                    // Defaults see module globals only, never the caller's locals.
+                    let val = if interp.module_scope_ready {
+                        let saved = std::mem::replace(&mut interp.env, interp.module_scope.clone());
+                        interp.default_eval_depth += 1;
+                        let res = eval_expr(interp, default_expr);
+                        interp.default_eval_depth -= 1;
+                        interp.env = saved;
+                        res?
+                    } else {
+                        interp.default_eval_depth += 1;
+                        let res = eval_expr(interp, default_expr);
+                        interp.default_eval_depth -= 1;
+                        res?
+                    };
+                    map.insert(fname, val);
+                }
+            }
             let derived = interp.struct_derives.get(&type_name);
             Ok(Value::Struct {
                 derives_partial_eq: derived.is_some_and(|t| t.contains("PartialEq")),

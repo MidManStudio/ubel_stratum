@@ -572,6 +572,13 @@ pub enum TypeError {
     InlineListCapacityNotLiteral {
         span: Span,
     },
+
+    /// Struct literal omits a field that declares no default value.
+    MissingField {
+        field:   String,
+        on_type: String,
+        span:    Span,
+    },
 }
 
 /// The operator traits the prelude declares, as (trait, method, operator,
@@ -675,6 +682,7 @@ impl TypeError {
             TypeError::NonExhaustiveMatch         { span, .. } => *span,
             TypeError::MixedDiscriminantAndPayload{ span, .. } => *span,
             TypeError::InlineListCapacityNotLiteral{ span, .. } => *span,
+            TypeError::MissingField                { span, .. } => *span,
         }
     }
 
@@ -688,6 +696,9 @@ impl TypeError {
 
             TypeError::NoSuchField { field, on_type, .. } =>
                 format!("type `{}` has no field `{}`", on_type, field),
+
+            TypeError::MissingField { field, on_type, .. } =>
+                format!("missing required field `{}` in initializer for `{}`", field, on_type),
 
             TypeError::NoSuchMethod { method, on_type, .. } =>
                 format!("type `{}` has no method `{}`", on_type, method),
@@ -1109,6 +1120,9 @@ impl TypeError {
                     format!("use a smaller value, drop the `{}` suffix, or pick a wider type", suffix)
                 }),
 
+            TypeError::MissingField { field, on_type, .. } =>
+                Some(format!("add `{field} = ...` or declare a default value on `{on_type}.{field}`")),
+
             _ => None,
         }
     }
@@ -1146,6 +1160,7 @@ impl crate::error_management::render::Diagnosable for TypeError {
             TypeError::ChannelNotSend { .. }             => "TYPE-155",
             TypeError::ScopeNotInUsing { .. }            => "TYPE-156",
             TypeError::ScopeBorrowConflict { .. }        => "TYPE-157",
+            TypeError::MissingField { .. }               => "TYPE-158",
             TypeError::GuardNotInUsing { .. }            => "TYPE-152",
             TypeError::WriteThroughReadGuard { .. }      => "TYPE-153",
             TypeError::GuardAcrossAwait { .. }           => "TYPE-154",

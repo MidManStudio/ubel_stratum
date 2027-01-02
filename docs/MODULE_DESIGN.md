@@ -324,5 +324,5 @@ for traits.
 | **MS3** | **Done 2026-12-25**, by linking (2.8). Canonical names, so a multi-module program runs. | MS2 |
 | **MS4** | Impls and trait scope across modules (M2), initialization order across modules. **Done.** Impls apply program-wide, initializers order across modules, and a trait's methods need the trait in scope (NAME-014). | MS3 |
 | **MS5** | **Done 2026-12-25.** The module default tier (M5) and attributes on the package line (`@tier`, `@cfg`). | MS1 |
-| **MS6** | CLI, LSP and playground with several files, and the self-hosted compiler split into modules as the first user. **`ubel check`, `ubel run` and the language server take several files, and the self-hosted tokenizer is split into modules under `self-hosted/`; `ubel build` refuses several files. The playground is not done.** | MS3 |
+| **MS6** | CLI, LSP and playground with several files, and the self-hosted compiler split into modules as the first user. **Done.** `ubel check`, `ubel run`, the language server, and the wasm playground (`run_project`) accept multiple files, and the self-hosted tokenizer is split into modules under `self-hosted/`; `ubel build` refuses several files. | MS3 |
 | **MS7** | Packages: the manifest, dependencies, the orphan rule between packages. A separate design. | MS6 |

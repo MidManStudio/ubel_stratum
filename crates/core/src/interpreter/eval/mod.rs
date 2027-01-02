@@ -132,6 +132,13 @@ pub struct Interpreter<'ast> {
     /// declaration-derived order matters for `partial_cmp`/`compute_hash`
     /// and not just `HashMap`'s own (unstable, unordered) iteration.
     pub(crate) struct_field_order: HashMap<String, Rc<Vec<String>>>,
+    /// Per-struct default field expressions (`(field_name, default_expr)`),
+    /// evaluated in module scope each time a struct literal omits the field.
+    pub(crate) struct_field_defaults: HashMap<String, Vec<(String, &'ast Expr<'ast>)>>,
+    /// Becomes `true` once `module_scope` has been snapshotted after top-level init.
+    pub(crate) module_scope_ready: bool,
+    /// Guard against unbounded recursive struct field default evaluation.
+    pub(crate) default_eval_depth: usize,
     /// The arena used to parse the program.  Kept here so interpolated-string
     /// expression holes (`$"Hello {expr}"`) can be parsed at runtime via
     /// `crate::parser::parse_expr`.
@@ -245,6 +252,9 @@ impl<'ast> Interpreter<'ast> {
             copy_structs: HashSet::new(),
             in_low: false,
             struct_field_order: HashMap::new(),
+            struct_field_defaults: HashMap::new(),
+            module_scope_ready: false,
+            default_eval_depth: 0,
             _arena: PhantomData,
             declared_functions: 0,
             pool: None,
@@ -632,6 +642,15 @@ impl<'ast> Interpreter<'ast> {
                         })
                         .collect();
                     self.struct_field_order.insert(s.name.to_string(), Rc::new(field_names));
+                    let field_defaults: Vec<(String, &'ast Expr<'ast>)> = s.members.iter()
+                        .filter_map(|m| match m {
+                            StructMember::Field(f) => f.default.map(|e| (f.name.to_string(), e)),
+                            _ => None,
+                        })
+                        .collect();
+                    if !field_defaults.is_empty() {
+                        self.struct_field_defaults.insert(s.name.to_string(), field_defaults);
+                    }
                     for member in s.members.iter().copied() {
                         if let StructMember::Method(m) = member {
                             let id = self.register_method(s.name, m);
@@ -756,6 +775,7 @@ impl<'ast> Interpreter<'ast> {
         }
 
         self.module_scope = self.env.snapshot();
+        self.module_scope_ready = true;
         self.program = Some(program);
         Ok(())
     }

@@ -1,0 +1,21 @@
+// tests/fixtures/ok_struct_defaults_combined.ubl
+// Struct field defaults combined with required fields, typed literals, and
+// module-scope references (local shadowing does not leak into defaults).
+// Expected: ok.
+
+const DEFAULT_PORT: u32 = 8080u32
+
+struct ServerConfig {
+    host: string = "127.0.0.1"
+    port: u32 = DEFAULT_PORT
+    name: string
+}
+
+fn main() void {
+    let DEFAULT_PORT = 1u32
+    let a = ServerConfig { name = "api" }
+    let b = ServerConfig { name = "admin", port = 9000u32 }
+    assert(a.host == "127.0.0.1", "default host")
+    assert(a.port == 8080u32, "default port uses module scope")
+    assert(b.port == 9000u32, "explicit field overrides default")
+}

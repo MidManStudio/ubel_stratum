@@ -702,6 +702,8 @@ struct InferCtx<'a> {
     /// `enum_variants`'s role. Field types may contain `Param`
     /// placeholders for a generic struct.
     struct_fields:    HashMap<DefId, Vec<(String, TypeId)>>,
+    /// Field names on each struct that declare a default value (`f.default.is_some()`).
+    struct_default_fields: HashMap<DefId, HashSet<String>>,
     /// Populated once per struct by `collect_struct_sig`. Same `Param`-
     /// placeholder treatment as `struct_fields`.
     struct_methods:   HashMap<DefId, Vec<(String, MethodShape)>>,
@@ -840,6 +842,7 @@ impl<'a> InferCtx<'a> {
             current_struct_type:    None,
             callee_field_pending:   false,
             struct_fields:    HashMap::new(),
+            struct_default_fields: HashMap::new(),
             struct_methods:   HashMap::new(),
             method_generics:  HashMap::new(),
             builtin_defs:      HashMap::new(),
@@ -4110,6 +4113,7 @@ impl<'a> InferCtx<'a> {
         let prev_self_type = self.self_type.replace(struct_ty);
 
         let mut fields:  Vec<(String, TypeId)>      = Vec::with_capacity(s.members.len());
+        let mut default_fields: HashSet<String>     = HashSet::new();
         let mut methods: Vec<(String, MethodShape)> = Vec::new();
 
         for member in s.members {
@@ -4118,6 +4122,9 @@ impl<'a> InferCtx<'a> {
                     let field_ty = self.ast_type_to_sema(f.ty);
                     if let Some(field_def) = self.ctx.resolutions.get(f.span) {
                         self.ctx.set_def_type(field_def, field_ty);
+                    }
+                    if f.default.is_some() {
+                        default_fields.insert(f.name.to_string());
                     }
                     fields.push((f.name.to_string(), field_ty));
                 }
@@ -4143,6 +4150,9 @@ impl<'a> InferCtx<'a> {
         }
 
         self.struct_fields.insert(def_id, fields);
+        if !default_fields.is_empty() {
+            self.struct_default_fields.insert(def_id, default_fields);
+        }
         self.struct_methods.insert(def_id, methods);
         self.self_type = prev_self_type;
         self.pop_generic_scope(prev_generics);
@@ -4748,8 +4758,19 @@ impl<'a> InferCtx<'a> {
         let prev_self = self.current_struct_type.replace(self_ty);
         let prev_self_type = self.self_type.replace(self_ty);
         for member in s.members {
-            if let StructMember::Method(m) = member {
-                self.infer_method_body(m, s.generic_params.len());
+            match member {
+                StructMember::Field(f) => {
+                    if let Some(default_expr) = f.default {
+                        let field_ty = self.ast_type_to_sema(f.ty);
+                        self.hint_array_for(field_ty, default_expr);
+                        let val_ty = self.infer_expr(default_expr);
+                        self.unify_struct_field(def_id, field_ty, val_ty, default_expr.span);
+                    }
+                }
+                StructMember::Method(m) => {
+                    self.infer_method_body(m, s.generic_params.len());
+                }
+                StructMember::Property(_) => {}
             }
         }
         self.self_type = prev_self_type;
@@ -6618,6 +6639,18 @@ impl<'a> InferCtx<'a> {
                                         span:    f.span,
                                     });
                                 }
+                            }
+                        }
+                        let defaults = self.struct_default_fields.get(&def_id);
+                        for (req_name, _) in &decl_fields {
+                            let provided = fields.iter().any(|f| f.name == req_name.as_str());
+                            let has_default = defaults.is_some_and(|set| set.contains(req_name));
+                            if !provided && !has_default {
+                                self.errors.add_type_error(TypeError::MissingField {
+                                    field:   req_name.clone(),
+                                    on_type: root.to_string(),
+                                    span:    expr.span,
+                                });
                             }
                         }
                         return self.maybe_arena_ref(struct_ty);

@@ -557,6 +557,7 @@ impl<'ast> Interpreter<'ast> {
             self.functions[id].closure = module_scope.clone();
         }
         self.module_scope = module_scope;
+        self.module_scope_ready = true;
         self.program = Some(program);
         self.pool = Some(shared);
         self.is_worker = true;
